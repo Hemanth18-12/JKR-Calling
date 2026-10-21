@@ -101,6 +101,15 @@ export function CoinPaymentClient({
       return;
     }
 
+    if (!utrReference.trim()) {
+      toast({
+        title: "UTR / Transaction ID Required",
+        description: "Please enter the UTR or Transaction ID from your payment app.",
+        variant: "danger",
+      });
+      return;
+    }
+
     isSubmittingRef.current = true;
     setUploading(true);
 
@@ -108,7 +117,7 @@ export function CoinPaymentClient({
       const req = await coinsApi.createTopupRequest(workspaceId, {
         tier_id: selectedTier.id,
         screenshot_base64: screenshotBase64,
-        utr_reference: utrReference.trim() || undefined,
+        utr_reference: utrReference.trim(),
       });
 
       setSubmittedRequest(req);
@@ -370,15 +379,18 @@ export function CoinPaymentClient({
                 />
               </div>
 
-              {/* Optional UTR / UPI Transaction ID */}
+              {/* Required UTR / UPI Transaction ID */}
               <div className="space-y-1.5">
                 <Label htmlFor="pay-utr-input" className="text-xs font-semibold text-foreground flex items-center justify-between">
-                  <span>UTR / UPI Transaction ID (Optional)</span>
-                  <span className="text-[10px] text-muted-foreground font-normal">e.g. 12-digit reference</span>
+                  <span className="flex items-center gap-1">
+                    UTR / UPI Transaction ID <span className="text-rose-400 font-bold">*</span>
+                  </span>
+                  <span className="text-[10px] text-muted-foreground font-normal">e.g. 12-digit reference (Required)</span>
                 </Label>
                 <Input
                   id="pay-utr-input"
                   type="text"
+                  required
                   placeholder="e.g. 428190182746"
                   value={utrReference}
                   onChange={(e) => setUtrReference(e.target.value)}
@@ -423,12 +435,12 @@ export function CoinPaymentClient({
                 </div>
               )}
 
-              {/* Submit button with double-submission protection */}
+              {/* Submit button with double-submission and validation protection */}
               <Button
                 type="button"
                 variant="default"
                 className="w-full h-11 font-bold text-sm shadow-sm"
-                disabled={!screenshotBase64 || uploading}
+                disabled={!screenshotBase64 || !utrReference.trim() || uploading}
                 loading={uploading}
                 onClick={handleSubmitProof}
               >

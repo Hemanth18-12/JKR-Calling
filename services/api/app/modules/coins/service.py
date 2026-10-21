@@ -147,6 +147,13 @@ async def create_topup_request(
             status.HTTP_400_BAD_REQUEST, "Invalid screenshot base64 encoding."
         ) from exc
 
+    utr_clean = (payload.utr_reference or "").strip()
+    if not utr_clean or len(utr_clean) < 4:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "UTR / UPI Transaction ID is required to verify your payment (minimum 4 characters).",
+        )
+
     req_id = uuid.uuid4()
     req_code = generate_short_request_code(req_id)
     filename = f"{req_id}.png"
@@ -165,7 +172,7 @@ async def create_topup_request(
         screenshot_path=str(filename),
         status="pending",
         request_code=req_code,
-        utr_reference=payload.utr_reference,
+        utr_reference=utr_clean,
         notification_status="pending",
     )
     db.add(topup)

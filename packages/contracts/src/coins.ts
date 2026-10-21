@@ -31,7 +31,7 @@ export const CoinTopupRequestCreateSchema = z.object({
   tier_id: z.string(),
   screenshot_base64: z.string().min(1, "Screenshot proof is required"),
   screenshot_filename: z.string().optional(),
-  utr_reference: z.string().optional(),
+  utr_reference: z.string().min(4, "UTR / UPI Transaction ID is required (min 4 characters)").max(64),
 });
 
 export type CoinTopupRequestCreate = z.infer<typeof CoinTopupRequestCreateSchema>;

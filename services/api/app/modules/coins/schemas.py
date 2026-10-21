@@ -33,7 +33,7 @@ class CoinTopupRequestCreate(BaseModel):
     tier_id: str
     screenshot_base64: str = Field(..., min_length=1)
     screenshot_filename: str | None = None
-    utr_reference: str | None = None
+    utr_reference: str = Field(..., min_length=4, max_length=64, description="UPI/Bank UTR or Transaction ID (Required)")
 
 
 class CoinTopupRequestOut(BaseModel):
