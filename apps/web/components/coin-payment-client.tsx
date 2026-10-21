@@ -10,6 +10,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Input,
   Label,
   useToast,
 } from "@jkr/ui";
@@ -367,6 +368,8 @@ export function CoinPaymentClient({
                   disabled={uploading}
                   className="block w-full text-xs text-muted-foreground file:mr-3 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-primary file:text-black hover:file:bg-primary/90 cursor-pointer disabled:opacity-50 border border-border rounded-xl p-1 bg-surface-raised/50"
                 />
+              </div>
+
               {/* Optional UTR / UPI Transaction ID */}
               <div className="space-y-1.5">
                 <Label htmlFor="pay-utr-input" className="text-xs font-semibold text-foreground flex items-center justify-between">

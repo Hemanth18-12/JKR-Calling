@@ -64,7 +64,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
       toast({
         title: res.success ? "Notification Dispatched 📱" : "Dispatch Notice",
         description: res.message,
-        variant: res.success ? "success" : "warning",
+        variant: res.success ? "success" : "danger",
       });
       await fetchRequests();
     } catch (err: any) {

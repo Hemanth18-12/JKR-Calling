@@ -171,7 +171,7 @@ export function AdminDashboard({
       toast({
         title: res.success ? "Notification Dispatched 📱" : "Dispatch Notice",
         description: res.message,
-        variant: res.success ? "success" : "warning",
+        variant: res.success ? "success" : "danger",
       });
       await refreshAllData();
     } catch (err: any) {
@@ -250,7 +250,7 @@ export function AdminDashboard({
             {/* Pending Top-ups Notification Bell */}
             <button
               type="button"
-              onClick={() => setActiveTab("topups")}
+              onClick={() => setActiveTab("requests")}
               className="relative p-2 rounded-lg border border-border/80 bg-surface-raised/80 hover:bg-surface-raised hover:border-primary/40 transition-colors"
               title={`${pendingCount} pending top-up requests`}
             >
