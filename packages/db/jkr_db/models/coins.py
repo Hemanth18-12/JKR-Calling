@@ -34,11 +34,18 @@ class CoinTopupRequest(Base, TenantMixin):
     total_coins: Mapped[int] = mapped_column(Integer, nullable=False)
     screenshot_path: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    request_code: Mapped[str] = mapped_column(String(32), unique=True, index=True, nullable=False)
+    utr_reference: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_via: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    notification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    notify_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    whatsapp_message_sid: Mapped[str | None] = mapped_column(String(100), nullable=True)
     admin_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
 
 
 class CoinTransaction(Base, TenantMixin):

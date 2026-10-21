@@ -169,6 +169,55 @@ async def health() -> dict:
     }
 
 
+@app.get("/health/db")
+@app.get("/api/v1/health/db")
+async def health_db() -> JSONResponse:
+    """Dedicated database health check for monitoring only (not keep-alive)."""
+    import time
+    from jkr_db.session import get_database_info, get_database_pool_stats, get_engine
+    from sqlalchemy import text
+
+    info = get_database_info()
+    pool_stats = get_database_pool_stats()
+    start_time = time.perf_counter()
+
+    try:
+        engine = get_engine()
+        async with asyncio.timeout(3.0):
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "healthy",
+                "database": {
+                    "connected": True,
+                    "host": info.get("host", "unknown"),
+                    "name": info.get("database", "unknown"),
+                    "latency_ms": latency_ms,
+                },
+                "pool": pool_stats,
+            },
+        )
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "database": {
+                    "connected": False,
+                    "host": info.get("host", "unknown"),
+                    "name": info.get("database", "unknown"),
+                    "latency_ms": latency_ms,
+                    "error": f"{type(exc).__name__}: {str(exc)}",
+                },
+                "pool": pool_stats,
+            },
+        )
+
+
 for r in (
     identity_router, tenancy_router, providers_router, agents_router, calls_router, knowledge_router,
     contacts_router, campaigns_router, tools_router, operations_router, analytics_router, experiments_router,
@@ -182,3 +231,21 @@ app.include_router(identity_router)
 
 # Mount internal tools router at root prefix as well so http://api:8000/internal/tools resolves
 app.include_router(internal_tools_router)
+
+
+@app.api_route("/webhooks/whatsapp", methods=["GET", "POST"])
+async def root_whatsapp_webhook(request: Request):
+    """Mounts WhatsApp webhook at root level /webhooks/whatsapp for standard provider webhook URLs."""
+    from app.db import platform_db
+    from app.modules.coins.router import whatsapp_webhook, whatsapp_webhook_verification
+
+    if request.method == "GET":
+        return await whatsapp_webhook_verification(
+            request,
+            hub_mode=request.query_params.get("hub.mode"),
+            hub_verify_token=request.query_params.get("hub.verify_token"),
+            hub_challenge=request.query_params.get("hub.challenge"),
+        )
+    async for db in platform_db():
+        return await whatsapp_webhook(request, db=db)
+

@@ -101,8 +101,9 @@ def get_engine() -> AsyncEngine:
         if "sslmode=" in database_url and "asyncpg" in database_url:
             database_url = database_url.replace("sslmode=", "ssl=")
 
-        pool_size = int(os.environ.get("DATABASE_POOL_SIZE", "15"))
-        max_overflow = int(os.environ.get("DATABASE_MAX_OVERFLOW", "10"))
+        # Safe, small pool defaults suitable for serverless / pooled Neon/Supabase Postgres
+        pool_size = int(os.environ.get("DATABASE_POOL_SIZE", "3"))
+        max_overflow = int(os.environ.get("DATABASE_MAX_OVERFLOW", "2"))
         pool_timeout = float(os.environ.get("DATABASE_POOL_TIMEOUT", "8.0"))
         pool_recycle = int(os.environ.get("DATABASE_POOL_RECYCLE", "300"))
 
@@ -124,6 +125,19 @@ def get_engine() -> AsyncEngine:
 
         _engine = create_async_engine(database_url, **engine_kwargs)
     return _engine
+
+
+def get_database_pool_stats() -> dict[str, Any]:
+    """Returns runtime metrics for the active connection pool."""
+    if _engine is None:
+        return {"status": "uninitialized"}
+    pool = _engine.pool
+    return {
+        "pool_size": getattr(pool, "size", lambda: None)(),
+        "checked_in": getattr(pool, "checkedin", lambda: None)(),
+        "checked_out": getattr(pool, "checkedout", lambda: None)(),
+        "overflow": getattr(pool, "overflow", lambda: None)(),
+    }
 
 
 async def ping_database(timeout: float = 5.0) -> tuple[bool, str]:

@@ -24,7 +24,9 @@ import {
   Filter,
   RefreshCw,
   Search,
+  Send,
   ShieldCheck,
+  Smartphone,
   XCircle,
 } from "lucide-react";
 import * as React from "react";
@@ -51,6 +53,30 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
   // Reject dialog state
   const [rejectingId, setRejectingId] = React.useState<string | null>(null);
   const [rejectReason, setRejectReason] = React.useState("");
+
+  // Resend alert state
+  const [resendingId, setResendingId] = React.useState<string | null>(null);
+
+  const handleResendNotification = async (requestId: string) => {
+    setResendingId(requestId);
+    try {
+      const res = await adminCoinsApi.resendNotification(requestId);
+      toast({
+        title: res.success ? "Notification Dispatched 📱" : "Dispatch Notice",
+        description: res.message,
+        variant: res.success ? "success" : "warning",
+      });
+      await fetchRequests();
+    } catch (err: any) {
+      toast({
+        title: "Resend Failed",
+        description: err?.message || "Could not resend alert",
+        variant: "danger",
+      });
+    } finally {
+      setResendingId(null);
+    }
+  };
 
   const fetchRequests = async () => {
     setLoading(true);
@@ -237,13 +263,25 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                   <tr key={req.id} className="hover:bg-surface-raised/40 transition-colors">
                     {/* User / Workspace */}
                     <td className="py-3.5 px-4">
-                      <div className="font-semibold text-foreground text-sm">
-                        {req.user_email || "Unknown User"}
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-foreground text-sm">
+                          {req.user_email || "Unknown User"}
+                        </span>
+                        {req.request_code && (
+                          <span className="font-mono bg-primary/20 text-primary border border-primary/40 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                            {req.request_code}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
-                        Workspace: <span className="text-foreground">{req.workspace_name}</span>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        Workspace: <span className="text-foreground font-medium">{req.workspace_name}</span>
                       </div>
-                      <div className="text-[10px] text-muted-foreground font-mono">
+                      {req.utr_reference && (
+                        <div className="text-[10px] text-emerald-400 font-mono mt-0.5">
+                          UTR: {req.utr_reference}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-muted-foreground/70 font-mono mt-0.5">
                         ID: {req.id.slice(0, 8)}...
                       </div>
                     </td>
@@ -313,15 +351,53 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                     {/* Status Badge */}
                     <td className="py-3.5 px-4">
                       {req.status === "pending" && (
-                        <Badge variant="outline" className="text-amber-400 border-amber-500/40 bg-amber-500/10">
-                          Pending Review
-                        </Badge>
+                        <div className="space-y-1">
+                          <Badge variant="outline" className="text-amber-400 border-amber-500/40 bg-amber-500/10">
+                            Pending Review
+                          </Badge>
+                          <div className="flex items-center gap-1.5 mt-1">
+                            {req.notification_status === "failed" ? (
+                              <button
+                                type="button"
+                                onClick={() => handleResendNotification(req.id)}
+                                disabled={resendingId === req.id}
+                                className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-1.5 py-0.5 rounded transition-colors"
+                              >
+                                <Send className="h-2.5 w-2.5" />
+                                {resendingId === req.id ? "Sending..." : "Resend Alert"}
+                              </button>
+                            ) : req.notification_status === "sent" ? (
+                              <span className="text-[10px] text-emerald-400 flex items-center gap-0.5">
+                                <Smartphone className="h-2.5 w-2.5" /> Alert Sent
+                              </span>
+                            ) : req.notification_status === "fallback_email_sent" ? (
+                              <span className="text-[10px] text-amber-300">
+                                ✉️ Email Alert Sent
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-muted-foreground">
+                                Alert Pending
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       )}
                       {req.status === "approved" && (
                         <div className="space-y-0.5">
                           <Badge variant="success" className="bg-emerald-500/15 text-emerald-400 border-emerald-500/30">
                             Approved
                           </Badge>
+                          <div className="text-[10px] font-medium text-emerald-400/90 flex items-center gap-1">
+                            {req.approved_via === "whatsapp" ? (
+                              <span className="flex items-center gap-0.5 text-emerald-400">
+                                <Smartphone className="h-2.5 w-2.5" /> via WhatsApp
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                💻 via Admin Portal
+                              </span>
+                            )}
+                          </div>
                           {req.admin_notes && (
                             <p className="text-[10px] text-muted-foreground italic truncate max-w-[120px]">
                               {req.admin_notes}
@@ -334,6 +410,9 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                           <Badge variant="danger" className="bg-rose-500/15 text-rose-400 border-rose-500/30">
                             Rejected
                           </Badge>
+                          <div className="text-[10px] text-muted-foreground">
+                            {req.approved_via === "whatsapp" ? "📱 via WhatsApp" : "💻 via Admin Portal"}
+                          </div>
                           {req.admin_notes && (
                             <p className="text-[10px] text-rose-400/90 italic truncate max-w-[120px]">
                               {req.admin_notes}

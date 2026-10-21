@@ -33,6 +33,7 @@ class CoinTopupRequestCreate(BaseModel):
     tier_id: str
     screenshot_base64: str = Field(..., min_length=1)
     screenshot_filename: str | None = None
+    utr_reference: str | None = None
 
 
 class CoinTopupRequestOut(BaseModel):
@@ -48,10 +49,22 @@ class CoinTopupRequestOut(BaseModel):
     total_coins: int
     screenshot_url: str
     status: str
+    request_code: str | None = None
+    utr_reference: str | None = None
+    approved_via: str | None = None
+    notification_status: str = "pending"
+    notify_error: str | None = None
     admin_notes: str | None = None
     reviewed_by: uuid.UUID | None = None
     reviewed_at: datetime | None = None
     created_at: datetime
+
+
+class ResendNotificationResponse(BaseModel):
+    success: bool
+    notification_status: str
+    message: str
+
 
 
 class CoinTransactionOut(BaseModel):

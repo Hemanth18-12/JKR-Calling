@@ -60,4 +60,14 @@ export const adminCoinsApi = {
       ...opts,
       method: "GET",
     }),
+
+  resendNotification: (requestId: string, opts?: ApiFetchOptions) =>
+    apiFetch<{ success: boolean; notification_status: string; message: string }>(
+      `/admin/coins/topup-requests/${requestId}/resend-notification`,
+      {
+        ...opts,
+        method: "POST",
+      }
+    ),
 };
+

@@ -80,6 +80,39 @@ class Settings(BaseSettings):
             "TWILIO_FROM_NUMBER", "TWILIO_PHONE_NUMBER", "TWILIO_NUMBER", "TWILIO_PHONE", "FROM_NUMBER", "twilio_from_number"
         ),
     )
+    # WhatsApp Admin Approval Alerts
+    admin_notify_whatsapp: str = Field(
+        default="+918019101606",
+        validation_alias=AliasChoices("ADMIN_NOTIFY_WHATSAPP", "admin_notify_whatsapp"),
+    )
+    whatsapp_provider: str = Field(
+        default="twilio",  # "twilio" | "meta" | "mock"
+        validation_alias=AliasChoices("WHATSAPP_PROVIDER", "whatsapp_provider"),
+    )
+    whatsapp_webhook_secret: str = Field(
+        default="",
+        validation_alias=AliasChoices("WHATSAPP_WEBHOOK_SECRET", "whatsapp_webhook_secret"),
+    )
+    twilio_whatsapp_from: str = Field(
+        default="",  # e.g. "whatsapp:+14155238886" (Twilio Sandbox) or Twilio approved sender
+        validation_alias=AliasChoices("TWILIO_WHATSAPP_FROM", "twilio_whatsapp_from"),
+    )
+    meta_whatsapp_phone_number_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_WHATSAPP_PHONE_NUMBER_ID", "meta_whatsapp_phone_number_id"),
+    )
+    meta_whatsapp_access_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_WHATSAPP_ACCESS_TOKEN", "meta_whatsapp_access_token"),
+    )
+    meta_whatsapp_verify_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_WHATSAPP_VERIFY_TOKEN", "meta_whatsapp_verify_token"),
+    )
+    meta_whatsapp_business_account_id: str = Field(
+        default="",
+        validation_alias=AliasChoices("META_WHATSAPP_BUSINESS_ACCOUNT_ID", "meta_whatsapp_business_account_id"),
+    )
     sarvam_tts_api_key: str = ""
     sarvam_api_key: str = Field(
         default="",

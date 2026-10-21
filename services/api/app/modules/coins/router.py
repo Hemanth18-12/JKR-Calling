@@ -101,6 +101,143 @@ async def get_screenshot(
     return FileResponse(path, media_type="image/png")
 
 
+@router.get("/screenshots/signed/{token}")
+async def get_signed_screenshot(
+    token: str,
+    db: AsyncSession = Depends(platform_db),
+):
+    """Serves payment screenshot to external crawlers (WhatsApp) using a signed short-lived token."""
+    from app.modules.coins.whatsapp_service import verify_signed_screenshot_token
+    from jkr_db.models.coins import CoinTopupRequest
+    from sqlalchemy import select
+
+    valid, req_id, err = verify_signed_screenshot_token(token)
+    if not valid or req_id is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, f"Access denied: {err}")
+
+    res = await db.execute(select(CoinTopupRequest).where(CoinTopupRequest.id == req_id))
+    topup = res.scalar_one_or_none()
+    if topup is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot not found.")
+
+    file_path = service.SCREENSHOTS_DIR / topup.screenshot_path
+    if not file_path.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot file not found on disk.")
+
+    return FileResponse(
+        file_path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=600"},
+    )
+
+
+# --- WhatsApp Inbound Webhook (Twilio & Meta) ---
+
+@router.get("/webhooks/whatsapp")
+async def whatsapp_webhook_verification(
+    request: Request,
+    hub_mode: str = Query(None, alias="hub.mode"),
+    hub_verify_token: str = Query(None, alias="hub.verify_token"),
+    hub_challenge: str = Query(None, alias="hub.challenge"),
+):
+    """Meta WhatsApp Cloud API verification handshake."""
+    from app.config import get_settings
+    settings = get_settings()
+    expected_token = settings.meta_whatsapp_verify_token or settings.whatsapp_webhook_secret
+    if hub_mode == "subscribe" and hub_verify_token == expected_token:
+        return Response(content=hub_challenge or "", media_type="text/plain")
+    raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid verification token")
+
+
+@router.post("/webhooks/whatsapp")
+async def whatsapp_webhook(
+    request: Request,
+    db: AsyncSession = Depends(platform_db),
+):
+    """Handles incoming approval / rejection replies from WhatsApp via Twilio or Meta."""
+    from app.config import get_settings
+    from app.modules.coins.whatsapp_service import (
+        process_inbound_whatsapp_webhook,
+        verify_meta_signature,
+        verify_twilio_signature,
+    )
+
+    settings = get_settings()
+    content_type = request.headers.get("content-type", "").lower()
+    raw_body = await request.body()
+
+    from_phone = ""
+    message_text = ""
+    button_payload = None
+
+    # Handle Twilio WhatsApp webhook (application/x-www-form-urlencoded)
+    if "application/x-www-form-urlencoded" in content_type:
+        from urllib.parse import parse_qs
+        parsed = {k: v[0] for k, v in parse_qs(raw_body.decode("utf-8", errors="ignore")).items()}
+
+        # Verify Twilio signature if auth token is present
+        twilio_sig = request.headers.get("x-twilio-signature")
+        if settings.twilio_auth_token and twilio_sig:
+            full_url = str(request.url)
+            is_valid = verify_twilio_signature(full_url, parsed, twilio_sig, settings.twilio_auth_token)
+            if not is_valid:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Twilio signature.")
+
+        from_phone = parsed.get("From", "")
+        message_text = parsed.get("Body", "")
+        button_payload = parsed.get("ButtonPayload") or parsed.get("ButtonText")
+
+    # Handle Meta WhatsApp Cloud API webhook (application/json)
+    elif "application/json" in content_type:
+        meta_sig = request.headers.get("x-hub-signature-256")
+        if settings.whatsapp_webhook_secret and meta_sig:
+            is_valid = verify_meta_signature(raw_body, meta_sig, settings.whatsapp_webhook_secret)
+            if not is_valid:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Meta signature.")
+
+        try:
+            body_json = json.loads(raw_body.decode("utf-8"))
+            entry = (body_json.get("entry") or [{}])[0]
+            change = (entry.get("changes") or [{}])[0]
+            val = change.get("value") or {}
+            messages = val.get("messages") or []
+            if messages:
+                msg = messages[0]
+                from_phone = msg.get("from", "")
+                if msg.get("type") == "text":
+                    message_text = (msg.get("text") or {}).get("body", "")
+                elif msg.get("type") == "button":
+                    button_payload = (msg.get("button") or {}).get("payload")
+                    message_text = (msg.get("button") or {}).get("text", "")
+                elif msg.get("type") == "interactive":
+                    interactive = msg.get("interactive") or {}
+                    button_reply = interactive.get("button_reply") or {}
+                    button_payload = button_reply.get("id")
+                    message_text = button_reply.get("title", "")
+        except Exception as json_err:
+            logger.warning("Error parsing Meta webhook JSON: %s", json_err)
+
+    if not from_phone:
+        return Response(content="<Response/>", media_type="text/xml")
+
+    # Process command
+    code, reply_msg = await process_inbound_whatsapp_webhook(
+        db,
+        from_phone=from_phone,
+        message_text=message_text,
+        settings=settings,
+        button_payload=button_payload,
+    )
+
+    # Return Twilio TwiML format if Twilio or JSON if Meta
+    if "application/x-www-form-urlencoded" in content_type:
+        escaped_reply = reply_msg.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{escaped_reply}</Message></Response>'
+        return Response(content=twiml, media_type="text/xml")
+
+    return {"status": "success", "reply": reply_msg}
+
+
 # --- Admin review endpoints ---
 
 @admin_router.get("/topup-requests", response_model=list[CoinTopupRequestOut])
@@ -142,10 +279,20 @@ async def admin_reject_topup(
     )
 
 
+@admin_router.post("/topup-requests/{request_id}/resend-notification", response_model=service.ResendNotificationResponse)
+async def admin_resend_notification(
+    request_id: uuid.UUID,
+    auth: AuthContext = Depends(require_super_admin),
+    db: AsyncSession = Depends(platform_db),
+) -> service.ResendNotificationResponse:
+    return await service.resend_admin_notification(db, request_id=request_id)
+
+
 @admin_router.get("/overview", response_model=AdminDashboardOverview)
 async def admin_get_overview(
     auth: AuthContext = Depends(require_super_admin),
     db: AsyncSession = Depends(platform_db),
 ) -> AdminDashboardOverview:
     return await service.get_admin_dashboard_overview(db)
+
 

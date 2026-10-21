@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 import os
 import uuid
 from datetime import UTC, datetime
@@ -10,9 +12,11 @@ from fastapi import HTTPException, status
 from jkr_db.models.coins import CoinTopupRequest, CoinTransaction, CoinWallet
 from jkr_db.models.identity import User
 from jkr_db.models.tenancy import Workspace
+from jkr_db.session import get_session
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.modules.coins.schemas import (
     COIN_TIERS,
     CoinTier,
@@ -20,10 +24,43 @@ from app.modules.coins.schemas import (
     CoinTopupRequestOut,
     CoinTransactionOut,
     CoinWalletOut,
+    ResendNotificationResponse,
 )
+from app.modules.coins.whatsapp_service import (
+    generate_short_request_code,
+    send_whatsapp_admin_alert,
+)
+
+logger = logging.getLogger("jkr.coins.service")
 
 SCREENSHOTS_DIR = Path(__file__).resolve().parents[4] / "storage" / "screenshots"
 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _to_topup_out(topup: CoinTopupRequest, ws_name: str | None, u_email: str | None) -> CoinTopupRequestOut:
+    return CoinTopupRequestOut(
+        id=topup.id,
+        workspace_id=topup.workspace_id,
+        workspace_name=ws_name,
+        user_id=topup.user_id,
+        user_email=u_email,
+        tier_id=topup.tier_id,
+        price_inr=topup.price_inr,
+        base_coins=topup.base_coins,
+        bonus_coins=topup.bonus_coins,
+        total_coins=topup.total_coins,
+        screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
+        status=topup.status,
+        request_code=getattr(topup, "request_code", None),
+        utr_reference=getattr(topup, "utr_reference", None),
+        approved_via=getattr(topup, "approved_via", None),
+        notification_status=getattr(topup, "notification_status", "pending"),
+        notify_error=getattr(topup, "notify_error", None),
+        admin_notes=topup.admin_notes,
+        reviewed_by=topup.reviewed_by,
+        reviewed_at=topup.reviewed_at,
+        created_at=topup.created_at,
+    )
 
 
 async def get_or_create_wallet(db: AsyncSession, *, workspace_id: uuid.UUID) -> CoinWallet:
@@ -96,24 +133,7 @@ async def create_topup_request(
     dup_row = dup_res.first()
     if dup_row is not None:
         existing_topup, ws_name, u_email = dup_row
-        return CoinTopupRequestOut(
-            id=existing_topup.id,
-            workspace_id=existing_topup.workspace_id,
-            workspace_name=ws_name,
-            user_id=existing_topup.user_id,
-            user_email=u_email,
-            tier_id=existing_topup.tier_id,
-            price_inr=existing_topup.price_inr,
-            base_coins=existing_topup.base_coins,
-            bonus_coins=existing_topup.bonus_coins,
-            total_coins=existing_topup.total_coins,
-            screenshot_url=f"/api/v1/coins/screenshots/{existing_topup.id}",
-            status=existing_topup.status,
-            admin_notes=existing_topup.admin_notes,
-            reviewed_by=existing_topup.reviewed_by,
-            reviewed_at=existing_topup.reviewed_at,
-            created_at=existing_topup.created_at,
-        )
+        return _to_topup_out(existing_topup, ws_name, u_email)
 
     # Decode base64 screenshot
     data_str = payload.screenshot_base64
@@ -128,6 +148,7 @@ async def create_topup_request(
         ) from exc
 
     req_id = uuid.uuid4()
+    req_code = generate_short_request_code(req_id)
     filename = f"{req_id}.png"
     file_path = SCREENSHOTS_DIR / filename
     file_path.write_bytes(image_bytes)
@@ -143,6 +164,9 @@ async def create_topup_request(
         total_coins=tier.total_coins,
         screenshot_path=str(filename),
         status="pending",
+        request_code=req_code,
+        utr_reference=payload.utr_reference,
+        notification_status="pending",
     )
     db.add(topup)
     await db.flush()
@@ -153,24 +177,22 @@ async def create_topup_request(
     u_res = await db.execute(select(User.email).where(User.id == user_id))
     u_email = u_res.scalar_one_or_none() or "unknown@user"
 
-    return CoinTopupRequestOut(
-        id=topup.id,
-        workspace_id=topup.workspace_id,
-        workspace_name=ws_name,
-        user_id=topup.user_id,
-        user_email=u_email,
-        tier_id=topup.tier_id,
-        price_inr=topup.price_inr,
-        base_coins=topup.base_coins,
-        bonus_coins=topup.bonus_coins,
-        total_coins=topup.total_coins,
-        screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
-        status=topup.status,
-        admin_notes=topup.admin_notes,
-        reviewed_by=topup.reviewed_by,
-        reviewed_at=topup.reviewed_at,
-        created_at=topup.created_at,
-    )
+    # Fire asynchronous alert to admin via WhatsApp + Brevo backup (never slow down request)
+    async def _bg_dispatch_alert(t_id: uuid.UUID):
+        try:
+            async with get_session() as bg_db:
+                await send_whatsapp_admin_alert(
+                    db=bg_db,
+                    topup_id=t_id,
+                    settings=get_settings(),
+                )
+                await bg_db.commit()
+        except Exception as alert_err:
+            logger.error("Background WhatsApp alert dispatch error for topup %s: %s", t_id, alert_err)
+
+    asyncio.create_task(_bg_dispatch_alert(topup.id))
+
+    return _to_topup_out(topup, ws_name, u_email)
 
 
 async def list_topup_requests(
@@ -185,26 +207,7 @@ async def list_topup_requests(
     )
     items = []
     for topup, ws_name, u_email in res.all():
-        items.append(
-            CoinTopupRequestOut(
-                id=topup.id,
-                workspace_id=topup.workspace_id,
-                workspace_name=ws_name,
-                user_id=topup.user_id,
-                user_email=u_email,
-                tier_id=topup.tier_id,
-                price_inr=topup.price_inr,
-                base_coins=topup.base_coins,
-                bonus_coins=topup.bonus_coins,
-                total_coins=topup.total_coins,
-                screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
-                status=topup.status,
-                admin_notes=topup.admin_notes,
-                reviewed_by=topup.reviewed_by,
-                reviewed_at=topup.reviewed_at,
-                created_at=topup.created_at,
-            )
-        )
+        items.append(_to_topup_out(topup, ws_name, u_email))
     return items
 
 
@@ -285,26 +288,7 @@ async def admin_list_topup_requests(
     res = await db.execute(query)
     items = []
     for topup, ws_name, u_email in res.all():
-        items.append(
-            CoinTopupRequestOut(
-                id=topup.id,
-                workspace_id=topup.workspace_id,
-                workspace_name=ws_name,
-                user_id=topup.user_id,
-                user_email=u_email,
-                tier_id=topup.tier_id,
-                price_inr=topup.price_inr,
-                base_coins=topup.base_coins,
-                bonus_coins=topup.bonus_coins,
-                total_coins=topup.total_coins,
-                screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
-                status=topup.status,
-                admin_notes=topup.admin_notes,
-                reviewed_by=topup.reviewed_by,
-                reviewed_at=topup.reviewed_at,
-                created_at=topup.created_at,
-            )
-        )
+        items.append(_to_topup_out(topup, ws_name, u_email))
     return items
 
 
@@ -341,6 +325,8 @@ async def admin_approve_topup(
     topup.reviewed_by = reviewer_id
     topup.reviewed_at = now
     topup.admin_notes = notes
+    if not topup.approved_via:
+        topup.approved_via = "admin_portal"
 
     tx = CoinTransaction(
         workspace_id=topup.workspace_id,
@@ -354,24 +340,7 @@ async def admin_approve_topup(
     db.add(tx)
     await db.flush()
 
-    return CoinTopupRequestOut(
-        id=topup.id,
-        workspace_id=topup.workspace_id,
-        workspace_name=ws_name,
-        user_id=topup.user_id,
-        user_email=u_email,
-        tier_id=topup.tier_id,
-        price_inr=topup.price_inr,
-        base_coins=topup.base_coins,
-        bonus_coins=topup.bonus_coins,
-        total_coins=topup.total_coins,
-        screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
-        status=topup.status,
-        admin_notes=topup.admin_notes,
-        reviewed_by=topup.reviewed_by,
-        reviewed_at=topup.reviewed_at,
-        created_at=topup.created_at,
-    )
+    return _to_topup_out(topup, ws_name, u_email)
 
 
 async def admin_reject_topup(
@@ -403,26 +372,38 @@ async def admin_reject_topup(
     topup.reviewed_by = reviewer_id
     topup.reviewed_at = now
     topup.admin_notes = notes
+    if not topup.approved_via:
+        topup.approved_via = "admin_portal"
     await db.flush()
 
-    return CoinTopupRequestOut(
-        id=topup.id,
-        workspace_id=topup.workspace_id,
-        workspace_name=ws_name,
-        user_id=topup.user_id,
-        user_email=u_email,
-        tier_id=topup.tier_id,
-        price_inr=topup.price_inr,
-        base_coins=topup.base_coins,
-        bonus_coins=topup.bonus_coins,
-        total_coins=topup.total_coins,
-        screenshot_url=f"/api/v1/coins/screenshots/{topup.id}",
-        status=topup.status,
-        admin_notes=topup.admin_notes,
-        reviewed_by=topup.reviewed_by,
-        reviewed_at=topup.reviewed_at,
-        created_at=topup.created_at,
-    )
+    return _to_topup_out(topup, ws_name, u_email)
+
+
+async def resend_admin_notification(
+    db: AsyncSession, *, request_id: uuid.UUID
+) -> ResendNotificationResponse:
+    res = await db.execute(select(CoinTopupRequest).where(CoinTopupRequest.id == request_id))
+    topup = res.scalar_one_or_none()
+    if topup is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Top-up request not found.")
+
+    settings = get_settings()
+    success = await send_whatsapp_admin_alert(db=db, topup_id=topup.id, settings=settings)
+    await db.flush()
+
+    status_str = topup.notification_status
+    if success:
+        return ResendNotificationResponse(
+            success=True,
+            notification_status=status_str,
+            message=f"Notification dispatched successfully to {settings.admin_notify_whatsapp} & admin email.",
+        )
+    else:
+        return ResendNotificationResponse(
+            success=False,
+            notification_status=status_str,
+            message=f"Notification dispatch failed: {topup.notify_error or 'Provider error'}",
+        )
 
 
 async def deduct_call_coins(

@@ -31,6 +31,7 @@ export const CoinTopupRequestCreateSchema = z.object({
   tier_id: z.string(),
   screenshot_base64: z.string().min(1, "Screenshot proof is required"),
   screenshot_filename: z.string().optional(),
+  utr_reference: z.string().optional(),
 });
 
 export type CoinTopupRequestCreate = z.infer<typeof CoinTopupRequestCreateSchema>;
@@ -48,6 +49,11 @@ export const CoinTopupRequestOutSchema = z.object({
   total_coins: z.number().int(),
   screenshot_url: z.string(),
   status: z.enum(["pending", "approved", "rejected"]),
+  request_code: z.string().optional(),
+  utr_reference: z.string().nullable().optional(),
+  approved_via: z.string().nullable().optional(),
+  notification_status: z.string().optional(),
+  notify_error: z.string().nullable().optional(),
   admin_notes: z.string().nullable().optional(),
   reviewed_by: z.string().uuid().nullable().optional(),
   reviewed_at: z.string().datetime({ offset: true }).nullable().optional(),
@@ -55,6 +61,15 @@ export const CoinTopupRequestOutSchema = z.object({
 });
 
 export type CoinTopupRequestOut = z.infer<typeof CoinTopupRequestOutSchema>;
+
+export const ResendNotificationResponseSchema = z.object({
+  success: z.boolean(),
+  notification_status: z.string(),
+  message: z.string(),
+});
+
+export type ResendNotificationResponse = z.infer<typeof ResendNotificationResponseSchema>;
+
 
 export const CoinTransactionOutSchema = z.object({
   id: z.string().uuid(),

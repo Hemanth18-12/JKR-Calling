@@ -49,6 +49,7 @@ export function CoinPaymentClient({
 
   const [screenshotBase64, setScreenshotBase64] = React.useState<string | null>(null);
   const [screenshotPreview, setScreenshotPreview] = React.useState<string | null>(null);
+  const [utrReference, setUtrReference] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
   const [submittedRequest, setSubmittedRequest] = React.useState<CoinTopupRequestOut | null>(null);
   const [previewModalOpen, setPreviewModalOpen] = React.useState(false);
@@ -106,11 +107,13 @@ export function CoinPaymentClient({
       const req = await coinsApi.createTopupRequest(workspaceId, {
         tier_id: selectedTier.id,
         screenshot_base64: screenshotBase64,
+        utr_reference: utrReference.trim() || undefined,
       });
 
       setSubmittedRequest(req);
       setScreenshotBase64(null);
       setScreenshotPreview(null);
+      setUtrReference("");
       if (fileInputRef.current) fileInputRef.current.value = "";
 
       toast({
@@ -158,6 +161,12 @@ export function CoinPaymentClient({
           </div>
 
           <div className="mx-auto max-w-md rounded-xl border border-border/80 bg-surface-raised p-4 text-xs space-y-2 text-left">
+            <div className="flex justify-between items-center pb-2 border-b border-border/60">
+              <span className="text-muted-foreground">Request Code:</span>
+              <span className="font-mono text-primary font-bold text-sm bg-primary/20 border border-primary/40 px-2 py-0.5 rounded">
+                {submittedRequest.request_code || submittedRequest.id.slice(0, 8)}
+              </span>
+            </div>
             <div className="flex justify-between items-center">
               <span className="text-muted-foreground">Request ID:</span>
               <span className="font-mono text-foreground font-semibold">
@@ -357,6 +366,22 @@ export function CoinPaymentClient({
                   onChange={handleFileChange}
                   disabled={uploading}
                   className="block w-full text-xs text-muted-foreground file:mr-3 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-primary file:text-black hover:file:bg-primary/90 cursor-pointer disabled:opacity-50 border border-border rounded-xl p-1 bg-surface-raised/50"
+                />
+              {/* Optional UTR / UPI Transaction ID */}
+              <div className="space-y-1.5">
+                <Label htmlFor="pay-utr-input" className="text-xs font-semibold text-foreground flex items-center justify-between">
+                  <span>UTR / UPI Transaction ID (Optional)</span>
+                  <span className="text-[10px] text-muted-foreground font-normal">e.g. 12-digit reference</span>
+                </Label>
+                <Input
+                  id="pay-utr-input"
+                  type="text"
+                  placeholder="e.g. 428190182746"
+                  value={utrReference}
+                  onChange={(e) => setUtrReference(e.target.value)}
+                  disabled={uploading}
+                  className="h-9 text-xs font-mono"
+                  maxLength={64}
                 />
               </div>
 

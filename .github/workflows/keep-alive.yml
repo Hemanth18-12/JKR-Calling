@@ -2,8 +2,8 @@ name: Render Free Tier Keep-Alive
 
 on:
   schedule:
-    # Trigger every 10 minutes to prevent Render free-tier instance from sleeping (15-min idle timeout)
-    - cron: '*/10 * * * *'
+    # Ping every 12 minutes to keep Render free tier alive while inside the 15-min idle timeout window
+    - cron: '*/12 * * * *'
   workflow_dispatch:
 
 jobs:
@@ -11,13 +11,32 @@ jobs:
     name: Ping API Health
     runs-on: ubuntu-latest
     steps:
-      - name: Send Keep-Alive Ping to Render API
+      - name: Send Keep-Alive Ping to Render API (Lightweight /health)
         run: |
-          START_TIME=$(date +%s%N)
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 https://jkr-api.onrender.com/health)
-          END_TIME=$(date +%s%N)
-          DURATION_MS=$(( (END_TIME - START_TIME) / 1000000 ))
-          echo "Render /health pinged: HTTP $HTTP_STATUS in ${DURATION_MS}ms"
-          if [ "$HTTP_STATUS" -ne 200 ]; then
-            echo "::warning ::Render API returned non-200 status code: $HTTP_STATUS"
+          TARGET_URL="https://jkr-api.onrender.com/health"
+          echo "Pinging lightweight health endpoint: $TARGET_URL"
+          
+          SUCCESS=0
+          for attempt in 1 2 3; do
+            echo "--- Attempt $attempt ---"
+            START_TIME=$(date +%s%N)
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 75 "$TARGET_URL" || echo "000")
+            END_TIME=$(date +%s%N)
+            DURATION_MS=$(( (END_TIME - START_TIME) / 1000000 ))
+            
+            echo "Attempt $attempt: HTTP $HTTP_STATUS in ${DURATION_MS}ms"
+            if [ "$HTTP_STATUS" -eq 200 ]; then
+              SUCCESS=1
+              echo "✅ Keep-alive successful on attempt $attempt (${DURATION_MS}ms)"
+              break
+            fi
+            
+            echo "⚠️ Attempt $attempt failed (HTTP $HTTP_STATUS). Retrying in 10s..."
+            sleep 10
+          done
+
+          if [ "$SUCCESS" -ne 1 ]; then
+            echo "❌ Keep-alive failed after 3 attempts. Render API may be down or out of free hours."
+            exit 1
           fi
+
