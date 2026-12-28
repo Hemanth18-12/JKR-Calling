@@ -126,6 +126,10 @@ async def synthesize_for_stream(
     leaving the customer in silence (spec §72: "Do not leave caller in
     silence indefinitely") — a documented P2 limitation, not a silent gap;
     see docs/TWILIO_MEDIA_STREAMS.md's Known Limitations section."""
+    from jkr_conversation.formatter import clean_spoken_text
+    text = clean_spoken_text(text, language=language_code)
+    if not text:
+        return None
     try:
         if select_tts_provider(settings) == "cartesia":
             tts = CartesiaTTS(
