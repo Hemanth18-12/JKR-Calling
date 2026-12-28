@@ -79,7 +79,7 @@ async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, foll
                 select(Appointment).where(
                     Appointment.workspace_id == workspace_id,
                     Appointment.call_session_id == follow_up_task.call_session_id,
-                    Appointment.status == "scheduled",
+                    Appointment.status.in_(["scheduled", "confirmed"]),
                 ).order_by(Appointment.created_at.desc())
             )
             apt = apt_result.scalar_one_or_none()
@@ -89,8 +89,12 @@ async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, foll
                 return
 
             if apt and apt.scheduled_for:
-                date_str = apt.scheduled_for.strftime("%A, %B %d, %Y")
-                time_str = apt.scheduled_for.strftime("%I:%M %p")
+                from zoneinfo import ZoneInfo
+                from jkr_db.models.tenancy import Workspace
+                ws = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
+                local_time = apt.scheduled_for.astimezone(ZoneInfo((ws.timezone if ws else None) or "Asia/Kolkata"))
+                date_str = local_time.strftime("%A, %B %d, %Y")
+                time_str = local_time.strftime("%I:%M %p %Z")
             else:
                 date_str = "upcoming appointment date"
                 time_str = "confirmed time"
@@ -231,7 +235,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
     existing_apt = apt_check.scalar_one_or_none()
     # Only a persisted scheduled appointment is authoritative.
     if category not in {"do_not_call", "wrong_number"}:
-        if existing_apt is not None and existing_apt.status == "scheduled":
+        if existing_apt is not None and existing_apt.status in {"scheduled", "confirmed"}:
             category = "appointment_booked"
             lead_score = "hot"
             reasons = ["Appointment successfully recorded during call"]
@@ -392,6 +396,8 @@ def _classify_outcome(*, objective: str, objective_status: str, known_fields: di
     ):
         return "appointment_booked", "hot", [f"{k}: {v}" for k, v in known_fields.items()] or ["Customer confirmed appointment verbally on call"]
 
+    if objective_status == "needs_human":
+        return "needs_human", "warm", ["Human review requested or booking not completed"]
     if objective_status == "completed" and known_fields:
         return "qualified", "warm", [f"{k}: {v}" for k, v in known_fields.items()]
     if known_fields:
