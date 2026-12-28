@@ -245,8 +245,21 @@ async def _run_book_appointment(
     if contact_id is None:
         raise ToolInputError("book_appointment requires a contact_id (no real contact attached to this call)")
     contact = await _get_workspace_contact(db, workspace_id=workspace_id, contact_id=contact_id)
-    scheduled_for = parse_fuzzy_datetime(tool_input.get("preferred_date"), tool_input.get("preferred_time"))
-    location = tool_input.get("location") or "Aaha Dental Care, Road No. 12, Banjara Hills, Hyderabad"
+    exact = bool(tool_input.get("require_exact_slot"))
+    if exact:
+        from jkr_db.confirmed_slot import parse_confirmed_slot
+        from zoneinfo import ZoneInfoNotFoundError
+        workspace = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
+        try:
+            scheduled_for = parse_confirmed_slot(
+                str(tool_input.get("preferred_date") or ""), str(tool_input.get("preferred_time") or ""),
+                timezone=(workspace.timezone if workspace else None) or "Asia/Kolkata",
+            )
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ToolInputError("An exact future appointment date and time are required") from exc
+    else:
+        scheduled_for = parse_fuzzy_datetime(tool_input.get("preferred_date"), tool_input.get("preferred_time"))
+    location = tool_input.get("location") or (None if exact else "Aaha Dental Care, Road No. 12, Banjara Hills, Hyderabad")
 
     # Idempotency check: if an appointment for this call session is already booked, return it
     if call_session_id is not None:
@@ -276,6 +289,8 @@ async def _run_book_appointment(
         ).limit(1)
     )
     if conflict_check.scalar_one_or_none() is not None:
+        if exact:
+            raise ToolInputError("Requested appointment slot is unavailable")
         scheduled_for = scheduled_for + timedelta(minutes=30)
 
     appointment = Appointment(
@@ -609,6 +624,8 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         raise ToolInputError(f"send_{channel} requires a contact_id")
     contact = await _get_workspace_contact(db, workspace_id=workspace_id, contact_id=contact_id)
     body = tool_input.get("body", "")
+    if contact.is_suppressed or contact.consent_status not in {"granted", "opted_in"}:
+        return {"status": "failed", "error": "Recipient consent is required", "channel": channel}
     media_url = tool_input.get("media_url")
     now = datetime.now(UTC)
 
