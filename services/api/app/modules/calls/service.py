@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 
 import httpx
@@ -80,25 +81,26 @@ async def start_test_call(
     if agent_result.scalar_one_or_none() is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
 
-    resolved_contact_id = contact_id
-    if resolved_contact_id is None:
-        if phone_e164:
-            contact_res = await db.execute(select(Contact).where(Contact.workspace_id == workspace_id, Contact.phone_e164 == phone_e164))
-            c = contact_res.scalar_one_or_none()
-            if c is None:
-                c = Contact(workspace_id=workspace_id, phone_e164=phone_e164, full_name=contact_name or "Test Customer", lead_source="api")
-                db.add(c)
-                await db.flush()
-            resolved_contact_id = c.id
+    # A text simulation must never select an unrelated contact or create
+    # a real-looking fallback customer. Only resolve explicitly supplied IDs
+    # or numbers already present in this workspace.
+    phone_e164 = (phone_e164 or "").strip() or None
+    if phone_e164 and not re.fullmatch(r"\+[1-9]\d{7,14}", phone_e164):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Test phone must use E.164 format")
+    resolved_contact_id = None
+    if contact_id is not None or phone_e164 is not None:
+        query = select(Contact).where(Contact.workspace_id == workspace_id)
+        if contact_id is not None:
+            query = query.where(Contact.id == contact_id)
         else:
-            # Pick first available contact in workspace, or create a default test contact
-            first_contact_res = await db.execute(select(Contact).where(Contact.workspace_id == workspace_id).order_by(Contact.created_at.desc()))
-            c = first_contact_res.scalar_one_or_none()
-            if c is None:
-                c = Contact(workspace_id=workspace_id, phone_e164="+918019101606", full_name=contact_name or "Test Customer", lead_source="api")
-                db.add(c)
-                await db.flush()
-            resolved_contact_id = c.id
+            query = query.where(Contact.phone_e164 == phone_e164)
+        contact = (await db.execute(query)).scalar_one_or_none()
+        if contact_id is not None and contact is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Contact not found in this workspace")
+        if contact is not None:
+            if phone_e164 and phone_e164 != contact.phone_e164:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Test phone does not match the selected contact")
+            resolved_contact_id = contact.id
 
     payload = {
         "workspace_id": str(workspace_id),

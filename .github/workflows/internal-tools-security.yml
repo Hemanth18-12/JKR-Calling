@@ -1,0 +1,35 @@
+name: Internal tools and Test Lab security
+on:
+  pull_request:
+    paths:
+      - 'services/api/**'
+      - 'services/voice-worker/**'
+      - 'packages/db/**'
+      - 'infra/dograh/**'
+      - '.github/workflows/internal-tools-security.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/api/**'
+      - 'services/voice-worker/**'
+      - 'packages/db/**'
+      - 'infra/dograh/**'
+      - '.github/workflows/internal-tools-security.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql+asyncpg://dummy:dummy@localhost:55432/jkr_disposable
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --package jkr-api --package jkr-voice-worker --dev
+      - name: Callback authorization and Test Lab isolation
+        run: |
+          PYTHONPATH=services/api:packages/db:packages/conversation:packages/messaging .venv/bin/python -m pytest services/api/tests/test_internal_tools_security.py packages/db/tests/test_mock_followup_isolation.py -q
+      - name: Voice worker local simulation and callback authentication
+        run: |
+          PYTHONPATH=services/voice-worker:packages/db:packages/conversation:packages/messaging .venv/bin/python -m pytest services/voice-worker/tests/test_dograh_workflow_migration.py -q
