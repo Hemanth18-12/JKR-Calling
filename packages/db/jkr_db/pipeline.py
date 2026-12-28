@@ -396,6 +396,8 @@ def _classify_outcome(*, objective: str, objective_status: str, known_fields: di
     ):
         return "appointment_booked", "hot", [f"{k}: {v}" for k, v in known_fields.items()] or ["Customer confirmed appointment verbally on call"]
 
+    if objective_status == "not_interested":
+        return "not_interested", "not_qualified", ["Customer declined the appointment"]
     if objective_status == "needs_human":
         return "needs_human", "warm", ["Human review requested or booking not completed"]
     if objective_status == "completed" and known_fields:
