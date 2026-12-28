@@ -42,7 +42,8 @@ def test_uncertain_or_negative_answer_cannot_book():
     state = booking_state()
     decide(state, "book it")
     assert decide(state, "yes but not now").reason != "appointment_slot_confirmed"
-    assert decide(state, "no").action == "HUMAN_HANDOFF"
+    assert decide(state, "no").reason == "appointment_declined"
+    assert state["appointment_declined"]
 
 def test_nonappointment_objective_unchanged():
     state = {"objective": "collect_feedback"}
