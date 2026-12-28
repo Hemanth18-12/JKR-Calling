@@ -51,6 +51,10 @@ def _fallback_text(
 ) -> str:
     prefix = _question_prefix(decision=decision, extraction=extraction, rag_chunks=rag_chunks, language=language)
 
+    if decision.reason.startswith("sales_wait_"):
+        from jkr_conversation.sales_flow import stage_question
+        return prefix + stage_question(state["sales_stage"], language)
+
     if decision.action == "CLARIFY" and decision.target_field:
         candidates = extraction.uncertain_fields.get(decision.target_field) or [
             extraction.extracted_fields.get(decision.target_field, "")
@@ -222,7 +226,7 @@ def _build_prompt(
 
     clean_biz = (business_identity or "").strip() or "Our Business"
 
-    is_clothing = any(k in clean_biz.lower() for k in ["cloth", "apparel", "wear", "boutique", "fashion", "garment", "textile"])
+    is_clothing = not state.get("live_real_call") and any(k in clean_biz.lower() for k in ["cloth", "apparel", "wear", "boutique", "fashion", "garment", "textile"])
     customer_name = state.get("customer_name") or "there"
     cust_greeting_target = customer_name if customer_name not in ("there", "Customer", "none") else "the customer"
 
@@ -267,6 +271,11 @@ def _build_prompt(
         "7. If declined / not interested: Thank them warmly and sincerely for their time ('సరే అండి, మీ సమయానికి చాలా ధన్యవాదాలు! ఉంటానండి' / 'Thank you so much for your time, have a great day!'), and end the call gracefully without pushing.\n\n"
     )
 
+    if state.get("sales_stage") in {"interest", "offer"}:
+        from jkr_conversation.sales_flow import stage_question
+        action_guidance = ("Answer the actual question first using approved facts only. Do not repeat the introduction, customer name, or invent any promotion. "
+                           "Do not collect a date or time. End with this single question: " + stage_question(state["sales_stage"], language))
+
     system = (
         f"IDENTITY & PERSONA\n"
         f"You are {clean_biz}'s AI voice assistant speaking live on a telephone call. "
@@ -306,7 +315,7 @@ def _build_prompt(
         "- Move the conversation forward on EVERY turn.\n\n"
         "SPEECH STYLE\n"
         f"Spoken dialogue ({response_length}): one or two short sentences, like a real phone conversation — not a written essay. "
-        "No markdown, no bullets, no lists, no headers, no emojis. "
+        "No markdown, no bullets, no lists, no headers, no emojis, no ellipses, no spoken punctuation labels. "
         "Acknowledge the customer's point naturally before moving to the next action. "
         "Do not repeat robotic filler openers verbatim every turn."
         + _brevity_instruction(recent_interrupt_count)
@@ -384,6 +393,15 @@ async def generate(
     recent_interrupt_count: int = 0,
 ) -> str:
     objective = objectives.get_objective(state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
+
+    if decision.reason in {"sales_offer", "sales_date", "sales_declined"}:
+        from jkr_conversation.sales_flow import stage_question
+        stage = {"sales_offer": "offer", "sales_date": "date", "sales_declined": "declined"}[decision.reason]
+        return stage_question(stage, language)
+
+    if decision.reason.startswith("sales_wait_") and not decision.answer_question_first and not extraction.objection:
+        from jkr_conversation.sales_flow import stage_question
+        return stage_question(state["sales_stage"], language)
 
     if decision.reason == "appointment_declined":
         return {"te": "సరే అండి, పర్వాలేదు. మీ సమయానికి ధన్యవాదాలు!", "hi": "ठीक है, कोई बात नहीं। आपके समय के लिए धन्यवाद!", "en": "Of course, no problem. Thank you for your time!"}[lang_prefix(language)]
