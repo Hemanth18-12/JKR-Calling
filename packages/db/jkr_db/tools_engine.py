@@ -381,6 +381,7 @@ async def _run_book_appointment(
             start_time=scheduled_for,
             duration_minutes=30,
             location=location,
+            workspace_id=workspace_id,
         )
         invites_dir = os.path.join(os.getcwd(), "data", "calendar_invites")
         os.makedirs(invites_dir, exist_ok=True)

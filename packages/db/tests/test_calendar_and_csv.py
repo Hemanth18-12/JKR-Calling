@@ -119,3 +119,28 @@ def test_csv_export_format_and_parsing():
     assert rows[0][0] == "Appointment ID"
     assert rows[1][1] == "Gowtham Krishna"
     assert rows[1][4] == "30"
+
+
+def test_signed_calendar_link_is_bound_to_workspace_appointment_and_expiry():
+    from urllib.parse import parse_qs, urlsplit
+    from jkr_db.calendar_invite import signed_calendar_download_url, verify_calendar_invite
+
+    workspace, appointment = uuid.uuid4(), uuid.uuid4()
+    now = 1_800_000_000
+    secret = "test-only-secret"
+    url = signed_calendar_download_url(
+        appointment_id=appointment, workspace_id=workspace,
+        api_base_url="https://example.com", secret=secret, expires_at=now + 60,
+    )
+    parsed = urlsplit(url)
+    params = parse_qs(parsed.query)
+    assert parsed.path == f"/api/v1/appointments/{appointment}/invite.ics"
+    assert params["workspace_id"] == [str(workspace)]
+    args = dict(workspace_id=workspace, appointment_id=appointment, expires=now + 60,
+                signature=params["signature"][0], secret=secret, now=now)
+    assert verify_calendar_invite(**args)
+    assert not verify_calendar_invite(**(args | {"workspace_id": uuid.uuid4()}))
+    assert not verify_calendar_invite(**(args | {"appointment_id": uuid.uuid4()}))
+    assert not verify_calendar_invite(**(args | {"now": now + 61}))
+    assert not verify_calendar_invite(**(args | {"expires": now + 120}))
+    assert not verify_calendar_invite(**(args | {"signature": "a" * 64}))

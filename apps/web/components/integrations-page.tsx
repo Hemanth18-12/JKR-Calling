@@ -69,7 +69,7 @@ function NewWebhookForm({ workspaceId }: { workspaceId: string }) {
     formState: { errors, isSubmitting },
   } = useForm<WebhookEndpointCreate>({
     resolver: zodResolver(WebhookEndpointCreate),
-    defaultValues: { event_types: ["call.completed", "crm.lead.created"] },
+    defaultValues: { event_types: ["call.completed"] },
   });
 
   const onSubmit = async (data: WebhookEndpointCreate) => {
@@ -77,7 +77,7 @@ function NewWebhookForm({ workspaceId }: { workspaceId: string }) {
     try {
       await integrationsApi.createWebhook(workspaceId, data);
       toast({ title: "Webhook Registered", description: `Endpoint ${data.url} is now active.`, variant: "success" });
-      reset({ event_types: ["call.completed", "crm.lead.created"] });
+      reset({ event_types: ["call.completed"] });
       router.refresh();
     } catch (err) {
       setFormError(err instanceof ApiClientError ? err.message : "Could not register webhook.");
@@ -177,12 +177,11 @@ export function IntegrationsPage({
   const [testWebhookUrl, setTestWebhookUrl] = React.useState("");
 
   // Form states for modals
-  const [googleEmail, setGoogleEmail] = React.useState("gowthamkrishna19123@gmail.com");
-  const [calendarId, setCalendarId] = React.useState("primary");
   const [sheetsSpreadsheetId, setSheetsSpreadsheetId] = React.useState("");
   const [sheetsName, setSheetsName] = React.useState("Appointments & Leads");
 
-  const [n8nUrl, setN8nUrl] = React.useState("https://n8n.io");
+  const [n8nUrl, setN8nUrl] = React.useState("");
+  const [n8nWebhookUrl, setN8nWebhookUrl] = React.useState("");
   const [n8nKey, setN8nKey] = React.useState("");
   const [crmType, setCrmType] = React.useState<"hubspot" | "webhook">("hubspot");
   const [hubspotToken, setHubspotToken] = React.useState("");
@@ -191,7 +190,7 @@ export function IntegrationsPage({
   const [metaPageId, setMetaPageId] = React.useState("");
   const [metaPageName, setMetaPageName] = React.useState("My Facebook Page");
   const [metaToken, setMetaToken] = React.useState("");
-  const [waPhone, setWaPhone] = React.useState("+919876543210");
+  const [waPhone, setWaPhone] = React.useState("");
   const [waWabaId, setWaWabaId] = React.useState("");
   const [waToken, setWaToken] = React.useState("");
 
@@ -243,68 +242,20 @@ export function IntegrationsPage({
   };
 
   const handleOAuthGoogle = async (type: string) => {
+    setModalLoading(true);
+    setModalError(null);
     try {
-      const resp = await integrationsApi.getGoogleAuthUrl(workspaceId, type);
+      const destination = type === "google_sheets"
+        ? { spreadsheet_id: sheetsSpreadsheetId.trim(), sheet_name: sheetsName.trim() || "Appointments & Leads" }
+        : undefined;
+      const resp = await integrationsApi.getGoogleAuthUrl(workspaceId, type, undefined, destination);
       if (resp.configured && resp.auth_url) {
         window.location.href = resp.auth_url;
       } else {
-        toast({
-          title: "Google OAuth Setup Required",
-          description: resp.message || "Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for OAuth redirect, or use Direct Connect below.",
-          variant: "default",
-        });
+        setModalError(resp.message || "Google OAuth is not configured. Built-in export remains available.");
       }
     } catch (err) {
-      toast({
-        title: "Connection Error",
-        description: err instanceof ApiClientError ? err.message : "Failed to initiate Google OAuth flow.",
-        variant: "danger",
-      });
-    }
-  };
-
-  const handleConnectGoogleCalendar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setModalLoading(true);
-    setModalError(null);
-    try {
-      await integrationsApi.connectGoogleCalendar(workspaceId, {
-        email: googleEmail,
-        calendar_id: calendarId,
-      });
-      toast({
-        title: "Google Calendar Connected",
-        description: `Connected to ${googleEmail} (${calendarId}). Appointments will sync automatically.`,
-        variant: "success",
-      });
-      setActiveModal(null);
-      router.refresh();
-    } catch (err) {
-      setModalError(err instanceof ApiClientError ? err.message : "Failed to connect Google Calendar.");
-    } finally {
-      setModalLoading(false);
-    }
-  };
-
-  const handleConnectGoogleSheets = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setModalLoading(true);
-    setModalError(null);
-    try {
-      await integrationsApi.connectGoogleSheets(workspaceId, {
-        email: googleEmail,
-        spreadsheet_id: sheetsSpreadsheetId || "jkr-appointments-leads-sheet",
-        sheet_name: sheetsName || "Appointments & Leads",
-      });
-      toast({
-        title: "Google Sheets Connected",
-        description: `Connected to ${googleEmail}. Appointments and leads will append automatically.`,
-        variant: "success",
-      });
-      setActiveModal(null);
-      router.refresh();
-    } catch (err) {
-      setModalError(err instanceof ApiClientError ? err.message : "Failed to connect Google Sheets.");
+      setModalError(err instanceof ApiClientError ? err.message : "Failed to initiate Google OAuth flow.");
     } finally {
       setModalLoading(false);
     }
@@ -321,8 +272,8 @@ export function IntegrationsPage({
         access_token: metaToken || undefined,
       });
       toast({
-        title: "Meta Lead Ads Connected",
-        description: `Facebook Page ${res.page_id} is now verified and active.`,
+        title: "Meta Page Verified",
+        description: `Facebook Page ${res.page_id} verified. Incoming lead automation still requires a lead webhook.`,
         variant: "success",
       });
       setActiveModal(null);
@@ -345,7 +296,7 @@ export function IntegrationsPage({
         access_token: waToken || undefined,
       });
       toast({
-        title: "WhatsApp Business Connected",
+        title: "WhatsApp Account Verified",
         description: `WhatsApp line ${waPhone} is now verified and active.`,
         variant: "success",
       });
@@ -363,8 +314,8 @@ export function IntegrationsPage({
     setModalLoading(true);
     setModalError(null);
     try {
-      await integrationsApi.verifyN8n(workspaceId, { instance_url: n8nUrl, api_key: n8nKey || undefined });
-      toast({ title: "n8n Connected", description: `Successfully verified instance at ${n8nUrl}`, variant: "success" });
+      await integrationsApi.verifyN8n(workspaceId, { instance_url: n8nUrl, webhook_url: n8nWebhookUrl, api_key: n8nKey || undefined });
+      toast({ title: "n8n Connected", description: "The production workflow accepted a test event.", variant: "success" });
       setActiveModal(null);
       router.refresh();
     } catch (err) {
@@ -427,6 +378,7 @@ export function IntegrationsPage({
           const Icon = INTEGRATION_ICONS[item.type] || Globe;
           const isConnected = item.status === "connected";
           const isConnecting = item.status === "connecting";
+          const isVerified = item.status === "verified";
           const isError = item.status === "error";
           const isBuiltIn = item.type === "google_calendar" || item.type === "google_sheets";
           const isExpanded = !!expandedGuides[item.type];
@@ -470,14 +422,14 @@ export function IntegrationsPage({
                         {item.type === "google_calendar" ? (
                           <p className="text-xs text-emerald-400 font-medium flex items-center gap-1 mt-0.5">
                             <CheckCircle2 className="h-3 w-3" />
-                            Free · Universal (.ics)
+                            {item.external_connected ? "Google account verified · .ics available" : "Free · Universal (.ics)"}
                           </p>
                         ) : item.type === "google_sheets" ? (
                           <p className="text-xs text-emerald-400 font-medium flex items-center gap-1 mt-0.5">
                             <CheckCircle2 className="h-3 w-3" />
-                            Free · On-demand CSV
+                            {item.external_connected ? "Google account verified · CSV available" : "Free · On-demand CSV"}
                           </p>
-                        ) : isConnected ? (
+                        ) : (isConnected || isVerified) ? (
                           <p className="text-xs text-emerald-400 font-medium flex items-center gap-1 mt-0.5">
                             <CheckCircle2 className="h-3 w-3" />
                             {item.connected_account || "Connected"}
@@ -504,6 +456,8 @@ export function IntegrationsPage({
                         ? "Active (Built-in)"
                         : isConnected
                         ? "Connected"
+                        : isVerified
+                        ? "Account verified"
                         : isError
                         ? "Error"
                         : isConnecting
@@ -512,7 +466,7 @@ export function IntegrationsPage({
                     </Badge>
                   </div>
 
-                  {item.last_error && isError && (
+                  {item.last_error && (
                     <div className="mb-2.5 p-2 rounded-lg bg-danger/10 border border-danger/20 text-xs text-danger flex items-start gap-1.5">
                       <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                       <span className="line-clamp-2">{item.last_error}</span>
@@ -675,7 +629,7 @@ export function IntegrationsPage({
                     </Button>
 
                     {/* Portal link for connected services */}
-                    {isConnected && item.external_url && item.external_url.startsWith("http") && (
+                    {(isConnected || isVerified) && item.external_url && item.external_url.startsWith("http") && (
                       <a
                         href={item.external_url}
                         target="_blank"
@@ -696,7 +650,7 @@ export function IntegrationsPage({
                   </div>
 
                   <div className="flex items-center gap-1.5">
-                    {isConnected && !isBuiltIn ? (
+                    {((isConnected || isVerified) && !isBuiltIn && item.type !== "webhook") || (isBuiltIn && item.external_connected) ? (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -706,22 +660,25 @@ export function IntegrationsPage({
                       >
                         <Unplug className="h-3 w-3 mr-1" /> Disconnect
                       </Button>
-                    ) : !isBuiltIn ? (
+                    ) : item.type === "webhook" ? (
+                      <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => document.getElementById("webhook-endpoints")?.scrollIntoView({ behavior: "smooth" })}>Manage endpoints</Button>
+                    ) : (
                       <Button
                         size="sm"
                         variant="default"
                         className="h-7 text-xs px-2.5"
                         onClick={() => {
                           setModalError(null);
-                          if (item.type === "crm") setActiveModal("crm");
+                          if (isBuiltIn) setActiveModal(item.type);
+                          else if (item.type === "crm") setActiveModal("crm");
                           else if (item.type === "n8n") setActiveModal("n8n");
                           else if (item.type === "meta_lead_ads") setActiveModal("meta");
                           else if (item.type === "whatsapp") setActiveModal("whatsapp");
                         }}
                       >
-                        Connect
+                        {isBuiltIn ? "Optional Google Sync" : isVerified ? "Verify account" : "Connect"}
                       </Button>
-                    ) : null}
+                    )}
                   </div>
                 </div>
               </CardContent>
@@ -731,7 +688,7 @@ export function IntegrationsPage({
       </div>
 
       {/* Webhook Endpoints Management */}
-      <div className="grid gap-6 lg:grid-cols-3">
+      <div id="webhook-endpoints" className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2 border-border/60">
           <CardHeader>
             <div className="flex items-center justify-between">
@@ -752,7 +709,7 @@ export function IntegrationsPage({
                 <Webhook className="h-8 w-8 mx-auto text-muted-foreground/50 mb-2" />
                 <p className="text-sm font-medium text-foreground">No webhooks registered</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Add an endpoint to receive signed call.completed & CRM events.
+                  Add an endpoint to receive signed call.completed events.
                 </p>
               </div>
             ) : (
@@ -777,7 +734,7 @@ export function IntegrationsPage({
                   <Send className="h-4 w-4 text-primary" /> Send Test Webhook
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Dispatches a real call.completed event with HMAC-SHA256 signature.
+                  Sends a synthetic call.completed event. Registered endpoints use their saved HMAC secret; ad-hoc tests are unsigned.
                 </CardDescription>
               </div>
               <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => setActiveModal(null)}>
@@ -835,7 +792,7 @@ export function IntegrationsPage({
                   <Database className="h-4 w-4 text-primary" /> Connect CRM Lead Pipeline
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Sync qualified callers directly into your CRM.
+                  Sync opted-in qualified callers directly into your CRM.
                 </CardDescription>
               </div>
               <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => setActiveModal(null)}>
@@ -1068,6 +1025,34 @@ export function IntegrationsPage({
         </div>
       )}
 
+      {(activeModal === "google_calendar" || activeModal === "google_sheets") && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <Card className="w-full max-w-md border-border bg-surface shadow-2xl">
+            <CardHeader>
+              <CardTitle className="text-base">Optional Google {activeModal === "google_calendar" ? "Calendar" : "Sheets"} Sync</CardTitle>
+              <CardDescription>Built-in export remains available. Connect a real Google account to sync future appointments.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void handleOAuthGoogle(activeModal); }}>
+                {activeModal === "google_sheets" && (
+                  <>
+                    <div><Label htmlFor="google-sheet-id">Spreadsheet ID</Label>
+                      <Input id="google-sheet-id" value={sheetsSpreadsheetId} onChange={(e) => setSheetsSpreadsheetId(e.target.value)} required placeholder="ID from your spreadsheet URL" /></div>
+                    <div><Label htmlFor="google-sheet-tab">Sheet tab name</Label>
+                      <Input id="google-sheet-tab" value={sheetsName} onChange={(e) => setSheetsName(e.target.value)} required /></div>
+                  </>
+                )}
+                {modalError && <p className="text-xs text-danger">{modalError}</p>}
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setActiveModal(null)}>Cancel</Button>
+                  <Button type="submit" size="sm" loading={modalLoading}>Authorize Google</Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
       {/* Modal: n8n Configuration */}
       {activeModal === "n8n" && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
@@ -1095,6 +1080,12 @@ export function IntegrationsPage({
                     required
                     className="mt-1"
                   />
+                </div>
+                <div>
+                  <Label htmlFor="n8n-webhook-url" className="text-xs font-medium">Production webhook URL</Label>
+                  <Input id="n8n-webhook-url" placeholder="https://n8n.yourdomain.com/webhook/jkr"
+                    value={n8nWebhookUrl} onChange={(e) => setN8nWebhookUrl(e.target.value)} required className="mt-1" />
+                  <p className="text-xs text-muted-foreground mt-1">Connecting sends a synthetic integration.test event. Activate the workflow first.</p>
                 </div>
                 <div>
                   <Label htmlFor="n8n-key" className="text-xs font-medium">API Key (Optional)</Label>

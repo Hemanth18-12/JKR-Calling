@@ -25,7 +25,7 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     whatItDoes:
       "Sends real-time JSON notifications from JKR Calling directly to your own server, CRM, or backend API as soon as a phone call or chat ends.",
     whyUseIt:
-      "Get call transcripts, call audio recordings, caller intent summaries, qualification scores, and appointment details delivered to your system instantly with zero manual data entry.",
+      "Receive the completed call ID, outcome, lead score, and summary in your own system.",
     prerequisites: [
       "A public HTTPS endpoint URL that can receive POST requests (e.g. https://yourdomain.com/api/webhooks).",
       "For quick testing: a free URL from webhook.site (no account required).",
@@ -35,13 +35,13 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
       "Click 'Add Webhook Endpoint' below.",
       "In the 'Endpoint URL' field, paste your destination URL (e.g. https://webhook.site/your-unique-uuid).",
       "In the 'Signing Secret' field, choose a secure passphrase (e.g. MySecretWebHook2026).",
-      "Check the events you want to receive ('call.completed', 'crm.lead.created').",
+      "Subscribe to the supported call.completed event.",
       "Click 'Register Webhook'. The status badge will update to Active.",
     ],
     successIndicator:
-      "When a phone call concludes, your server receives an HTTP POST request with headers 'X-JKR-Signature' (HMAC-SHA256) and a JSON payload containing caller phone, call duration, billable seconds, and AI summary.",
+      "When a phone call concludes, your server receives an HTTP POST request with headers 'X-JKR-Signature' (HMAC-SHA256) and a JSON payload containing call ID, outcome, lead score and summary.",
     howToTest:
-      "Click the 'Send Test Webhook' button on this card. Enter your webhook.site URL and click Send. Open your webhook.site tab to see the live signed JSON payload arrive within milliseconds.",
+      "Click the 'Send Test Webhook' button on this card. Enter your webhook.site URL and click Send. Open your receiver to inspect the synthetic payload. Saved endpoints use their configured secret; ad-hoc URLs are unsigned.",
     troubleshooting: [
       {
         issue: "HTTP 404 or 405 on receiving server",
@@ -63,9 +63,9 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     title: "CRM Lead Pipeline (HubSpot & Webhook)",
     i18nKey: "integrations.guide.crm",
     whatItDoes:
-      "Syncs high-intent callers, qualified leads, and appointment bookings automatically into your HubSpot account or custom CRM (Salesforce, Zoho, or College ERP).",
+      "Syncs opted-in interested or qualified callers and appointment bookings into your HubSpot account or custom CRM (Salesforce, Zoho, or College ERP).",
     whyUseIt:
-      "Ensures sales agents never miss a qualified prospect. Leads gathered by the AI voice assistant appear in your CRM with full contact information, conversation notes, and pipeline stage.",
+      "Ensures sales agents never miss a qualified prospect. Leads gathered by the AI voice assistant appear in your CRM with contact details and lead status. HubSpot updates matching contacts instead of intentionally creating duplicates.",
     prerequisites: [
       "A free or paid HubSpot account (app.hubspot.com).",
       "A HubSpot Private App Access Token (starts with 'pat-na1-' or 'pat-eu1-').",
@@ -81,7 +81,7 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     successIndicator:
       "Card badge changes to 'Connected' with 'HubSpot CRM'. A test contact ('JKR Verification Lead') will appear in your HubSpot Contacts list with company 'JKR Calling Lead Sync'.",
     howToTest:
-      "Click 'Verify Connection'. JKR Calling will communicate with HubSpot's CRM API and create or update a verified test contact, confirming full two-way communication.",
+      "Click 'Verify Connection'. JKR Calling will communicate with HubSpot's CRM API and create or update a verified test contact, confirming that the test contact endpoint responds. Verify a real opted-in call to test automatic delivery.",
     troubleshooting: [
       {
         issue: "HubSpot HTTP 401 Unauthorized",
@@ -160,9 +160,9 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     title: "Meta Lead Ads (Facebook & Instagram)",
     i18nKey: "integrations.guide.meta",
     whatItDoes:
-      "Captures leads the exact second a prospective customer submits a Lead Ad form on Facebook or Instagram, and triggers an instant AI phone call within 30 seconds.",
+      "Verifies the Page ID and access token for a Meta Lead Ads account. Inbound lead processing and outbound AI callback automation are not yet activated.",
     whyUseIt:
-      "Contacting a lead within 5 minutes increases conversion rates by up to 21x. Your AI agent calls while the user is still looking at their phone.",
+      "Prepare your Meta account before setting up a lead ingestion workflow.",
     prerequisites: [
       "A Meta Business Manager account with an active Facebook Page.",
       "A Meta Lead Ad campaign running with a Lead Generation Instant Form.",
@@ -170,15 +170,15 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     ],
     steps: [
       "Open Meta for Developers (developers.facebook.com) and create or select your Business App.",
-      "Add the 'Webhooks' product and subscribe to the 'leadgen' field for your Page.",
+      "Lead ingestion requires a separate verified leadgen webhook; this card only verifies your account.",
       "In Graph API Explorer, select your Facebook Page and generate a Page Access Token with 'leads_retrieval', 'pages_show_list', and 'pages_manage_ads' scopes.",
       "Copy your Facebook Page ID (found in Page About / Settings) and the Page Access Token.",
       "Click 'Connect Meta' on this card, paste the Page ID and Token, and click 'Connect Meta Ads'.",
     ],
     successIndicator:
-      "Card badge turns to 'Connected' displaying your Facebook Page name. When a lead submits an ad form on Instagram or Facebook, JKR Calling receives the webhook and initiates an outreach call.",
+      "Card badge turns to 'Account verified'. No lead is imported and no call is scheduled by this check.",
     howToTest:
-      "Use the official Meta Lead Ads Testing Tool at developers.facebook.com/tools/lead-ads-testing. Select your Page and Form, click 'Create lead', and watch the inbound lead appear in JKR Calling.",
+      "Click Verify Connection to check the Page access token. Inbound lead delivery is not yet implemented.",
     troubleshooting: [
       {
         issue: "Meta Graph API token expired",
@@ -186,7 +186,7 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
       },
       {
         issue: "No lead callback occurs",
-        solution: "Ensure the campaign is enabled and ENABLE_LIVE_CALLS setting in JKR Calling allows outbound calls.",
+        solution: "Lead ingestion requires an implemented, signed Meta webhook and a consent-aware outreach setup.",
       },
     ],
     extraNotice: "If you do not run Facebook/Instagram Ads, leave this integration as 'Not Connected'.",
@@ -197,28 +197,28 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     title: "WhatsApp Business Integration",
     i18nKey: "integrations.guide.whatsapp",
     whatItDoes:
-      "Enables automated post-call appointment confirmations, brochures, and follow-up messages sent directly to your callers over WhatsApp.",
+      "Verifies a Meta WhatsApp Business Account; the existing post-call messaging path uses configured Twilio credentials.",
     whyUseIt:
-      "98% open rate compared to 20% for email. Callers receive their booking details and meeting location on their phone instantly.",
+      "Prepare the messaging account for appointment notifications and follow-ups.",
     prerequisites: [
-      "FOR BASIC NOTIFICATIONS: None! JKR Calling already has built-in Twilio WhatsApp / SMS notification dispatch enabled in the pipeline.",
+      "For Twilio delivery, configure valid Twilio credentials, an approved sender, and recipient consent.",
       "FOR OFFICIAL META CLOUD API (Optional): A Meta WhatsApp Business Account (WABA) ID, a phone number registered with WhatsApp Cloud API, and a System User Access Token.",
     ],
     steps: [
       "Understanding the 2 modes:",
-      "1. Built-in Transactional Sending (Default): JKR Calling automatically dispatches appointment confirmations via Twilio WhatsApp sender with SMS fallback. No setup required.",
-      "2. Meta WhatsApp Cloud API Direct: If you want official green-badge WhatsApp templates without Twilio, go to developers.facebook.com -> WhatsApp -> Getting Started.",
+      "1. Twilio delivery: configure your approved WhatsApp sender or SMS sender in the deployment environment.",
+      "2. Meta account verification: configure a WABA and token. Direct client messaging through this workspace token requires further implementation and approved templates.",
       "Copy your WhatsApp Business Account ID (WABA ID) and System User Token.",
       "Click 'Connect WA' on this card, enter your phone number, WABA ID, and Token, then click 'Connect WhatsApp'.",
     ],
     successIndicator:
-      "Callers automatically receive WhatsApp messages confirming appointment date, time, and address as soon as an appointment is booked.",
+      "The account verification badge confirms access to the WABA, not that a message was sent.",
     howToTest:
-      "Click 'Verify Connection' on this card to check the status of your WhatsApp notification pipeline.",
+      "Click Verify Connection to check WABA permissions. A separate manual message to an opted-in test recipient is required to verify delivery.",
     troubleshooting: [
       {
         issue: "Twilio WhatsApp Sandbox recipient not joined (Error 63015)",
-        solution: "When testing with a Twilio Sandbox number, the recipient's phone must send the join keyword (e.g. 'join <keyword>') to Twilio once. If not joined, JKR Calling automatically falls back to SMS so the notification is never lost.",
+        solution: "When testing with a Twilio Sandbox number, the recipient's phone must send the join keyword (e.g. 'join <keyword>') to Twilio once. If the sender or recipient is not eligible, delivery can fail; inspect the message status.",
       },
       {
         issue: "Template not approved on Meta Cloud API",
@@ -226,7 +226,7 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
       },
     ],
     extraNotice:
-      "IMPORTANT: Your workspace is already equipped with transactional WhatsApp & SMS appointment notifications. Meta Cloud API is only required if you manage your own Meta WABA directly.",
+      "Account verification does not activate Meta Cloud API message sending. Live Twilio delivery requires valid provider setup.",
   },
 
   n8n: {
@@ -234,7 +234,7 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
     title: "n8n Workflow Automation",
     i18nKey: "integrations.guide.n8n",
     whatItDoes:
-      "Connects your self-hosted or cloud n8n instance to trigger complex multi-step automations whenever calls start, end, or book appointments.",
+      "Sends completed-call events to an active n8n webhook.",
     whyUseIt:
       "Build custom workflows to send Slack alerts, update Google Sheets, sync with custom PostgreSQL/MySQL databases, or notify regional sales teams.",
     prerequisites: [
@@ -246,13 +246,13 @@ export const INTEGRATION_GUIDES: Record<string, IntegrationGuide> = {
       "In n8n, create a new workflow and add a 'Webhook' trigger node. Set the HTTP method to 'POST'.",
       "Copy the Webhook URL generated by n8n.",
       "In JKR Calling, click 'Connect n8n' on this card.",
-      "Enter your n8n instance URL (e.g. https://n8n.yourcompany.com) and API Key or Webhook URL.",
-      "Click 'Connect n8n'. JKR Calling will verify that your n8n instance responds.",
+      "Enter the instance URL and active workflow production webhook URL. API key is optional.",
+      "Click Connect n8n. A synthetic integration.test event verifies your workflow receiver.",
     ],
     successIndicator:
       "Card badge turns to 'Connected' with your instance URL. When a call completes, n8n trigger nodes fire and execute downstream workflows.",
     howToTest:
-      "Click 'Verify Connection' below. JKR Calling will ping your n8n instance's health endpoint and report latency.",
+      "Click Verify Connection. JKR Calling checks health, optional key, and sends a synthetic event to the saved workflow.",
     troubleshooting: [
       {
         issue: "Connection refused / timeout",

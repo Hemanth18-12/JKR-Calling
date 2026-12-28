@@ -17,8 +17,8 @@ export const integrationsApi = {
   catalog: (workspaceId: string, opts?: ApiFetchOptions) =>
     apiFetch<IntegrationCatalogItem[]>(`/integrations${qs(workspaceId)}`, { ...opts, method: "GET" }),
 
-  getGoogleAuthUrl: (workspaceId: string, integrationType: string = "google_calendar", opts?: ApiFetchOptions) =>
-    apiFetch<OAuthUrlResponse>(`/integrations/google/auth-url${qs(workspaceId, { integration_type: integrationType })}`, { ...opts, method: "GET" }),
+  getGoogleAuthUrl: (workspaceId: string, integrationType: string = "google_calendar", opts?: ApiFetchOptions, destination?: { spreadsheet_id: string; sheet_name: string }) =>
+    apiFetch<OAuthUrlResponse>(`/integrations/google/auth-url${qs(workspaceId, { integration_type: integrationType, ...(destination || {}) })}`, { ...opts, method: "GET" }),
 
   connectGoogleCalendar: (workspaceId: string, data: { email?: string; calendar_id?: string; access_token?: string; code?: string }, opts?: ApiFetchOptions) =>
     apiFetch<{ is_connected: boolean; email?: string }>(`/integrations/google-calendar/connect${qs(workspaceId)}`, { ...opts, method: "POST", body: data }),

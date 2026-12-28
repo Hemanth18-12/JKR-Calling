@@ -10,7 +10,7 @@ import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from sqlalchemy import select
@@ -102,6 +102,8 @@ async def save_google_calendar_connection(
     email: str | None = None,
 ) -> Integration:
     """Save or update Google Calendar integration and encrypted credentials."""
+    if not access_token or access_token.startswith(("simulated_", "mock_", "dev_")):
+        raise ValueError("A real Google access token is required")
     # Find or create Integration record
     result = await db.execute(
         select(Integration).where(
@@ -179,24 +181,47 @@ async def get_active_google_calendar_token(
     integration, cred = row
     calendar_id = integration.config.get("calendar_id", "primary")
 
-    decrypted = decrypt_secret(cred.encrypted_secret, encryption_key)
-    parts = decrypted.split(":::", 1)
-    access_token = parts[0]
-    refresh_token = parts[1] if len(parts) > 1 else ""
+    token = await valid_google_access_token(
+        db, integration=integration, cred=cred, encryption_key=encryption_key,
+        client_id=client_id, client_secret=client_secret,
+    )
+    return token, calendar_id
 
-    # Check if expired and refreshable
-    if cred.expires_at and cred.expires_at < datetime.now(UTC) and refresh_token and client_id and client_secret:
-        try:
+
+async def valid_google_access_token(
+    db: AsyncSession, *, integration: Integration, cred: IntegrationCredential,
+    encryption_key: str, client_id: str = "", client_secret: str = "",
+) -> str | None:
+    """Never return an expired, fake, or unreadable token to a sync caller."""
+    client_id = client_id or os.getenv("GOOGLE_INTEGRATIONS_CLIENT_ID") or os.getenv("GOOGLE_CLIENT_ID", "")
+    client_secret = client_secret or os.getenv("GOOGLE_INTEGRATIONS_CLIENT_SECRET") or os.getenv("GOOGLE_CLIENT_SECRET", "")
+    try:
+        parts = decrypt_secret(cred.encrypted_secret, encryption_key).split(":::", 1)
+        access_token = parts[0]
+        refresh_token = parts[1] if len(parts) > 1 else ""
+        if not access_token or access_token.startswith(("mock_", "simulated_", "dev_")):
+            raise ValueError("Invalid stored Google token")
+        expires_at = cred.expires_at
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at and expires_at <= datetime.now(UTC) + timedelta(seconds=30):
+            if not (refresh_token and client_id and client_secret):
+                raise ValueError("Expired token cannot be refreshed")
             refreshed = await refresh_access_token(refresh_token, client_id, client_secret)
             access_token = refreshed["access_token"]
-            expires_in = refreshed.get("expires_in", 3600)
+            if not access_token or access_token.startswith(("mock_", "simulated_", "dev_")):
+                raise ValueError("Invalid refreshed Google token")
+            refresh_token = refreshed.get("refresh_token") or refresh_token
             cred.encrypted_secret = encrypt_secret(f"{access_token}:::{refresh_token}", encryption_key)
-            cred.expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
+            cred.expires_at = datetime.now(UTC) + timedelta(seconds=int(refreshed.get("expires_in", 3600)))
             await db.flush()
-        except Exception as exc:
-            logger.warning("Token refresh failed: %s", exc)
-
-    return access_token, calendar_id
+        return access_token
+    except Exception as exc:
+        logger.warning("Google credential unavailable (%s)", type(exc).__name__)
+        integration.status = IntegrationStatus.ERROR
+        integration.last_error = "Google authorization expired or invalid. Reconnect the account."
+        await db.flush()
+        return None
 
 
 async def create_google_calendar_event(
@@ -210,9 +235,7 @@ async def create_google_calendar_event(
     location: str | None = None,
     attendee_email: str | None = None,
 ) -> dict[str, Any]:
-    """Create real Google Calendar event via Google REST API.
-    If access_token is a mock/test token, returns synthetic valid Google event response.
-    """
+    """Create a real Google Calendar event; never report simulated success."""
     end_time = start_time + timedelta(minutes=duration_minutes)
 
     event_body = {
@@ -232,33 +255,10 @@ async def create_google_calendar_event(
     if attendee_email:
         event_body["attendees"] = [{"email": attendee_email}]
 
-    # If simulated / mock token
-    if access_token.startswith("mock_") or access_token.startswith("simulated_") or access_token.startswith("dev_"):
-        event_id = f"gcal_{uuid.uuid4().hex[:16]}"
-        import urllib.parse
-        start_utc_str = start_time.strftime("%Y%m%dT%H%M%SZ")
-        end_utc_str = end_time.strftime("%Y%m%dT%H%M%SZ")
-        gcal_render_url = (
-            f"https://calendar.google.com/calendar/render?action=TEMPLATE"
-            f"&text={urllib.parse.quote(summary)}"
-            f"&dates={start_utc_str}/{end_utc_str}"
-            f"&details={urllib.parse.quote(description)}"
-        )
-        if location:
-            gcal_render_url += f"&location={urllib.parse.quote(location)}"
-        return {
-            "id": event_id,
-            "status": "confirmed",
-            "htmlLink": gcal_render_url,
-            "summary": summary,
-            "description": description,
-            "location": location,
-            "start": event_body["start"],
-            "end": event_body["end"],
-            "is_simulated": True,
-        }
+    if not access_token or access_token.startswith(("mock_", "simulated_", "dev_")):
+        raise ValueError("A real Google access token is required")
 
-    url = f"{GOOGLE_CALENDAR_API_BASE}/calendars/{calendar_id}/events"
+    url = f"{GOOGLE_CALENDAR_API_BASE}/calendars/{quote(calendar_id, safe='')}/events"
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",

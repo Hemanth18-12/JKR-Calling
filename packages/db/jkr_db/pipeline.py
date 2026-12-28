@@ -42,6 +42,7 @@ from jkr_db.models.knowledge import RetrievalEvent
 from jkr_db.models.tools import Appointment, FollowUpTask
 from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, execute_tool
 from jkr_db.webhook_engine import deliver_webhook
+from jkr_db.integrations.dispatch import dispatch_post_call_integrations
 
 logger = logging.getLogger(__name__)
 
@@ -97,12 +98,14 @@ async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, foll
                 date_str = "upcoming appointment date"
                 time_str = "confirmed time"
 
-            loc_str = apt.location if (apt and apt.location) else "Aaha Dental Care, Road No. 12, Banjara Hills, Hyderabad"
+            loc_str = apt.location if (apt and apt.location) else "Please confirm the location with our team"
             api_base = os.getenv("API_BASE_URL") or os.getenv("NEXT_PUBLIC_API_URL") or "https://jkr-api.onrender.com"
             api_base = api_base.rstrip("/")
-            download_url = f"{api_base}/api/v1/appointments/{apt.id}/invite.ics" if apt else None
-
-            from jkr_db.calendar_invite import generate_google_calendar_url
+            from jkr_db.calendar_invite import generate_google_calendar_url, signed_calendar_download_url
+            secret = os.getenv("SESSION_SECRET")
+            download_url = signed_calendar_download_url(
+                appointment_id=apt.id, workspace_id=workspace_id, api_base_url=api_base, secret=secret,
+            ) if apt and secret else None
             if apt and apt.scheduled_for:
                 gcal_url = generate_google_calendar_url(
                     summary="Appointment Confirmation",
@@ -375,6 +378,10 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
         await deliver_webhook(
             db, encryption_key=encryption_key, workspace_id=workspace_id, event_type="call.completed",
             payload={"call_id": str(call_id), "outcome_category": category, "lead_score": lead_score, "summary": summary_text},
+        )
+        await dispatch_post_call_integrations(
+            db, workspace_id=workspace_id, call_id=call_id, contact_id=call_session.contact_id,
+            category=category, lead_score=lead_score, encryption_key=encryption_key,
         )
 
     return {"call_id": call_id, "outcome_category": category, "lead_score": lead_score, "overall_score": quality["overall_score"]}

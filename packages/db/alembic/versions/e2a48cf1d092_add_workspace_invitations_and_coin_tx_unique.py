@@ -11,6 +11,7 @@ Create Date: 2026-10-08 12:00:00.000000
 from typing import Sequence, Union
 
 from alembic import op
+from jkr_db.migrations.coin_schema import ensure_legacy_coin_tables, ensure_coin_transaction_idempotency
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
@@ -22,12 +23,10 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 1. Unique constraint for coin idempotency
-    op.create_unique_constraint(
-        'uq_coin_tx_ws_type_ref',
-        'coin_transactions',
-        ['workspace_id', 'transaction_type', 'reference_id']
-    )
+    # Older revisions never created the coin tables. Repair the prerequisite
+    # in place without changing the revision graph or existing financial rows.
+    ensure_legacy_coin_tables()
+    ensure_coin_transaction_idempotency()
 
     # 2. Workspace invitations table
     op.create_table(
@@ -76,4 +75,5 @@ def downgrade() -> None:
         """
     )
     op.drop_table('workspace_invitations')
-    op.drop_constraint('uq_coin_tx_ws_type_ref', 'coin_transactions', type_='unique')
+    if any(c["name"] == "uq_coin_tx_ws_type_ref" for c in sa.inspect(op.get_bind()).get_unique_constraints("coin_transactions")):
+        op.drop_constraint('uq_coin_tx_ws_type_ref', 'coin_transactions', type_='unique')

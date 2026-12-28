@@ -5,6 +5,9 @@ Ensures zero fake passes, no broken 404 links, and verified behavior.
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
+import socket
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -36,6 +39,11 @@ def compile_jsonb_sqlite(type_, compiler, **kw):
 @compiles(ARRAY, "sqlite")
 def compile_array_sqlite(type_, compiler, **kw):
     return "JSON"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_public_dns(monkeypatch):
+    monkeypatch.setattr("socket.getaddrinfo", lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443))])
 
 
 @pytest.fixture
@@ -134,7 +142,11 @@ async def test_outgoing_webhook_test_delivery(memory_db: AsyncSession, test_work
 
         # Verify call header had X-JKR-Signature
         call_kwargs = mock_post.call_args.kwargs
-        assert "X-JKR-Signature" in call_kwargs["headers"]
+        assert call_kwargs["headers"]["X-JKR-Signature"] == hmac.new(
+            b"supersecretphrase123", call_kwargs["content"], hashlib.sha256,
+        ).hexdigest()
+        assert json.loads(call_kwargs["content"])["event_type"] == "call.completed"
+        assert (await memory_db.execute(__import__("sqlalchemy").select(WebhookDelivery))).scalar_one().status == "delivered"
 
 
 @pytest.mark.asyncio
@@ -248,7 +260,7 @@ async def test_meta_whatsapp_n8n_honest_verification(memory_db: AsyncSession, te
             access_token="valid_fb_token_123",
             settings=settings,
         )
-        assert meta_res["status"] == "connected"
+        assert meta_res["status"] == "verified"
         assert meta_res["page_name"] == "Dental Clinic FB Page"
 
     # 3. WhatsApp Business requires WABA ID and token
@@ -263,13 +275,14 @@ async def test_meta_whatsapp_n8n_honest_verification(memory_db: AsyncSession, te
         )
 
     # 4. n8n verification succeeds on 200, fails on error
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
+    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get, patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
         mock_get.return_value = httpx.Response(200, json={"status": "ok"})
+        mock_post.return_value = httpx.Response(200, json={"status": "ok"})
         n8n_res = await service.verify_and_connect_n8n(
             memory_db,
             workspace_id=test_workspace.id,
             instance_url="https://n8n.mycompany.com",
-            api_key="key-123",
+            api_key="key-123", webhook_url="https://n8n.mycompany.com/webhook/jkr", settings=settings,
         )
         assert n8n_res["status"] == "connected"
 
@@ -280,5 +293,159 @@ async def test_meta_whatsapp_n8n_honest_verification(memory_db: AsyncSession, te
                 memory_db,
                 workspace_id=test_workspace.id,
                 instance_url="https://broken-n8n.com",
-                api_key="key-123",
+                api_key="key-123", webhook_url="https://broken-n8n.com/webhook/jkr", settings=settings,
             )
+
+
+async def test_fake_google_connection_is_rejected(memory_db, test_workspace):
+    from fastapi import HTTPException
+    from app.config import Settings
+
+    with pytest.raises(HTTPException, match="real Google"):
+        await service.connect_google_calendar(memory_db, workspace_id=test_workspace.id, settings=Settings(), email="fake@example.invalid")
+    with pytest.raises(HTTPException, match="real Google"):
+        await service.connect_google_sheets(memory_db, workspace_id=test_workspace.id, settings=Settings(), spreadsheet_id="sheet-id", email="fake@example.invalid")
+
+
+async def test_google_state_bound_to_session_and_single_use():
+    from app.config import Settings
+    from fastapi import HTTPException
+    from urllib.parse import parse_qs, urlsplit
+
+    class Redis:
+        def __init__(self):
+            self.data = {}
+        async def set(self, key, value, *, ex):
+            assert ex == 600
+            self.data[key] = value
+        async def getdel(self, key):
+            return self.data.pop(key, None)
+
+    redis = Redis()
+    workspace_id, session_id = uuid.uuid4(), uuid.uuid4()
+    settings = Settings(google_client_id="test-client", google_client_secret="test-secret")
+    url, configured, _ = await service.get_google_oauth_url(
+        workspace_id, "google_calendar", settings, session_id=session_id, redis=redis,
+    )
+    assert configured and url
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    payload = await service.consume_google_oauth_state(redis=redis, state=state, session_id=session_id)
+    assert payload["workspace_id"] == workspace_id
+    with pytest.raises(HTTPException):
+        await service.consume_google_oauth_state(redis=redis, state=state, session_id=session_id)
+    url, _, _ = await service.get_google_oauth_url(workspace_id, "google_calendar", settings, session_id=session_id, redis=redis)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    with pytest.raises(HTTPException):
+        await service.consume_google_oauth_state(redis=redis, state=state, session_id=uuid.uuid4())
+
+
+async def test_google_token_verified_and_email_not_trusted(memory_db, test_workspace):
+    from app.config import Settings
+
+    async def response(url, **kwargs):
+        if "userinfo" in url:
+            return httpx.Response(200, json={"email": "verified@example.invalid"})
+        return httpx.Response(200, json={"items": []})
+
+    with patch("httpx.AsyncClient.get", side_effect=response):
+        integration = await service.connect_google_calendar(
+            memory_db, workspace_id=test_workspace.id, settings=Settings(),
+            access_token="real-shaped-token", email="forged@example.invalid",
+        )
+    assert integration.config["email"] == "verified@example.invalid"
+    assert integration.config["oauth_verified"] is True
+
+
+async def test_n8n_health_success_is_not_enough_to_connect(memory_db, test_workspace):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        await service.verify_and_connect_n8n(memory_db, workspace_id=test_workspace.id, instance_url="https://n8n.example.com")
+    with patch("httpx.AsyncClient.get", return_value=httpx.Response(200)), patch("httpx.AsyncClient.post", return_value=httpx.Response(404)):
+        with pytest.raises(HTTPException):
+            await service.verify_and_connect_n8n(
+                memory_db, workspace_id=test_workspace.id,
+                instance_url="https://n8n.example.com", webhook_url="https://n8n.example.com/webhook/jkr",
+            )
+
+
+async def test_postcall_n8n_and_crm_delivery_respects_consent_and_disconnect(memory_db, test_workspace):
+    from jkr_db.integrations.dispatch import dispatch_post_call_integrations
+    from sqlalchemy import select
+
+    ws = test_workspace.id
+    contact = Contact(workspace_id=ws, full_name="Test Contact", phone_e164="+15555550123", consent_status="granted")
+    crm = Integration(workspace_id=ws, type=IntegrationType.CRM, display_name="CRM", status=IntegrationStatus.CONNECTED,
+                      config={"crm_type": "webhook", "webhook_url": "https://crm.example.com/test"})
+    n8n = Integration(workspace_id=ws, type=IntegrationType.N8N, display_name="n8n", status=IntegrationStatus.CONNECTED,
+                      config={"webhook_verified": True, "webhook_url": "https://workflow.example.com/test"})
+    memory_db.add_all([contact, crm, n8n])
+    await memory_db.flush()
+    call_id = uuid.uuid4()
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as post:
+        post.return_value = httpx.Response(200)
+        await dispatch_post_call_integrations(
+            memory_db, workspace_id=ws, call_id=call_id, contact_id=contact.id,
+            category="qualified", lead_score="hot", encryption_key="test",
+        )
+        assert post.await_count == 2
+        payloads = [c.kwargs["json"] for c in post.call_args_list]
+        assert any(p.get("event") == "crm.lead.created" and p["lead"]["phone"] == contact.phone_e164 for p in payloads)
+        assert any(p.get("event_type") == "call.completed" and p["payload"]["call_id"] == str(call_id) for p in payloads)
+        assert all(p["event_id"].endswith(str(call_id)) for p in payloads)
+    contact.is_suppressed = True
+    await memory_db.flush()
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as post:
+        post.return_value = httpx.Response(200)
+        await dispatch_post_call_integrations(
+            memory_db, workspace_id=ws, call_id=call_id, contact_id=contact.id,
+            category="qualified", lead_score="hot", encryption_key="test",
+        )
+        assert post.await_count == 1
+        assert post.call_args.kwargs["json"]["event_type"] == "call.completed"
+    await service.disconnect_integration(memory_db, workspace_id=ws, integration_type="n8n")
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as post:
+        await dispatch_post_call_integrations(
+            memory_db, workspace_id=ws, call_id=call_id, contact_id=contact.id,
+            category="qualified", lead_score="hot", encryption_key="test",
+        )
+        post.assert_not_awaited()
+
+
+async def test_hubspot_postcall_updates_existing_contact_without_duplicate(memory_db, test_workspace):
+    from jkr_db.integrations.dispatch import dispatch_post_call_integrations
+    from jkr_db.crypto import encrypt_secret
+
+    ws = test_workspace.id
+    contact = Contact(workspace_id=ws, full_name="Test Contact", phone_e164="+15555550123",
+                      email="lead@example.invalid", consent_status="granted")
+    crm = Integration(workspace_id=ws, type=IntegrationType.CRM, display_name="HubSpot", status=IntegrationStatus.CONNECTED,
+                      config={"crm_type": "hubspot"})
+    memory_db.add_all([contact, crm])
+    await memory_db.flush()
+    memory_db.add(IntegrationCredential(workspace_id=ws, integration_id=crm.id, encrypted_secret=encrypt_secret("token", "test")))
+    await memory_db.flush()
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as post, patch("httpx.AsyncClient.patch", new_callable=AsyncMock) as update:
+        post.return_value = httpx.Response(200, json={"results": [{"id": "123", "properties": {"email": contact.email}}]})
+        update.return_value = httpx.Response(200, json={"id": "123"})
+        await dispatch_post_call_integrations(
+            memory_db, workspace_id=ws, call_id=uuid.uuid4(), contact_id=contact.id,
+            category="qualified", lead_score="hot", encryption_key="test",
+        )
+        assert post.await_count == 1
+        assert post.call_args.args[0].endswith("/search")
+        assert update.await_count == 1
+        assert contact.crm_id == "123"
+
+
+async def test_webhook_private_destination_blocked_without_network(memory_db, test_workspace, monkeypatch):
+    from fastapi import HTTPException
+    from app.config import Settings
+    monkeypatch.setattr("socket.getaddrinfo", lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))])
+    with pytest.raises(HTTPException):
+        await service.create_webhook_endpoint(memory_db, workspace_id=test_workspace.id, settings=Settings(),
+                                              url="https://private.example.com", secret="test-secret", event_types=["call.completed"])
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as post:
+        result = await service.run_integration_test(memory_db, workspace_id=test_workspace.id, integration_type="webhook",
+                                                    payload={"target_url": "https://private.example.com"}, settings=Settings())
+    assert result["status"] == "error"
+    post.assert_not_awaited()

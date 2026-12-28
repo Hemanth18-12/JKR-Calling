@@ -40,6 +40,7 @@ export const IntegrationCatalogItem = z.object({
   external_url: z.string().nullable().optional(),
   last_synced_at: z.string().nullable().optional(),
   last_error: z.string().nullable().optional(),
+  external_connected: z.boolean().optional(),
 });
 export type IntegrationCatalogItem = z.infer<typeof IntegrationCatalogItem>;
 
