@@ -421,48 +421,11 @@ async def start_live_test_call(
     token = uuid.uuid4().hex
     webhook_url, status_callback_url, _recording_url, _closing_grace_url = _webhook_urls(settings, token)
 
-    # Synthesize the greeting concurrently with placing the call, rather
-    # than only after the customer has already picked up (the old behavior
-    # — handle_voice_webhook called _speak() itself, so the customer sat in
-    # silence through a full TTS round-trip AFTER answering). Twilio's own
-    # ring time is several seconds of otherwise-wasted lead time; neither
-    # task depends on the other's result, so they run in parallel here, not
-    # back-to-back.
-    async def _place_call() -> str:
-        if settings.dograh_api_url:
-            try:
-                from app.live_providers.dograh_telephony import DograhTelephonyClient
-                dograh_client = DograhTelephonyClient(api_url=settings.dograh_api_url, api_key=settings.dograh_api_key)
-                logger.info("Placing call via Dograh telephony at %s", settings.dograh_api_url)
-                return await dograh_client.create_call(
-                    to=to_e164,
-                    from_number=settings.twilio_from_number,
-                    workflow_id="kelly_assistant",
-                    initial_context={
-                        "call_session_id": str(call_session_id),
-                        "customer_name": contact.full_name,
-                        "language": language_code,
-                        "business_identity": biz_name,
-                    },
-                )
-            except Exception as d_exc:
-                logger.warning("Dograh call initiation failed (%s), falling back to direct Twilio", d_exc)
-        return await telephony.create_call(to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url)
-
-    try:
-        (greeting_kind, greeting_content), call_sid = await asyncio.gather(
-            _speak(greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace),
-            _place_call(),
-        )
-    except Exception as exc:  # noqa: BLE001 — surface error text as-is
-        async with workspace_scoped_session(workspace_id) as write_db:
-            result = await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))
-            failed_session = result.scalar_one_or_none()
-            if failed_session is not None:
-                failed_session.status = "failed"
-                failed_session.end_reason = "error"
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Twilio call creation failed: {exc}") from exc
-
+    # Publish call state before the provider can invoke the answer webhook.
+    # Pre-synthesize before dialing: an immediate answer must never race Redis.
+    greeting_kind, greeting_content = await _speak(
+        greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
+    )
     state = {
         "workspace_id": str(workspace_id),
         "call_session_id": str(call_session_id),
@@ -490,12 +453,26 @@ async def start_live_test_call(
     state["objective"] = version.primary_objective
     await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
 
+    try:
+        # Use the same Twilio transport that owns our signed callbacks and state.
+        # A separate Dograh workflow cannot be assumed to use JKR's agent engine.
+        async with workspace_scoped_session(workspace_id) as write_db:
+            dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+            if dialing_session is not None:
+                dialing_session.status = "dialing"
+        call_sid = await telephony.create_call(to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url)
+    except Exception as exc:
+        await redis.delete(_redis_key(token))
+        async with workspace_scoped_session(workspace_id) as write_db:
+            failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+            if failed_session is not None and failed_session.status in {"queued", "dialing"}:
+                failed_session.status = "failed"
+                failed_session.end_reason = "error"
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Twilio call creation failed") from exc
     async with workspace_scoped_session(workspace_id) as write_db:
-        result = await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        dialing_session = result.scalar_one_or_none()
+        dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
         if dialing_session is not None:
-            dialing_session.status = "dialing"
-            dialing_session.state = {**conversation_state, "live_real_call": True, "provider_call_sid": call_sid}
+            dialing_session.state = {**(dialing_session.state or {}), "provider_call_sid": call_sid}
 
     return {"call_id": call_session_id, "call_sid": call_sid, "status": "dialing"}
 
