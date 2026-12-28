@@ -1,166 +1,224 @@
 "use client";
 
-import { ApiClientError, liveCallApi } from "@jkr/sdk";
-import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Label, useToast } from "@jkr/ui";
-import { Clock, Coins, ExternalLink, Headphones, PhoneCall, Radio, ShieldCheck } from "lucide-react";
+import type { CallDetail, LiveTestCallStarted } from "@jkr/contracts";
+import { ApiClientError, callsApi, liveCallApi } from "@jkr/sdk";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Input,
+  Label,
+  useToast,
+} from "@jkr/ui";
+import { ExternalLink, PhoneCall } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 
-export function LiveRealCallCard({ workspaceId, agentId }: { workspaceId: string; agentId: string }) {
+import { isTerminalCall, isValidTestPhone } from "@/lib/call-test-state";
+
+export function LiveRealCallCard({
+  workspaceId,
+  agentId,
+}: {
+  workspaceId: string;
+  agentId: string;
+}) {
   const { toast } = useToast();
-  const [customerName, setCustomerName] = React.useState("Karthikeya");
+  const [customerName, setCustomerName] = React.useState("");
   const [toNumber, setToNumber] = React.useState("");
+  const [authorized, setAuthorized] = React.useState(false);
   const [calling, setCalling] = React.useState(false);
-  const [started, setStarted] = React.useState<{ call_id: string; call_sid: string } | null>(null);
-  const [callDuration, setCallDuration] = React.useState(0);
+  const [started, setStarted] = React.useState<LiveTestCallStarted | null>(
+    null,
+  );
+  const [detail, setDetail] = React.useState<CallDetail | null>(null);
+  const [stale, setStale] = React.useState(false);
+  const requestLock = React.useRef(false);
+  const status = detail?.status ?? started?.status;
+  const terminal = Boolean(status && isTerminalCall(status));
+  const active = Boolean(started && !terminal);
 
-  // Timer simulation when call is connected
   React.useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    if (started) {
-      interval = setInterval(() => {
-        setCallDuration((prev) => prev + 1);
-      }, 1000);
-    } else {
-      setCallDuration(0);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
+    if (!started) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    const poll = async () => {
+      let done = false;
+      try {
+        const result = await callsApi.get(workspaceId, started.call_id, {
+          signal: controller.signal,
+        });
+        if (disposed) return;
+        setDetail(result);
+        setStale(false);
+        done = isTerminalCall(result.status);
+      } catch {
+        if (!disposed) setStale(true);
+      }
+      if (!disposed && !done) timer = setTimeout(poll, 2500);
     };
-  }, [started]);
-
-  const formatTimer = (secs: number) => {
-    const mins = Math.floor(secs / 60);
-    const remainder = secs % 60;
-    return `${mins.toString().padStart(2, "0")}:${remainder.toString().padStart(2, "0")}`;
-  };
+    void poll();
+    return () => {
+      disposed = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [started, workspaceId]);
 
   const call = async () => {
+    if (
+      requestLock.current ||
+      active ||
+      !authorized ||
+      !isValidTestPhone(toNumber)
+    )
+      return;
+    requestLock.current = true;
     setCalling(true);
     setStarted(null);
+    setDetail(null);
+    setStale(false);
     try {
       const result = await liveCallApi.start(workspaceId, {
         agent_id: agentId,
-        to_number: toNumber,
+        to_number: toNumber.trim(),
         customer_name: customerName.trim() || undefined,
       });
       setStarted(result);
       toast({
-        title: "Call dispatched successfully",
-        description: `Twilio SID: ${result.call_sid}. Your phone will ring shortly.`,
+        title: "Call requested",
+        description:
+          "Watch the provider status below. Dispatch does not mean the customer answered.",
         variant: "success",
       });
     } catch (err) {
       toast({
         title: "Could not place the call",
-        description: err instanceof ApiClientError ? err.message : "Unknown error occurred",
+        description:
+          err instanceof ApiClientError
+            ? err.message
+            : "Check the connection and try again.",
         variant: "danger",
       });
     } finally {
       setCalling(false);
+      requestLock.current = false;
     }
   };
 
   return (
-    <Card className="border-border/80 bg-surface shadow-sm">
-      <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
-          <CardTitle className="flex items-center gap-2 text-base font-bold text-foreground">
-            <PhoneCall className="h-4 w-4 text-primary" />
-            <span>Place Live Test Phone Call</span>
-          </CardTitle>
-          {started && (
-            <Badge variant="success" className="animate-pulse">
-              Live Connected
-            </Badge>
-          )}
-        </div>
-        <CardDescription className="text-xs text-muted-foreground leading-relaxed">
-          Dispatches a direct telephone call to your mobile number with real bilingual turn dialogue.
-          Ensure your destination number is verified on your telephony account.
+    <Card
+      id="live-phone-test"
+      className="scroll-mt-24 border-border/80 bg-surface shadow-sm"
+    >
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <PhoneCall className="h-4 w-4 text-primary" /> Live phone test
+        </CardTitle>
+        <CardDescription>
+          Call a number you own or have permission to test. This is a real phone
+          call and can use calling credits.
         </CardDescription>
       </CardHeader>
-
       <CardContent className="space-y-4">
-        {started ? (
-          <div className="rounded-xl border border-primary/40 bg-surface-raised p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="flex h-3 w-3 items-center justify-center">
-                  <span className="absolute inline-flex h-4 w-4 animate-ping rounded-full bg-primary/40" />
-                  <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-primary" />
-                </div>
-                <span className="text-xs font-semibold text-foreground">Call In Progress</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs font-mono">
-                <span className="flex items-center gap-1 text-muted-foreground">
-                  <Clock className="h-3.5 w-3.5 text-primary" />
-                  <span className="num-tabular font-semibold text-foreground">{formatTimer(callDuration)}</span>
-                </span>
-                <span className="flex items-center gap-1 text-primary">
-                  <Coins className="h-3.5 w-3.5" />
-                  <span className="num-tabular font-semibold">2.4 / min</span>
-                </span>
-              </div>
-            </div>
-
-            {/* Voice Waveform Live Indicator */}
-            <div className="flex items-center justify-center gap-1 py-3 bg-surface rounded-lg border border-border/40">
-              <span className="h-3 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "0.6s" }} />
-              <span className="h-6 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "0.9s", animationDelay: "0.1s" }} />
-              <span className="h-8 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "0.7s", animationDelay: "0.2s" }} />
-              <span className="h-4 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "1.0s", animationDelay: "0.15s" }} />
-              <span className="h-7 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "0.8s", animationDelay: "0.25s" }} />
-              <span className="h-2 w-1 bg-primary rounded-full animate-pulse" style={{ animationDuration: "0.5s" }} />
-            </div>
-
-            <div className="flex items-center justify-between text-xs pt-1">
-              <span className="text-muted-foreground font-mono text-[11px]">
-                SID: <span className="text-foreground">{started.call_sid}</span>
-              </span>
-              <Link
-                href="/app/calls"
-                className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+        {started && (
+          <div
+            className="rounded-xl border border-border bg-surface-raised p-4 space-y-3"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm font-semibold">Call status</span>
+              <Badge
+                variant={
+                  status === "completed"
+                    ? "success"
+                    : status === "failed"
+                      ? "danger"
+                      : "secondary"
+                }
               >
-                <span>View Full Transcript</span>
-                <ExternalLink className="h-3 w-3" />
-              </Link>
+                {(status || "requested").replace(/_/g, " ")}
+              </Badge>
             </div>
+            <p className="text-xs text-muted-foreground">
+              {stale
+                ? "Latest status unavailable. Retrying; no call status has been inferred."
+                : status === "in_progress"
+                  ? "The provider reports an active call."
+                  : terminal
+                    ? "Call has ended. Review the actual call record for the outcome."
+                    : "Awaiting the provider's updates."}
+            </p>
+            {detail?.duration_seconds != null && (
+              <p className="text-xs">
+                Reported duration: {detail.duration_seconds} seconds
+              </p>
+            )}
+            <Link
+              href={`/app/calls/${started.call_id}` as never}
+              className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+            >
+              View call record <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
           </div>
-        ) : null}
-
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <Label htmlFor="live-call-name" className="text-xs">Customer Name</Label>
+            <Label htmlFor="live-call-name">Customer name (optional)</Label>
             <Input
               id="live-call-name"
-              placeholder="e.g. Karthikeya"
+              placeholder="Test customer"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
+              disabled={active || calling}
               className="mt-1"
             />
           </div>
           <div>
-            <Label htmlFor="live-call-to" className="text-xs">Your Phone Number (+91 Mobile)</Label>
+            <Label htmlFor="live-call-to">
+              Phone number (with country code)
+            </Label>
             <Input
               id="live-call-to"
-              placeholder="+919876543210"
+              type="tel"
+              placeholder="+91 …"
+              autoComplete="tel"
               value={toNumber}
-              onChange={(e) => setToNumber(e.target.value)}
+              onChange={(e) => {
+                setToNumber(e.target.value);
+                setAuthorized(false);
+              }}
+              disabled={active || calling}
               className="mt-1 font-mono"
             />
           </div>
         </div>
-
+        <label className="flex items-start gap-2 text-sm text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={authorized}
+            onChange={(e) => setAuthorized(e.target.checked)}
+            disabled={active || calling}
+            className="mt-1 h-4 w-4 accent-current"
+          />
+          <span>
+            I own this number or have permission to place this test call.
+          </span>
+        </label>
         <Button
           onClick={call}
           loading={calling}
-          disabled={!toNumber.trim()}
-          variant="default"
-          className="w-full font-bold"
+          disabled={active || !authorized || !isValidTestPhone(toNumber)}
+          className="w-full font-semibold"
         >
-          <PhoneCall className="mr-1.5 h-4 w-4" />
-          Call My Phone Now
+          <PhoneCall className="mr-1.5 h-4 w-4" />{" "}
+          {active ? "Awaiting call result" : "Place test call"}
         </Button>
       </CardContent>
     </Card>

@@ -1,0 +1,19 @@
+name: Agent workflow regression
+on:
+  pull_request:
+    paths:
+      - 'apps/web/**'
+      - '.github/workflows/agent-workflow.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  starter-and-call-status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/web/tests/agent-workflow.test.mjs

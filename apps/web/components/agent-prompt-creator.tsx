@@ -1,10 +1,10 @@
 "use client";
 
-import { agentsApi, ApiClientError } from "@jkr/sdk";
 import { Button, useToast } from "@jkr/ui";
-import { Bot, Calendar, Headphones, HelpCircle, MessageSquare, PhoneCall, Sparkles, TrendingUp, Users } from "lucide-react";
+import { Bot, Calendar, Headphones, MessageSquare, PhoneCall, Sparkles, TrendingUp } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { AGENT_DRAFT_KEY } from "@/lib/agent-draft";
 
 interface AgentPromptCreatorProps {
   workspaceId: string;
@@ -14,10 +14,6 @@ interface CategoryTemplate {
   id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  defaultName: string;
-  defaultBiz: string;
-  templateKey: string;
-  language: string;
   prompt: string;
 }
 
@@ -26,32 +22,20 @@ const CATEGORIES: CategoryTemplate[] = [
     id: "lead_qualification",
     label: "Lead Qualification",
     icon: TrendingUp,
-    defaultName: "Real Estate Sales Qualifier",
-    defaultBiz: "Hyderabad Prime Properties",
-    templateKey: "sales_qualifier",
-    language: "te-en-IN",
     prompt:
-      "Create a professional Telugu-English sales qualifier agent for a real estate agency in Hyderabad to verify buyer budget, BHK preferences (2BHK / 3BHK), and schedule an in-person site visit.",
+      "Create a professional Telugu-English sales qualifier agent for my real estate agency to verify buyer budget, BHK preferences (2BHK / 3BHK), and schedule an in-person site visit.",
   },
   {
     id: "appointments",
     label: "Appointments",
     icon: Calendar,
-    defaultName: "Aaha Dental Appointment Coordinator",
-    defaultBiz: "Aaha Dental Care",
-    templateKey: "appointment_coordinator",
-    language: "te-en-IN",
     prompt:
-      "Create a warm, polite receptionist agent for Aaha Dental Clinic who speaks in Telugu and English, confirms doctor appointments, handles rescheduling requests, and gives clinic timings.",
+      "Create a warm, polite receptionist agent for my clinic who speaks in Telugu and English, confirms doctor appointments, handles rescheduling requests, and gives clinic timings.",
   },
   {
     id: "support",
     label: "Customer Support",
     icon: Headphones,
-    defaultName: "Customer Support Specialist",
-    defaultBiz: "FastKart Retail",
-    templateKey: "warm_receptionist",
-    language: "te-en-IN",
     prompt:
       "Create an empathetic 24/7 customer service voice agent for a retail brand to answer delivery inquiries, explain return policies, and gracefully escalate complex issues to human agents.",
   },
@@ -59,21 +43,13 @@ const CATEGORIES: CategoryTemplate[] = [
     id: "collections",
     label: "Payment & Collections",
     icon: PhoneCall,
-    defaultName: "EMI & Payment Reminder Agent",
-    defaultBiz: "SecureFinance India",
-    templateKey: "retention_specialist",
-    language: "te-en-IN",
     prompt:
-      "Create a courteous finance reminder voice agent to respectfully remind customers about upcoming EMI dues, share UPI payment steps, and confirm expected payment dates.",
+      "Create a courteous finance reminder voice agent to respectfully remind customers about upcoming EMI dues, explain approved payment instructions, and confirm expected payment dates.",
   },
   {
     id: "feedback",
     label: "Feedback & Follow-up",
     icon: MessageSquare,
-    defaultName: "Service Quality Follow-up",
-    defaultBiz: "Apex Motors Service",
-    templateKey: "warm_receptionist",
-    language: "te-en-IN",
     prompt:
       "Create a friendly post-service follow-up assistant for an automobile garage to ask customers about their vehicle repair experience, collect rating scores, and log suggestions.",
   },
@@ -85,7 +61,6 @@ export function AgentPromptCreator({ workspaceId }: AgentPromptCreatorProps) {
 
   const [prompt, setPrompt] = React.useState("");
   const [selectedCategory, setSelectedCategory] = React.useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = React.useState(false);
 
   const charLimit = 1200;
 
@@ -94,71 +69,17 @@ export function AgentPromptCreator({ workspaceId }: AgentPromptCreatorProps) {
     setPrompt(cat.prompt);
   };
 
-  const handleCreateAgent = async () => {
-    if (!prompt.trim()) {
-      toast({
-        title: "Please describe your assistant",
-        description: "Type a prompt or click one of the quick categories below.",
-        variant: "danger",
-      });
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      // Find matching category or synthesize smart defaults from text
-      const matchedCat = CATEGORIES.find((c) => c.id === selectedCategory);
-      let name = matchedCat?.defaultName || "Custom AI Calling Agent";
-      let business = matchedCat?.defaultBiz || "My Business";
-      let template = matchedCat?.templateKey || "warm_receptionist";
-      let language = matchedCat?.language || "te-en-IN";
-
-      const lowerPrompt = prompt.toLowerCase();
-      if (lowerPrompt.includes("dental") || lowerPrompt.includes("clinic") || lowerPrompt.includes("doctor")) {
-        business = "Aaha Dental Care";
-        name = "Dental Appointment Coordinator";
-        template = "appointment_coordinator";
-      } else if (lowerPrompt.includes("real estate") || lowerPrompt.includes("property") || lowerPrompt.includes("sales")) {
-        business = "Hyderabad Properties";
-        name = "Property Sales Qualifier";
-        template = "sales_qualifier";
-      } else if (lowerPrompt.includes("emi") || lowerPrompt.includes("payment") || lowerPrompt.includes("due")) {
-        business = "Finance Services";
-        name = "Payment Reminder Agent";
-        template = "retention_specialist";
+  const openReview = () => {
+    if (prompt.trim()) {
+      try {
+        // The business prompt should not be copied into URL history or referrer headers.
+        sessionStorage.setItem(AGENT_DRAFT_KEY, JSON.stringify({ workspaceId, prompt: prompt.trim(), category: selectedCategory }));
+      } catch {
+        toast({ title: "Could not open setup", description: "Allow session storage or open the manual form and paste your description there.", variant: "danger" });
+        return;
       }
-
-      const agent = await agentsApi.create(workspaceId, {
-        name,
-        business_identity: business,
-        description: prompt.slice(0, 500),
-        persona_template: template,
-        primary_language: language,
-      });
-
-      toast({
-        title: "Assistant Created! 🎉",
-        description: `Created "${name}" with starter persona and Telugu-English configuration.`,
-        variant: "success",
-      });
-
-      router.push(`/app/agents/${agent.id}`);
-      router.refresh();
-    } catch (err) {
-      toast({
-        title: "Could not create assistant",
-        description: err instanceof ApiClientError ? err.message : "An error occurred while creating the agent.",
-        variant: "danger",
-      });
-      setIsSubmitting(false);
     }
-  };
-
-  const handleOpenManualWizard = () => {
-    const query = new URLSearchParams();
-    if (prompt.trim()) query.set("prompt", prompt.trim());
-    if (selectedCategory) query.set("category", selectedCategory);
-    router.push(`/app/agents/new?${query.toString()}`);
+    router.push("/app/agents/new");
   };
 
   return (
@@ -170,7 +91,7 @@ export function AgentPromptCreator({ workspaceId }: AgentPromptCreatorProps) {
           <span>Create a new voice AI assistant</span>
         </h2>
         <p className="text-xs text-muted-foreground sm:text-sm">
-          Describe the type of voice AI assistant you want to create: our model configures persona, greeting, and Telugu-English voice parameters instantly.
+          Choose a purpose and describe the assistant. Review your actual business name, language and starter template before creating a draft.
         </p>
       </div>
 
@@ -192,6 +113,7 @@ export function AgentPromptCreator({ workspaceId }: AgentPromptCreatorProps) {
               setPrompt(newText);
             }
           }}
+          aria-label="Describe your voice assistant"
           placeholder="Describe your ideal Voice AI assistant (e.g. A polite bilingual receptionist for my clinic who can qualify patient inquiries and confirm appointment slots in Telugu and English)..."
           rows={4}
           maxLength={charLimit}
@@ -236,22 +158,21 @@ export function AgentPromptCreator({ workspaceId }: AgentPromptCreatorProps) {
       <div className="flex flex-col-reverse items-center justify-between gap-3 sm:flex-row">
         <button
           type="button"
-          onClick={handleOpenManualWizard}
+          onClick={() => { try { sessionStorage.removeItem(AGENT_DRAFT_KEY); } catch { /* manual form still works */ } router.push("/app/agents/new"); }}
           className="text-xs text-muted-foreground hover:text-primary transition-colors underline-offset-4 hover:underline"
         >
-          Or configure manually in step-by-step wizard →
+          Start with a blank form
         </button>
 
         <Button
           type="button"
-          onClick={handleCreateAgent}
-          loading={isSubmitting}
+          onClick={openReview}
           disabled={!prompt.trim()}
           variant="default"
           className="w-full sm:w-auto font-bold px-6"
         >
           <Bot className="mr-1.5 h-4 w-4" />
-          Create Voice AI Assistant
+          Review assistant setup
         </Button>
       </div>
     </div>

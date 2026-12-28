@@ -16,8 +16,8 @@ interface ChatMessage {
 export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; agentId: string }) {
   const { toast } = useToast();
   const [callId, setCallId] = React.useState<string | null>(null);
-  const [customerName, setCustomerName] = React.useState("Hemanth");
-  const [phoneNumber, setPhoneNumber] = React.useState("+916301567773");
+  const [customerName, setCustomerName] = React.useState("");
+  const [phoneNumber, setPhoneNumber] = React.useState("");
   const [messages, setMessages] = React.useState<ChatMessage[]>([]);
   const [state, setState] = React.useState<Record<string, unknown> | null>(null);
   const [input, setInput] = React.useState("");
@@ -50,7 +50,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
       const result = await callsApi.startTest(workspaceId, {
         agent_id: agentId,
         contact_name: customerName.trim() || "Test Customer",
-        phone_e164: phoneNumber.trim() || "+916301567773",
+        phone_e164: phoneNumber.trim() || undefined,
       });
       setCallId(result.call_id);
       setMessages([{ id: "greeting", speaker: "agent", text: result.greeting }]);
@@ -138,7 +138,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <Card className="lg:col-span-2">
+      <Card id="text-simulation" className="lg:col-span-2 scroll-mt-24">
         <CardHeader className="flex-row items-center justify-between">
           <CardTitle>Text Simulation & Call Test</CardTitle>
           {callId ? (
@@ -151,8 +151,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
           {!callId ? (
             <div className="space-y-4">
               <p className="text-sm text-muted-foreground">
-                Simulate a real conversation call with your agent. Enter your real mobile number below to receive
-                live appointment confirmation notifications.
+                Practice a conversation without dialing a real phone. Use fictional test details; delivery is simulated.
               </p>
               <div className="grid gap-4 sm:grid-cols-2 rounded-lg border border-border/60 bg-surface p-4">
                 <div>
@@ -161,17 +160,17 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
                     id="lab-name"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g. Hemanth"
+                    placeholder="Test customer"
                     className="mt-1"
                   />
                 </div>
                 <div>
-                  <Label htmlFor="lab-phone" className="text-xs font-medium">Recipient Phone (E.164)</Label>
+                  <Label htmlFor="lab-phone" className="text-xs font-medium">Test phone (optional)</Label>
                   <Input
                     id="lab-phone"
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
-                    placeholder="+916301567773"
+                    placeholder="Optional test number"
                     className="mt-1 font-mono text-sm"
                   />
                 </div>
@@ -183,7 +182,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
                     <span>Insufficient Coin Balance: 0 Coins</span>
                   </div>
                   <p className="text-muted-foreground leading-relaxed">
-                    Calls are metered at <strong>1 coin per second</strong>. To test calls and receive live delivery, please top up your coin wallet.
+                    Calls are metered at <strong>1 coin per second</strong>. To test calls, please top up your coin wallet.
                   </p>
                   <a
                     href="/app/billing"
@@ -207,8 +206,8 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
           ) : (
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-border/40 pb-2 text-xs text-muted-foreground">
-                <span>Customer: <strong className="text-foreground">{customerName}</strong></span>
-                <span>Phone: <code className="font-mono text-foreground">{phoneNumber}</code></span>
+                <span>Customer: <strong className="text-foreground">{customerName || "Test customer"}</strong></span>
+                <span>Phone: <code className="font-mono text-foreground">{phoneNumber || "Not provided"}</code></span>
               </div>
               <div className="max-h-96 space-y-3 overflow-y-auto rounded-md border border-border bg-background p-4">
                 {messages.map((m) => (
@@ -295,14 +294,15 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
           <Card className="border-success/40 bg-success/5">
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-sm font-semibold text-success">
-                <CheckCircle2 className="h-4 w-4" /> Appointment Confirmed
+                <CheckCircle2 className="h-4 w-4" /> Appointment tool result
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               <div>
-                <span className="text-muted-foreground">Scheduled For:</span>
+                <span className="text-muted-foreground">Scheduled for (India time):</span>
                 <p className="font-medium text-foreground">
                   {new Date(apptResult.scheduled_for).toLocaleString(undefined, {
+                    timeZone: "Asia/Kolkata",
                     dateStyle: "medium",
                     timeStyle: "short",
                   })}
@@ -312,7 +312,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
               <div>
                 <span className="text-muted-foreground">Recipient Number:</span>
                 <p className="font-mono text-foreground font-medium">
-                  {apptResult.contact_phone || phoneNumber}
+                  {apptResult.contact_phone || phoneNumber || "Not provided"}
                 </p>
               </div>
 
@@ -323,7 +323,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
                       <MessageSquare className="h-3.5 w-3.5 text-primary" /> Confirmation Dispatch
                     </span>
                     <Badge variant={whatsappResult.status === "sent" ? "success" : "warning"}>
-                      {whatsappResult.channel === "sms_fallback" ? "SMS Delivered" : (whatsappResult.status || "Dispatched")}
+                      {whatsappResult.status === "mock_sent" ? "Simulated" : whatsappResult.status === "submitted" ? "Accepted by provider" : whatsappResult.status === "sent" ? "Provider reports sent" : (whatsappResult.status || "Unknown")}
                     </Badge>
                   </div>
                   {whatsappResult.provider_message_id ? (
@@ -339,7 +339,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
                   ) : null}
                 </div>
               ) : (
-                <p className="text-muted-foreground">Notification status pending...</p>
+                <p className="text-muted-foreground">No notification status has been reported.</p>
               )}
             </CardContent>
           </Card>
