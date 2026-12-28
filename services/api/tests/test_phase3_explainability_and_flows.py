@@ -23,10 +23,11 @@ from app.modules.widget.router import CheckInstallRequest, check_widget_installe
 from jkr_conversation.engine import process_turn
 from jkr_conversation.policy import detect_human_handoff
 from jkr_conversation.schemas import ConversationPolicySnapshot, PlannerDecision
-from jkr_db.models.agents import Agent, AgentVersion, ConversationPolicy
+from jkr_db.models.agents import Agent, AgentVersion, ConversationPolicy, ToolDefinition
 from jkr_db.models.calls import CallEvent, CallSession, CallTranscript, CallTurn
 from jkr_db.models.coins import CoinTransaction, CoinWallet
-from jkr_db.models.contacts import Contact
+from jkr_db.models.contacts import ConsentEvent, Contact, SuppressionEntry
+from jkr_db.models.integrations import Integration, IntegrationCredential
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask, HumanHandoff, Message, ToolExecution
 from sqlalchemy import select
@@ -69,6 +70,11 @@ async def memory_db():
                 Appointment.__table__,
                 FollowUpTask.__table__,
                 HumanHandoff.__table__,
+                ToolDefinition.__table__,
+                ConsentEvent.__table__,
+                SuppressionEntry.__table__,
+                Integration.__table__,
+                IntegrationCredential.__table__,
                 ToolExecution.__table__,
                 Message.__table__,
             ],
@@ -340,37 +346,83 @@ async def test_appointment_booking_and_follow_up_lifecycle(memory_db: AsyncSessi
     assert apt_row.status == "scheduled"
     assert "Google Calendar" in apt_row.notes
 
-    # 3. Create FollowUpTask for WhatsApp confirmation
-    follow_up = FollowUpTask(
-        workspace_id=ws.id,
-        contact_id=contact.id,
-        channel="whatsapp_confirmation",
-        status="pending",
-        scheduled_for=datetime.now(UTC),
-        payload={
-            "appointment_id": str(apt["id"]),
-            "outcome_category": "appointment_confirmed",
-            "scheduled_for": scheduled_time.isoformat(),
-            "calendar_url": f"/api/v1/operations/appointments/{apt['id']}/invite.ics",
-        },
-    )
-    memory_db.add(follow_up)
-    await memory_db.flush()
-
-    # 4. List follow-ups via ops_service
+    # 3. The booking automatically creates its own follow-up record. With
+    # no enabled WhatsApp tool or recorded opt-in, it must not claim delivery.
     follow_ups = await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None)
     assert len(follow_ups) == 1
     fu = follow_ups[0]
-    assert fu["id"] == follow_up.id
-    assert fu["channel"] == "whatsapp_confirmation"
+    assert fu["channel"] == "whatsapp"
     assert fu["contact_name"] == "Rajesh Kumar"
-    assert fu["status"] == "pending"
+    assert fu["status"] == "failed"
+    assert fu["payload"]["appointment_id"] == str(apt["id"])
+    assert "ToolDefinition" in fu["payload"]["error"]
 
-    # 5. Complete follow-up task
-    completed = await ops_service.complete_follow_up(
-        memory_db,
-        workspace_id=ws.id,
-        task_id=follow_up.id,
-    )
+    completed = await ops_service.complete_follow_up(memory_db, workspace_id=ws.id, task_id=fu["id"])
     assert completed.status == "completed"
     assert completed.completed_at is not None
+
+
+
+@pytest.mark.asyncio
+async def test_manual_appointment_new_contact_does_not_grant_opt_in(memory_db, setup_workspace, monkeypatch):
+    ws, _, _ = setup_workspace
+    memory_db.add(ToolDefinition(
+        workspace_id=ws.id, name="send_whatsapp", description="Send WhatsApp",
+        required_permission="contacts:edit", is_enabled=True,
+    ))
+    await memory_db.flush()
+    sender = AsyncMock()
+    monkeypatch.setattr("jkr_db.tools_engine._dispatch_twilio_message", sender)
+    apt = await ops_service.create_appointment(
+        memory_db, workspace_id=ws.id, phone="+919876543210",
+        customer_name="New Customer", scheduled_for=datetime.now(UTC) + timedelta(days=1),
+    )
+    contact = (await memory_db.execute(select(Contact).where(Contact.id == apt["contact_id"]))).scalar_one()
+    assert contact.consent_status == "none"
+    followups = await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None)
+    assert followups[0]["status"] == "failed"
+    sender.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_manual_appointment_with_opt_in_records_submitted_not_delivered(memory_db, setup_workspace, monkeypatch):
+    ws, _, _ = setup_workspace
+    contact = Contact(workspace_id=ws.id, full_name="Test", phone_e164="+919876543210", consent_status="granted")
+    memory_db.add(contact)
+    memory_db.add(ToolDefinition(
+        workspace_id=ws.id, name="send_whatsapp", description="Send WhatsApp",
+        required_permission="contacts:edit", is_enabled=True,
+    ))
+    await memory_db.flush()
+    memory_db.add(ConsentEvent(
+        workspace_id=ws.id, contact_id=contact.id, purpose="appointment_reminder",
+        source="whatsapp_opt_in", granted_at=datetime.now(UTC) - timedelta(minutes=1),
+    ))
+    await memory_db.flush()
+    sender = AsyncMock(return_value=("submitted", "SMfake-test", None))
+    monkeypatch.setattr("jkr_db.tools_engine._dispatch_twilio_message", sender)
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", "HX" + "1" * 32)
+    apt = await ops_service.create_appointment(
+        memory_db, workspace_id=ws.id, contact_id=contact.id,
+        scheduled_for=datetime.now(UTC) + timedelta(days=1), location="Office",
+    )
+    followups = await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None)
+    assert followups[0]["payload"]["appointment_id"] == str(apt["id"])
+    assert followups[0]["status"] == "pending"
+    assert followups[0]["payload"]["delivery_status"] == "submitted"
+    assert sender.await_count == 1
+    assert sender.await_args.kwargs["require_template"] is True
+    msg = (await memory_db.execute(select(Message))).scalar_one()
+    assert msg.status == "submitted"
+    assert msg.sent_at is None
+
+
+@pytest.mark.asyncio
+async def test_manual_appointment_without_contact_never_fabricates_phone(memory_db, setup_workspace):
+    from fastapi import HTTPException
+    ws, _, _ = setup_workspace
+    with pytest.raises(HTTPException, match="valid phone number"):
+        await ops_service.create_appointment(
+            memory_db, workspace_id=ws.id, scheduled_for=datetime.now(UTC) + timedelta(days=1),
+        )
+    assert (await memory_db.execute(select(Contact))).scalars().all() == []
