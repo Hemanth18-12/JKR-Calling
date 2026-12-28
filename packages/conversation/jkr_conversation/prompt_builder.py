@@ -385,6 +385,9 @@ async def generate(
 ) -> str:
     objective = objectives.get_objective(state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
 
+    if decision.reason == "appointment_declined":
+        return {"te": "సరే అండి, పర్వాలేదు. మీ సమయానికి ధన్యవాదాలు!", "hi": "ठीक है, कोई बात नहीं। आपके समय के लिए धन्यवाद!", "en": "Of course, no problem. Thank you for your time!"}[lang_prefix(language)]
+
     if decision.reason == "confirm_appointment_slot":
         from jkr_conversation.appointment_confirmation import recap_slot
         return recap_slot(state, language)
