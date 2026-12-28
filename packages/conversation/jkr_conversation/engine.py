@@ -230,7 +230,7 @@ async def process_turn(
     # defaults to "legacy", under which fast_router is never even imported-
     # from at runtime here, so behavior is byte-identical to before this phase.
     t0 = time.perf_counter()
-    if policy.detect_appointment_confirmation(customer_utterance):
+    if not new_state.get("live_real_call") and policy.detect_appointment_confirmation(customer_utterance):
         extraction = ExtractionResult(turn_intent="answer", appointment_confirmed=True, turn_path="fast_path")
         fast_path_hit = True
     elif engine_mode == "fast":
@@ -349,7 +349,7 @@ async def process_turn(
     for key in extraction.uncertain_fields:
         uncertain.add(key)
 
-    if getattr(extraction, "appointment_confirmed", False):
+    if not new_state.get("live_real_call") and getattr(extraction, "appointment_confirmed", False):
         known_fields.setdefault("reason_for_visit", new_state.get("service_name") or "General Consultation")
         known_fields.setdefault("preferred_date", "Tomorrow")
         known_fields.setdefault("preferred_time", "11:00 AM")
@@ -373,6 +373,9 @@ async def process_turn(
 
     t0 = time.perf_counter()
     decision = planner.decide(extraction=extraction, state=new_state, conversation_policy=conversation_policy, now=now)
+    if new_state.get("live_real_call"):
+        from jkr_conversation.appointment_confirmation import guard_live_booking
+        decision = guard_live_booking(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
     latency_ms["planning"] = int((time.perf_counter() - t0) * 1000)
 
     rag_chunks: list = []
@@ -445,7 +448,8 @@ async def process_turn(
     elif decision.action == "COMPLETE_OBJECTIVE":
         new_state["awaiting_field"] = None
         new_state["objective_status"] = "completed"
-        new_state["appointment_readiness"] = "APPOINTMENT_CONFIRMED"
+        if not new_state.get("live_real_call") or decision.reason == "appointment_slot_confirmed":
+            new_state["appointment_readiness"] = "APPOINTMENT_CONFIRMED"
         new_state["next_best_action"] = "close_conversation"
 
     # Ask-cap exhaustion safety net: a pending confirmation still unresolved
@@ -513,13 +517,15 @@ async def process_turn(
     elif decision.action == "COMPLETE_OBJECTIVE":
         objective = objectives.get_objective(new_state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
         tool_name = objective.tool_on_completion
-        if not tool_name and (
+        if not new_state.get("live_real_call") and not tool_name and (
             new_state.get("appointment_readiness") == "APPOINTMENT_CONFIRMED"
             or "preferred_date" in known_fields
             or "preferred_time" in known_fields
         ):
             tool_name = "book_appointment"
-        if tool_name == "book_appointment":
+        if new_state.get("live_real_call") and tool_name == "book_appointment" and decision.reason != "appointment_slot_confirmed":
+            tool_name = None
+        if tool_name == "book_appointment" and not new_state.get("live_real_call"):
             if "reason_for_visit" not in known_fields:
                 known_fields["reason_for_visit"] = "Confirmed Consultation"
             if "preferred_date" not in known_fields:
@@ -528,7 +534,7 @@ async def process_turn(
                 known_fields["preferred_time"] = "11:00 AM"
         if tool_name and known_fields:
             tool_calls.append(
-                ToolCallRequest(tool_name=tool_name, tool_input=known_fields, idempotency_suffix=tool_name)
+                ToolCallRequest(tool_name=tool_name, tool_input={**known_fields, **({"require_exact_slot": True} if new_state.get("live_real_call") and tool_name == "book_appointment" else {})}, idempotency_suffix=tool_name)
             )
 
     call_should_end = decision.action in _TERMINAL_ACTIONS
