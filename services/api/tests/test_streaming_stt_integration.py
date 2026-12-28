@@ -57,7 +57,7 @@ class _FakeTTS:
     def __init__(self, *, api_key: str, **kwargs):
         pass
 
-    async def synthesize(self, *, text: str, language_code: str) -> bytes:
+    async def synthesize(self, *, text: str, language_code: str, allow_openai_fallback: bool = True) -> bytes:
         import io
         import wave
 
@@ -225,7 +225,7 @@ async def _delete_redis_key(redis_state_token: str) -> None:
 
 def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTT)
-    monkeypatch.setattr("app.modules.live_call.transport.transitional_bridge.SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
     monkeypatch.setenv("STT_MODE", "streaming")
@@ -307,7 +307,7 @@ def test_streaming_stt_falls_back_to_batch_on_connect_failure_with_batch_next_tu
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _AlwaysFailsToConnect)
     monkeypatch.setattr(streaming_bridge, "_RECONNECT_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
     monkeypatch.setattr(transitional_bridge, "SarvamSTT", lambda **kw: _FakeBatchSTT())
-    monkeypatch.setattr(transitional_bridge, "SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
     monkeypatch.setenv("STT_MODE", "streaming")
@@ -432,7 +432,7 @@ def test_fatal_stt_error_and_give_up_are_persisted_as_call_events(monkeypatch):
 
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeFatalErrorSTT)
     monkeypatch.setattr(streaming_bridge, "_RECONNECT_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
-    monkeypatch.setattr(transitional_bridge, "SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
     monkeypatch.setenv("STT_MODE", "streaming")

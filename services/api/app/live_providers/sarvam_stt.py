@@ -14,8 +14,10 @@ Telugu-English), matching this product's actual use case.
 """
 
 import logging
+import time
 
 from app.live_providers.speech_diagnostics import log_provider_failure
+from app.live_providers.speech_deadline import SpeechDeadline
 from dataclasses import dataclass
 
 from app.live_providers._shared_http import get_shared_http_client
@@ -85,8 +87,11 @@ class SarvamSTT:
     async def transcribe(
         self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix", allow_openai_fallback: bool = True
     ) -> SttTranscript:
+        budget = SpeechDeadline()
+        has_fallback = allow_openai_fallback and bool(openai_speech_key())
         if self._api_key:
-            try:
+            started = time.monotonic()
+            async def primary() -> SttTranscript:
                 client = get_shared_http_client()
                 response = await client.post(
                     "https://api.sarvam.ai/speech-to-text",
@@ -108,17 +113,31 @@ class SarvamSTT:
                     language_probability=data.get("language_probability"),
                     raw_response=data,
                 )
+            try:
+                return await budget.run(primary, has_alternate=has_fallback)
             except Exception as exc:
                 log_provider_failure(logger, "sarvam_stt", exc)
+            finally:
+                logger.info("Speech STT route=sarvam elapsed_ms=%d",
+                            int((time.monotonic() - started) * 1000))
 
         if not allow_openai_fallback:
             raise RuntimeError("Sarvam primary transcription failed")
-        # Fallback to OpenAI Whisper
-        fallback = await _fallback_transcribe_whisper(
-            audio_bytes=audio_bytes, language_code=language_code, filename=filename
-        )
-        if fallback is not None:
-            return fallback
+        if has_fallback:
+            started = time.monotonic()
+            try:
+                fallback = await budget.run(
+                    lambda: _fallback_transcribe_whisper(
+                        audio_bytes=audio_bytes, language_code=language_code, filename=filename,
+                    ),
+                    has_alternate=False,
+                )
+                if fallback is not None:
+                    return fallback
+            except Exception as exc:
+                log_provider_failure(logger, "openai_stt", exc)
+            finally:
+                logger.info("Speech STT route=openai elapsed_ms=%d",
+                            int((time.monotonic() - started) * 1000))
 
         raise RuntimeError("Both Sarvam STT and OpenAI Whisper fallback failed to transcribe audio")
-

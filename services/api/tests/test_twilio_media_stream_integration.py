@@ -73,7 +73,7 @@ class _FakeTTS:
     def __init__(self, *, api_key: str, **kwargs):
         pass
 
-    async def synthesize(self, *, text: str, language_code: str) -> bytes:
+    async def synthesize(self, *, text: str, language_code: str, allow_openai_fallback: bool = True) -> bytes:
         import io
         import wave
 
@@ -220,7 +220,7 @@ def test_full_media_stream_round_trip(monkeypatch):
     from app.modules.live_call.transport import transitional_bridge
 
     monkeypatch.setattr(transitional_bridge, "SarvamSTT", _FakeSTT)
-    monkeypatch.setattr(transitional_bridge, "SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
 

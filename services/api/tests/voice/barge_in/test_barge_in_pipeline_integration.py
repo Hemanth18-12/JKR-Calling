@@ -85,7 +85,7 @@ class _FakeBatchTTS:
     def __init__(self, *, api_key: str, **kwargs):
         pass
 
-    async def synthesize(self, *, text: str, language_code: str) -> bytes:
+    async def synthesize(self, *, text: str, language_code: str, allow_openai_fallback: bool = True) -> bytes:
         import io
         import wave
 
@@ -375,7 +375,7 @@ def _drain_greeting_and_ack_its_marks(ws, *, stream_sid: str) -> None:
 
 def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(monkeypatch):
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTTInterrupt)
-    monkeypatch.setattr("app.modules.live_call.transport.transitional_bridge.SarvamTTS", _FakeBatchTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeBatchTTS)
     monkeypatch.setattr("app.live_providers.sarvam_streaming_tts.SarvamStreamingTTS", _FakeStreamingTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
@@ -470,7 +470,7 @@ def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(mo
 
 def test_backchannel_during_reply_does_not_trigger_a_clear_or_a_second_turn(monkeypatch):
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTTBackchannel)
-    monkeypatch.setattr("app.modules.live_call.transport.transitional_bridge.SarvamTTS", _FakeBatchTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeBatchTTS)
     monkeypatch.setattr("app.live_providers.sarvam_streaming_tts.SarvamStreamingTTS", _FakeStreamingTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")

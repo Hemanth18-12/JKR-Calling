@@ -63,7 +63,8 @@ async def test_cartesia_tts_synthesize_sends_correct_parameters_and_returns_wav(
 @pytest.mark.asyncio
 async def test_cartesia_tts_falls_back_to_openai_on_cartesia_failure(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    fake_openai_wav = pcm16_to_wav_bytes(b"\x00\x01" * 2400, sample_rate=24000)
+    pcm = b"\x00\x01" * 2400
+    fake_openai_wav = pcm16_to_wav_bytes(pcm, sample_rate=24000)
 
     class _FailingCartesiaClient:
         async def post(self, url, headers=None, json=None, timeout=None):
@@ -71,7 +72,7 @@ async def test_cartesia_tts_falls_back_to_openai_on_cartesia_failure(monkeypatch
             if "cartesia" in str(url):
                 res = httpx.Response(500, text="Cartesia Internal Error", request=req)
                 raise httpx.HTTPStatusError("Server error", request=req, response=res)
-            return httpx.Response(200, content=fake_openai_wav, request=req)
+            return httpx.Response(200, content=pcm, request=req)
 
     monkeypatch.setattr("app.live_providers.cartesia_tts.get_shared_http_client", lambda: _FailingCartesiaClient())
 
@@ -118,13 +119,13 @@ class _CapturingCartesiaTTS:
     def __init__(self, **kwargs):
         _CapturingCartesiaTTS.captured_kwargs = kwargs
 
-    async def synthesize(self, *, text, language_code):
+    async def synthesize(self, *, text, language_code, allow_openai_fallback=True):
         return b"fake-cartesia-wav"
 
 
 @pytest.mark.asyncio
 async def test_speak_uses_cartesia_tts_when_configured(monkeypatch):
-    monkeypatch.setattr(service, "CartesiaTTS", _CapturingCartesiaTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.CartesiaTTS", _CapturingCartesiaTTS)
     settings = Settings(cartesia_api_key="my-cartesia-key", tts_provider="cartesia")
 
     kind, _content = await service._speak(

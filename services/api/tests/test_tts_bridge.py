@@ -239,3 +239,19 @@ async def test_two_tts_sessions_never_cross_response_ids_or_audio():
     assert chunk_b.response_sequence_id == "resp_b" and chunk_b.data == b"\x02"
     await tts_a.close()
     await tts_b.close()
+
+
+async def test_missing_audio_fails_on_short_deadline_after_flush(monkeypatch):
+    from app.modules.live_call.transport import tts_bridge as mod
+    monkeypatch.setattr(mod, "FIRST_AUDIO_TIMEOUT_SECONDS", 0.02)
+    monkeypatch.setattr(mod, "RESPONSE_COMPLETION_TIMEOUT_SECONDS", 5)
+    provider = _FakeProvider()
+    # A first-audio marker without audio bytes isn't evidence of playback.
+    provider.script("dead", [TTSFirstAudio(response_id="dead"), _audio("dead", 0, b"")])
+    session = await _start_session(provider, _make_media_session())
+    handle = session.begin_response("dead")
+    await handle.send_chunk("Hello.")
+    outcome = await asyncio.wait_for(handle.finish(), timeout=0.5)
+    assert outcome.failed and outcome.bytes_sent == 0 and outcome.first_audio_ms is None
+    assert session._media_session.outbound_queue.empty()
+    await session.close()
