@@ -74,6 +74,7 @@ class TurnBuffer:
     trailing_silence_ms: float = 0.0
     speech_ms: float = 0.0
     total_ms: float = 0.0
+    trailing_silence_seconds: float = TRAILING_SILENCE_SECONDS
 
     def add_frame(self, frame: AudioFrame) -> None:
         self.sample_rate = frame.sample_rate
@@ -90,7 +91,7 @@ class TurnBuffer:
     def is_turn_complete(self) -> bool:
         if self.total_ms >= MAX_TURN_SECONDS * 1000:
             return self.has_speech()  # a maxed-out buffer of pure silence isn't a "turn," just nothing said yet
-        return self.has_speech() and self.trailing_silence_ms >= TRAILING_SILENCE_SECONDS * 1000
+        return self.has_speech() and self.trailing_silence_ms >= self.trailing_silence_seconds * 1000
 
     def has_speech(self) -> bool:
         return self.speech_ms >= MIN_SPEECH_MS_TO_COUNT
