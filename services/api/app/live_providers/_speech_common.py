@@ -18,7 +18,8 @@ def clean_text_for_tts(text: str, language_code: str) -> str:
     if language_code.lower().split("-")[0] == "te":
         cleaned = cleaned.replace("AI assistantని", "AI అసిస్టెంట్‌ని")
         cleaned = cleaned.replace("AI assistant", "AI అసిస్టెంట్")
-    return re.sub(r"\s+", " ", cleaned).strip()
+    from jkr_conversation.formatter import clean_spoken_text
+    return clean_spoken_text(cleaned, language=language_code)
 
 
 def require_wav(audio: bytes) -> bytes:
