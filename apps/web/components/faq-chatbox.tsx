@@ -199,6 +199,12 @@ export function FaqChatbox() {
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // On phones the panel is docked above the tab bar. Do not capture touch
+    // gestures or drag a control that is deliberately fixed to the safe area.
+    if (window.matchMedia("(max-width: 767px)").matches) {
+      dragRef.current.hasDragged = false;
+      return;
+    }
     // Only drag with left click or touch
     if (e.button !== 0) return;
     setIsDragging(true);

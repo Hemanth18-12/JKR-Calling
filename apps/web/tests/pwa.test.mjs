@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import manifest from "../app/manifest.ts";
+import nextConfig from "../next.config.mjs";
 
 const origin = "https://jkr-calling.example";
 const source = readFileSync(new URL("../public/jkr-sw.js", import.meta.url), "utf8");
@@ -95,4 +96,13 @@ test("a former session's response is not reused after network failure", async ()
   assert.equal(await (await invoke("/app/contacts")).text(), "tenant_A_secret");
   signedIn = false;
   assert.doesNotMatch(await (await invoke("/app/contacts")).text(), /tenant_A_secret/);
+});
+
+
+test("the service worker script is served with explicit no-store and root scope headers", async () => {
+  const rules = await nextConfig.headers();
+  const worker = rules.find((rule) => rule.source === "/jkr-sw.js");
+  assert.ok(worker);
+  assert.equal(worker.headers.find((header) => header.key === "Service-Worker-Allowed").value, "/");
+  assert.match(worker.headers.find((header) => header.key === "Cache-Control").value, /no-store/);
 });
