@@ -64,6 +64,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.live_providers._speech_common import select_tts_provider
 from app.live_providers.cartesia_tts import CartesiaTTS
 from app.live_providers.sarvam_stt import SarvamSTT
 from app.live_providers.sarvam_tts import SarvamTTS
@@ -216,7 +217,7 @@ async def _speak(
     Sarvam's own natural-pace default — there is no "omit it" case to
     preserve here."""
     try:
-        if getattr(settings, "cartesia_api_key", "") or (getattr(settings, "tts_provider", "") == "cartesia" and not getattr(settings, "sarvam_tts_api_key", "")):
+        if select_tts_provider(settings) == "cartesia":
             tts = CartesiaTTS(
                 api_key=settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", ""),
                 pace=pace,
@@ -229,9 +230,9 @@ async def _speak(
                 **({"speaker": speaker} if speaker else {}),
             )
         audio_bytes = await tts.synthesize(text=text, language_code=language_code)
+        audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
     except Exception:  # noqa: BLE001 — deliberately broad, see docstring (covers TTSNotConfiguredError too)
         return ("say", text)
-    audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
     return ("play", _audio_url(settings, audio_id))
 
 

@@ -10,11 +10,12 @@ from jkr_db.models.agents import VoicePersona
 from app.config import Settings
 from app.live_providers.cartesia_tts import CartesiaTTS, NotConfiguredError
 from app.modules.live_call import service
+from app.modules.live_call.transport.audio_codec import pcm16_to_wav_bytes
 
 
 def test_cartesia_tts_not_configured_when_no_key(monkeypatch):
     monkeypatch.delenv("CARTESIA_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("app.live_providers.cartesia_tts.openai_speech_key", lambda: "")
 
     with pytest.raises(NotConfiguredError, match="Neither CARTESIA_API_KEY nor OPENAI_API_KEY is set"):
         CartesiaTTS(api_key="")
@@ -31,7 +32,7 @@ def test_cartesia_tts_constructs_with_explicit_key():
 @pytest.mark.asyncio
 async def test_cartesia_tts_synthesize_sends_correct_parameters_and_returns_wav(monkeypatch):
     captured_request = {}
-    fake_wav_bytes = b"RIFF" + b"\x00" * 36 + b"data" + b"\x00" * 8000
+    fake_wav_bytes = pcm16_to_wav_bytes(b"\x00\x01" * 800, sample_rate=8000)
 
     class _FakeClient:
         async def post(self, url, headers=None, json=None, timeout=None):
@@ -62,7 +63,7 @@ async def test_cartesia_tts_synthesize_sends_correct_parameters_and_returns_wav(
 @pytest.mark.asyncio
 async def test_cartesia_tts_falls_back_to_openai_on_cartesia_failure(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    fake_openai_wav = b"RIFF" + b"\x00" * 36 + b"data-from-openai"
+    fake_openai_wav = pcm16_to_wav_bytes(b"\x00\x01" * 2400, sample_rate=24000)
 
     class _FailingCartesiaClient:
         async def post(self, url, headers=None, json=None, timeout=None):
@@ -81,7 +82,7 @@ async def test_cartesia_tts_falls_back_to_openai_on_cartesia_failure(monkeypatch
 
 @pytest.mark.asyncio
 async def test_cartesia_tts_raises_when_both_cartesia_and_fallback_fail(monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("app.live_providers.cartesia_tts.openai_speech_key", lambda: "")
 
     class _AlwaysFailingClient:
         async def post(self, url, headers=None, json=None, timeout=None):

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 
 from app.live_providers._shared_http import get_shared_http_client
+from app.live_providers._speech_common import clean_text_for_tts, openai_speech_key, require_wav
 
 logger = logging.getLogger(__name__)
 
@@ -25,14 +25,6 @@ class NotConfiguredError(RuntimeError):
     """Raised when CARTESIA_API_KEY is absent and no fallback TTS is available."""
 
 
-def _clean_text_for_tts(text: str) -> str:
-    cleaned = text.replace(" 's", "'s").replace(" '", "'")
-    cleaned = cleaned.replace("AI assistantని", "AI అసిస్టెంట్‌ని")
-    cleaned = cleaned.replace("AI assistant", "AI అసిస్టెంట్")
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return cleaned
-
-
 def _map_language_code(code: str) -> str:
     clean = code.lower().strip()
     if clean.startswith("te"):
@@ -44,13 +36,13 @@ def _map_language_code(code: str) -> str:
     return clean.split("-")[0]
 
 
-async def _fallback_synthesize_openai(*, text: str) -> bytes | None:
-    openai_api_key = os.getenv("OPENAI_API_KEY")
+async def _fallback_synthesize_openai(*, text: str, language_code: str) -> bytes | None:
+    openai_api_key = openai_speech_key()
     if not openai_api_key:
         return None
-    cleaned_text = _clean_text_for_tts(text)
-    client = get_shared_http_client()
+    cleaned_text = clean_text_for_tts(text, language_code)
     try:
+        client = get_shared_http_client()
         response = await client.post(
             "https://api.openai.com/v1/audio/speech",
             headers={"Authorization": f"Bearer {openai_api_key}", "Content-Type": "application/json"},
@@ -58,10 +50,11 @@ async def _fallback_synthesize_openai(*, text: str) -> bytes | None:
             timeout=25.0,
         )
         response.raise_for_status()
-        logger.info("OpenAI TTS-HD fallback successfully synthesized audio (%d bytes)", len(response.content))
-        return response.content
+        audio = require_wav(response.content)
+        logger.info("OpenAI TTS-HD fallback successfully synthesized audio (%d bytes)", len(audio))
+        return audio
     except Exception as exc:
-        logger.exception("OpenAI TTS fallback synthesis failed: %s", exc)
+        logger.warning("OpenAI TTS fallback synthesis failed (%s)", type(exc).__name__)
         return None
 
 
@@ -82,7 +75,7 @@ class CartesiaTTS:
         pace: float = 1.0,
     ):
         key = api_key or os.getenv("CARTESIA_API_KEY", "")
-        if not key and not os.getenv("OPENAI_API_KEY"):
+        if not key and not openai_speech_key():
             raise NotConfiguredError("Neither CARTESIA_API_KEY nor OPENAI_API_KEY is set")
         self._api_key = key
         self._speaker = voice_id or speaker or os.getenv("CARTESIA_VOICE_ID") or DEFAULT_CARTESIA_VOICE
@@ -92,9 +85,8 @@ class CartesiaTTS:
     async def synthesize(self, *, text: str, language_code: str) -> bytes:
         """Returns raw WAV bytes for the given text. Falls back to OpenAI TTS-HD
         if Cartesia is unavailable or encounters an error."""
-        cleaned_text = _clean_text_for_tts(text)
+        cleaned_text = clean_text_for_tts(text, language_code)
         if self._api_key:
-            client = get_shared_http_client()
             lang = _map_language_code(language_code)
             headers = {
                 "X-API-Key": self._api_key,
@@ -119,6 +111,7 @@ class CartesiaTTS:
                 body["generation_config"] = {"speed": self._pace}
 
             try:
+                client = get_shared_http_client()
                 response = await client.post(
                     CARTESIA_API_URL,
                     headers=headers,
@@ -126,16 +119,17 @@ class CartesiaTTS:
                     timeout=15.0,
                 )
                 response.raise_for_status()
+                audio = require_wav(response.content)
                 logger.info(
                     "Cartesia TTS successfully synthesized audio (%d bytes, lang=%s)",
-                    len(response.content),
+                    len(audio),
                     lang,
                 )
-                return response.content
+                return audio
             except Exception as exc:
-                logger.warning("Cartesia TTS failed (%s), attempting OpenAI TTS fallback...", exc)
+                logger.warning("Cartesia TTS failed (%s), attempting OpenAI TTS fallback...", type(exc).__name__)
 
-        fallback = await _fallback_synthesize_openai(text=text)
+        fallback = await _fallback_synthesize_openai(text=text, language_code=language_code)
         if fallback is not None:
             return fallback
 

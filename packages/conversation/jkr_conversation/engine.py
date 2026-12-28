@@ -397,7 +397,7 @@ async def process_turn(
         and decision.rag_query
         and not rag_above_threshold
         and not getattr(extraction, "appointment_confirmed", False)
-        and decision.reason not in ("all_fields_collected", "already_completed")
+        and decision.reason != "already_completed"
     ):
         decision = replace(decision, action="DEFER_QUESTION", reason="unanswered_question_before_close")
 

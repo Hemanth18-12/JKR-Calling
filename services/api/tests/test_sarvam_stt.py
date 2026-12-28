@@ -31,7 +31,7 @@ class _FakeAsyncClient:
 
     captured_calls: list[dict] = []
 
-    async def post(self, url, *, headers, data, files):
+    async def post(self, url, *, headers, data, files, timeout):
         _FakeAsyncClient.captured_calls.append({"url": url, "headers": headers, "data": data, "files": files})
         return _FakeResponse({"transcript": "  root canal treatment  ", "language_code": "te-IN", "language_probability": 0.97})
 
@@ -74,7 +74,8 @@ async def test_transcribe_mode_can_be_overridden(monkeypatch):
     assert _FakeAsyncClient.captured_calls[0]["data"]["mode"] == "translate"
 
 
-def test_missing_api_key_raises_not_configured():
+def test_missing_api_key_raises_not_configured(monkeypatch):
+    monkeypatch.setattr("app.live_providers.sarvam_stt.openai_speech_key", lambda: "")
     with pytest.raises(NotConfiguredError):
         SarvamSTT(api_key="")
 
