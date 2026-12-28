@@ -104,11 +104,11 @@ def _language_instruction(language: str) -> str:
         )
     if profile.base_language == "en":
         return (
-            "Speak natural, concise Indian English. Do not mix in Telugu or Hindi words unless the customer "
+            "Speak fluent, conversational English with clear grammar and simple, idiomatic wording. Avoid literal translations. Do not mix in Telugu or Hindi words unless the customer "
             "explicitly asks to switch languages."
         )
     return (
-        f"Speak conversational {profile.display_name}. Avoid unnecessary English words — only use English for "
+        f"Speak fluent, idiomatic, conversational {profile.display_name} using its native script and natural grammar, not transliterated English or literal translations. Avoid unnecessary English words — only use English for "
         "proper nouns or standard technical/business terms that would sound unnatural if translated (e.g. the "
         "business's own vocabulary may already use an English term). Do not deliberately code-switch."
     )
@@ -231,25 +231,25 @@ def _build_prompt(
         calling_reason = state.get("calling_reason") or f"following up on your inquiry with {clean_biz} regarding our latest clothing collections, offers, and sizing"
         step_3 = "3. Ask preferences: Ask what styles, sizes, outfits, or special offers they are looking for."
         step_5 = "5. Confirm selection: Once their preference or size is mentioned, summarize and confirm the item or store visit with them."
-        step_6 = "6. If confirmed: Enthusiastically confirm their order or visit details! Let them know a catalog/confirmation message is on its way to their WhatsApp/phone."
+        step_6 = "6. If confirmed: Repeat their agreed details naturally. Do not claim an order, visit, or message succeeded without a verified tool result."
     elif objective.id == "book_appointment":
         service_name = state.get("service_name") or "our consultation and appointment services"
         calling_reason = state.get("calling_reason") or f"following up regarding your inquiry with {clean_biz} to schedule or confirm your appointment"
         step_3 = "3. Ask availability: Ask when they are free so you can schedule or confirm their appointment."
         step_5 = "5. Ask confirmation: Once their availability is mentioned, explicitly confirm the appointment date and time."
-        step_6 = "6. If confirmed: Enthusiastically confirm the appointment is booked! Let them know a confirmation message with the date and time is on its way to their phone."
+        step_6 = "6. If confirmed: Repeat the agreed date and time. A booking or notification is successful only after its tool confirms success."
     elif objective.id == "renewal_reminder":
         service_name = state.get("service_name") or "account renewal and payment options"
         calling_reason = state.get("calling_reason") or f"courtesy call from {clean_biz} regarding your account and upcoming payment"
         step_3 = "3. Check status: Inquire if they have had a chance to review their renewal or upcoming due date."
         step_5 = "5. Confirm payment method: Confirm their preferred payment method (UPI / online link / bank)."
-        step_6 = "6. If confirmed: Thank them and confirm payment link has been dispatched to their phone."
+        step_6 = "6. If confirmed: Thank them. Never claim a payment link was dispatched unless the tool confirms it."
     else:
         service_name = state.get("service_name") or "our services and products"
         calling_reason = state.get("calling_reason") or f"following up on your inquiry with {clean_biz} to assist you and provide details"
         step_3 = "3. Ask requirements: Ask what specific information or assistance they are looking for."
         step_5 = "5. Confirm details: Summarize and confirm their preferences or request."
-        step_6 = "6. If confirmed: Enthusiastically confirm the details and inform them that our team will follow up on WhatsApp/phone."
+        step_6 = "6. If confirmed: Repeat the agreed details; do not promise a message or follow-up that has not been arranged."
 
     call_context_section = (
         "CALL CONTEXT & PURPOSE\n"
@@ -290,6 +290,8 @@ def _build_prompt(
         "4. General Knowledge & Chit-chat: If the caller asks a general knowledge question (e.g., definitions, technology, world facts), greets you, or makes small talk, answer directly, smartly, and warmly using your general knowledge. NEVER give a canned 'not sure / team will confirm' fallback for general knowledge questions or small talk.\n"
         "5. Factual Grounding for Business: For business-specific claims (prices, operating hours, policies, specific catalog items), rely strictly on APPROVED KNOWLEDGE above. Never invent business facts or discounts not present in APPROVED KNOWLEDGE.\n"
         "6. Business Knowledge Gaps: ONLY for specific proprietary questions where no matching info exists in APPROVED KNOWLEDGE, politely say you don't have those specific details on hand and offer to have the team confirm.\n"
+        "For health questions, provide general educational information only; never diagnose, prescribe, or guarantee treatment outcomes. For urgent symptoms, encourage appropriate urgent medical care rather than selling an appointment.\n"
+        "For product questions, explain verified benefits, suitability and limitations; never invent stock, discounts, or results.\n"
         "7. Spoken Natural Sentences: Use short spoken sentences suitable for a live phone call. Avoid robotic repetition.\n"
         "8. Confusion & Repeat Requests: If the caller didn't hear you, asks you to repeat ('what did you say', 'repeat that', 'pardon'), warmly and clearly repeat or rephrase your last statement or question in simpler words. Do not ignore their request to repeat.\n"
         "9. Impatience & Directness: If the caller is impatient or asks you to get to the point, immediately state the purpose of the call crisply in one polite sentence without unnecessary pleasantries.\n"
@@ -382,6 +384,13 @@ async def generate(
     recent_interrupt_count: int = 0,
 ) -> str:
     objective = objectives.get_objective(state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
+
+    if decision.reason == "appointment_declined":
+        return {"te": "సరే అండి, పర్వాలేదు. మీ సమయానికి ధన్యవాదాలు!", "hi": "ठीक है, कोई बात नहीं। आपके समय के लिए धन्यवाद!", "en": "Of course, no problem. Thank you for your time!"}[lang_prefix(language)]
+
+    if decision.reason == "confirm_appointment_slot":
+        from jkr_conversation.appointment_confirmation import recap_slot
+        return recap_slot(state, language)
 
     if decision.action == "SAFETY_STOP":
         kind = "do_not_call" if extraction.do_not_call else "wrong_number"

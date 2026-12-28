@@ -40,7 +40,6 @@ from jkr_conversation.engine import process_turn
 from jkr_conversation.schemas import ConversationPolicySnapshot
 from jkr_conversation.streaming_response import CancellationToken, SpeakableChunk
 from jkr_db.models.calls import CallSession
-from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, execute_tool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,6 +73,7 @@ class TurnBuffer:
     trailing_silence_ms: float = 0.0
     speech_ms: float = 0.0
     total_ms: float = 0.0
+    trailing_silence_seconds: float = TRAILING_SILENCE_SECONDS
 
     def add_frame(self, frame: AudioFrame) -> None:
         self.sample_rate = frame.sample_rate
@@ -90,7 +90,7 @@ class TurnBuffer:
     def is_turn_complete(self) -> bool:
         if self.total_ms >= MAX_TURN_SECONDS * 1000:
             return self.has_speech()  # a maxed-out buffer of pure silence isn't a "turn," just nothing said yet
-        return self.has_speech() and self.trailing_silence_ms >= TRAILING_SILENCE_SECONDS * 1000
+        return self.has_speech() and self.trailing_silence_ms >= self.trailing_silence_seconds * 1000
 
     def has_speech(self) -> bool:
         return self.speech_ms >= MIN_SPEECH_MS_TO_COUNT
@@ -305,6 +305,8 @@ async def process_known_transcript_turn(
     cancelled (see docs/REPLAY_PROTECTION_ARCHITECTURE.md)."""
     from app.modules.live_call.service import (  # local import: avoids a circular import
         _end_reason_for,
+        _execute_tool_calls,
+        _tool_failure_reply,
         _persist_turn,
         _record_latency,
     )
@@ -336,22 +338,15 @@ async def process_known_transcript_turn(
             duration_ms=duration_ms, provider="jkr_conversation",
         )
 
-    for tool_call in result.tool_calls_requested:
-        try:
-            execution = await execute_tool(
-                db, workspace_id=workspace_id, tool_name=tool_call.tool_name, tool_input=tool_call.tool_input,
-                idempotency_key=f"call-{call_session_id}-{tool_call.idempotency_suffix}",
-                call_session_id=call_session_id, agent_version_id=call_session.agent_version_id if call_session else None,
-            )
-            if execution.status == "succeeded":
-                result.state.setdefault("tool_results", {})[tool_call.tool_name] = execution.output
-        except (ToolNotDefinedError, ToolNotEnabledError):
-            pass  # tool not configured for this workspace — matches service.py's own handling
+    tool_failed = await _execute_tool_calls(
+        db, workspace_id=workspace_id, call_session_id=call_session_id,
+        call_session=call_session, result=result,
+    )
 
     if call_session is not None:
         call_session.state = result.state
 
-    reply = result.reply_text
+    reply = _tool_failure_reply(redis_state.get("language_code", "en-IN")) if tool_failed else result.reply_text
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})
     redis_state["recent_turns"].append({"speaker": "agent", "text": reply})
     redis_state["agent_turns"] = redis_state.get("agent_turns", 0) + 1

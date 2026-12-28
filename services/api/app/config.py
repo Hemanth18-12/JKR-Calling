@@ -182,6 +182,8 @@ class Settings(BaseSettings):
     # when TWILIO_VOICE_TRANSPORT=media_stream (streaming STT needs a
     # persistent audio connection that <Record> mode doesn't have); with
     # transport=record it's silently ignored — see effective_stt_mode.
+    # Batch fallback endpointing: a staging deployment may tune this without changing code.
+    batch_turn_silence_seconds: float = Field(default=2.0, ge=0.5, le=4.0)
     stt_mode: str = "batch"  # "batch" | "streaming"
     # What to do if the persistent Sarvam streaming connection fails to
     # connect at all, or drops mid-call and exhausts its bounded reconnect

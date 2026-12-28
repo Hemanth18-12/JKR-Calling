@@ -353,7 +353,9 @@ async def start_live_test_call(
         calling_reason = f"following up on your inquiry with {biz_name} to assist you"
 
     resolved_cust_name = (customer_name or "").strip()
-    conversation_state = new_conversation_state(objective=version.primary_objective, language=language_code)
+    conversation_state = new_conversation_state(
+        objective=version.primary_objective, language=agent.primary_language or language_code,
+    )
     conversation_state["live_real_call"] = True
     conversation_state["business_identity"] = biz_name
     conversation_state["customer_name"] = resolved_cust_name or "Customer"
@@ -643,7 +645,7 @@ def _end_reason_for(result: ConversationTurnResult) -> str:
 # docs/STAGE2_REAL_CALL_FIXES.md Fix 1: the customer must never hear a
 # false success.
 _TOOL_FAILURE_REPLY = {
-    "te-IN": "క్షమించండి అండి, మీ అపాయింట్‌మెంట్ ఇప్పుడే book చేయలేకపోయాను. దయచేసి కొద్దిసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి, లేదా మమ్మల్ని నేరుగా సంప్రదించండి.",
+    "te-IN": "క్షమించండి అండి, మీ అపాయింట్‌మెంట్‌ను ఇప్పుడు ఖరారు చేయలేకపోయాను. దయచేసి కొద్దిసేపటి తర్వాత మళ్ళీ ప్రయత్నించండి, లేదా మమ్మల్ని నేరుగా సంప్రదించండి.",
     "hi-IN": "माफ़ कीजिए, आपकी अपॉइंटमेंट अभी बुक नहीं हो पाई। कृपया थोड़ी देर बाद फिर कोशिश करें, या हमसे सीधे संपर्क करें।",
     "en-IN": "Sorry, I wasn't able to book your appointment just now. Please try again shortly, or contact us directly.",
 }
@@ -799,7 +801,11 @@ async def _execute_tool_calls(
             elif tool_call.tool_name in REAL_SIDE_EFFECT_TOOLS:
                 any_real_tool_failed = True
         except (ToolNotDefinedError, ToolNotEnabledError):
-            pass  # tool not configured for this workspace — the call still proceeds, matching prior behavior
+            if tool_call.tool_name in REAL_SIDE_EFFECT_TOOLS:
+                any_real_tool_failed = True
+    if any_real_tool_failed and any(t.tool_name == "book_appointment" for t in result.tool_calls_requested):
+        result.state["objective_status"] = "needs_human"
+        result.state["appointment_readiness"] = "APPOINTMENT_PENDING"
     return any_real_tool_failed
 
 
