@@ -16,6 +16,7 @@ write nothing beyond the `tool_executions` audit row itself — never silently
 pretended to be real.
 """
 
+import json
 import logging
 import os
 import re
@@ -26,11 +27,12 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_db.models.agents import AgentTool, ToolDefinition
-from jkr_db.models.contacts import Contact, ContactTag
+from jkr_db.models.calls import CallSession
+from jkr_db.models.contacts import ConsentEvent, Contact, ContactTag, SuppressionEntry
 from jkr_db.models.knowledge import KnowledgeChunk, RetrievalEvent
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask, HumanHandoff, Message, ToolExecution
@@ -166,7 +168,8 @@ async def execute_tool(
             db, tool_name=tool_name, workspace_id=workspace_id, call_session_id=call_session_id,
             contact_id=contact_id, tool_input=tool_input,
         )
-        execution.status = "succeeded"
+        execution.status = "failed" if output.get("status") == "failed" else "succeeded"
+        execution.error = output.get("error") if execution.status == "failed" else None
         execution.output = output
     except ToolInputError as exc:
         execution.status = "failed"
@@ -203,6 +206,14 @@ async def _dispatch(
     if tool_name in ("create_human_callback", "transfer_call"):
         return await _run_create_human_callback(db, workspace_id=workspace_id, call_session_id=call_session_id, tool_input=tool_input)
     if tool_name in ("send_whatsapp", "send_sms"):
+        if call_session_id is not None:
+            session = (await db.execute(select(CallSession).where(
+                CallSession.id == call_session_id, CallSession.workspace_id == workspace_id,
+            ))).scalar_one_or_none()
+            if session is None or session.contact_id != contact_id:
+                raise ToolInputError("Message contact must match the current workspace call")
+            if session.is_mock:
+                tool_input = {**tool_input, "simulate": True}
         return await _run_send_message(db, channel="whatsapp" if tool_name == "send_whatsapp" else "sms", workspace_id=workspace_id, contact_id=contact_id, tool_input=tool_input)
     if tool_name in ("create_crm_lead", "create_lead"):
         return await _run_create_lead(db, workspace_id=workspace_id, contact_id=contact_id, tool_input=tool_input)
@@ -245,6 +256,14 @@ async def _run_book_appointment(
     if contact_id is None:
         raise ToolInputError("book_appointment requires a contact_id (no real contact attached to this call)")
     contact = await _get_workspace_contact(db, workspace_id=workspace_id, contact_id=contact_id)
+    mock_call = False
+    if call_session_id is not None:
+        call = (await db.execute(select(CallSession).where(
+            CallSession.id == call_session_id, CallSession.workspace_id == workspace_id,
+        ))).scalar_one_or_none()
+        if call is None or call.contact_id != contact_id:
+            raise ToolInputError("Appointment contact must match the current workspace call")
+        mock_call = call.is_mock
     exact = bool(tool_input.get("require_exact_slot"))
     if exact:
         from jkr_db.confirmed_slot import parse_confirmed_slot
@@ -259,7 +278,7 @@ async def _run_book_appointment(
             raise ToolInputError("An exact future appointment date and time are required") from exc
     else:
         scheduled_for = parse_fuzzy_datetime(tool_input.get("preferred_date"), tool_input.get("preferred_time"))
-    location = tool_input.get("location") or (None if exact else "Aaha Dental Care, Road No. 12, Banjara Hills, Hyderabad")
+    location = tool_input.get("location") or None
 
     # Idempotency check: if an appointment for this call session is already booked, return it
     if call_session_id is not None:
@@ -305,8 +324,11 @@ async def _run_book_appointment(
     # Workspace configuration for branding and timezone
     ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
     workspace = ws_res.scalar_one_or_none()
-    company_name = workspace.name if workspace else "Our Team"
-    tz_str = workspace.timezone if workspace else "Asia/Kolkata"
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        local_scheduled_for = scheduled_for.astimezone(ZoneInfo((workspace.timezone if workspace else None) or "Asia/Kolkata"))
+    except ZoneInfoNotFoundError:
+        local_scheduled_for = scheduled_for.astimezone(UTC)
 
     # --- Sync to Google Calendar if connected ---
     gcal_info = None
@@ -316,7 +338,7 @@ async def _run_book_appointment(
             get_active_google_calendar_token,
         )
         encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        token, cal_id = await get_active_google_calendar_token(
+        token, cal_id = (None, None) if mock_call else await get_active_google_calendar_token(
             db, workspace_id=workspace_id, encryption_key=encryption_key
         )
         if token:
@@ -324,7 +346,7 @@ async def _run_book_appointment(
             gcal_event = await create_google_calendar_event(
                 access_token=token,
                 calendar_id=cal_id,
-                summary=f"Dental Consultation: {patient_name}",
+                summary=f"Appointment: {patient_name}",
                 description=f"Automated Booking via JKR Calling AI Agent\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}",
                 start_time=scheduled_for,
                 duration_minutes=30,
@@ -351,7 +373,7 @@ async def _run_book_appointment(
             get_active_google_sheets_token,
         )
         encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        gs_token, gs_cfg = await get_active_google_sheets_token(
+        gs_token, gs_cfg = (None, {}) if mock_call else await get_active_google_sheets_token(
             db, workspace_id=workspace_id, encryption_key=encryption_key
         )
         if gs_token and gs_cfg.get("spreadsheet_id"):
@@ -361,8 +383,8 @@ async def _run_book_appointment(
                 spreadsheet_id=gs_cfg["spreadsheet_id"],
                 sheet_name=gs_cfg.get("sheet_name", "Appointments & Leads"),
                 values=[
-                    scheduled_for.strftime("%Y-%m-%d"),
-                    scheduled_for.strftime("%I:%M %p"),
+                    local_scheduled_for.strftime("%Y-%m-%d"),
+                    local_scheduled_for.strftime("%I:%M %p"),
                     patient_name,
                     contact.phone_e164,
                     appointment.notes or "General Consultation",
@@ -420,46 +442,19 @@ async def _run_book_appointment(
     except Exception as exc:
         logger.warning("Failed to generate .ics calendar invite: %s", exc)
 
-    # --- Trigger WhatsApp Confirmation Notification ---
-    logger.info(
-        "[APPOINTMENT_TRIGGER] book_appointment invoked! contact_id=%s, phone=%s, scheduled_for=%s",
-        contact_id,
-        contact.phone_e164,
-        scheduled_for,
-    )
+    # For calls, confirmation is dispatched only by post-call intelligence
+    # after the call ends, not synchronously while the customer is waiting.
+    # Standalone bookings still use the same audited, consent-checked tool.
     whatsapp_info = None
-    try:
-        formatted_date = scheduled_for.strftime("%B %d, %Y")
-        formatted_time = scheduled_for.strftime("%I:%M %p")
-        whatsapp_body = (
-            f"Your appointment has been confirmed.\n"
-            f"Date: {formatted_date}\n"
-            f"Time: {formatted_time}\n"
-            f"Timezone: {tz_str}\n"
-            f"We look forward to speaking with you.\n"
-            f"{company_name}"
-        )
-        # Idempotency check: prevent duplicate WhatsApp confirmations
-        existing_msg = await db.execute(
-            select(Message).where(
-                Message.workspace_id == workspace_id,
-                Message.contact_id == contact_id,
-                Message.channel == "whatsapp",
-                Message.body == whatsapp_body,
-            ).limit(1)
-        )
-        if existing_msg.scalar_one_or_none() is None:
-            whatsapp_info = await _run_send_message(
-                db,
-                channel="whatsapp",
-                workspace_id=workspace_id,
-                contact_id=contact_id,
-                tool_input={"body": whatsapp_body},
-            )
-        else:
-            whatsapp_info = {"status": "already_sent", "idempotent": True, "recipient_phone": contact.phone_e164}
-    except Exception as exc:
-        logger.warning("WhatsApp appointment confirmation dispatch failed: %s", exc)
+    if call_session_id is None:
+        try:
+            from jkr_db.appointment_notifications import send_appointment_confirmation
+            execution = await send_appointment_confirmation(db, appointment=appointment)
+            whatsapp_info = execution.output or {"status": "failed", "error": execution.error}
+        except (ToolNotDefinedError, ToolNotEnabledError) as exc:
+            whatsapp_info = {"status": "failed", "error": str(exc)}
+    else:
+        whatsapp_info = {"status": "pending", "note": "Confirmation will be handled after the call"}
 
     res = {
         "appointment_id": str(appointment.id),
@@ -518,138 +513,151 @@ async def _run_create_human_callback(db: AsyncSession, *, workspace_id: uuid.UUI
     return {"handoff_id": str(handoff.id)}
 
 
-async def _dispatch_twilio_message(*, channel: str, to_e164: str, body: str, media_url: str | None = None) -> tuple[str, str | None, str | None]:
-    """Sends real WhatsApp or SMS message via Twilio REST API.
-    Returns (status, provider_message_id, error_detail).
-    """
+async def _dispatch_twilio_message(
+    *, channel: str, to_e164: str, body: str, media_url: str | None = None,
+    content_sid: str | None = None, content_variables: dict | None = None,
+    require_template: bool = False, simulate: bool = False,
+) -> tuple[str, str | None, str | None]:
+    """Submit to Twilio; queued/accepted is not evidence of delivery."""
     account_sid = os.getenv("TWILIO_ACCOUNT_SID", "")
     auth_token = os.getenv("TWILIO_AUTH_TOKEN", "")
     from_number = os.getenv("TWILIO_FROM_NUMBER", "")
-    whatsapp_from = os.getenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
+    whatsapp_from = os.getenv("TWILIO_WHATSAPP_FROM", "")
 
-    if not (account_sid and auth_token):
-        logger.info("Twilio credentials not configured — recorded %s message locally as mock_sent", channel)
+    if simulate:
         return ("mock_sent", f"mock-{uuid.uuid4()}", None)
+    if not (account_sid and auth_token):
+        return ("failed", None, "Twilio credentials are not configured")
 
     clean_to = _normalize_phone_number(to_e164)
     if channel == "whatsapp":
+        if not whatsapp_from:
+            return ("failed", None, "TWILIO_WHATSAPP_FROM is not configured")
         from_param = whatsapp_from if whatsapp_from.startswith("whatsapp:") else f"whatsapp:{whatsapp_from}"
-        to_param = clean_to if clean_to.startswith("whatsapp:") else f"whatsapp:{clean_to}"
+        to_param = f"whatsapp:{clean_to}"
+        if require_template and not content_sid:
+            return ("failed", None, "Configure an approved WhatsApp appointment template Content SID")
+        if content_sid and not re.fullmatch(r"HX[0-9a-fA-F]{32}", content_sid):
+            return ("failed", None, "Invalid Twilio WhatsApp Content SID")
     else:
         from_param = from_number
         to_param = clean_to
 
     if not from_param:
-        return ("failed", None, "Sender phone number (TWILIO_FROM_NUMBER / TWILIO_WHATSAPP_FROM) not configured")
+        return ("failed", None, "TWILIO_FROM_NUMBER is not configured")
 
+    post_data = {"From": from_param, "To": to_param}
+    if channel == "whatsapp" and content_sid:
+        # Twilio Content API replaces Body and MediaUrl with ContentSid/ContentVariables.
+        post_data["ContentSid"] = content_sid
+        post_data["ContentVariables"] = json.dumps(content_variables or {}, ensure_ascii=False)
+    else:
+        post_data["Body"] = body
+        if media_url and channel == "whatsapp":
+            post_data["MediaUrl"] = media_url
     url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
     try:
         async with httpx.AsyncClient(timeout=10.0, auth=(account_sid, auth_token)) as client:
-            post_data = {
-                "From": from_param,
-                "To": to_param,
-                "Body": body,
-            }
-            if media_url and channel == "whatsapp":
-                post_data["MediaUrl"] = media_url
-
-            logger.info(
-                "[PROVIDER_REQUEST] Twilio %s attempt: From=%s, To=%s, AccountSid=%s",
-                channel,
-                from_param,
-                to_param,
-                account_sid,
-            )
-            response = await client.post(
-                url,
-                data=post_data,
-            )
-            logger.info(
-                "[PROVIDER_RESPONSE] Twilio %s HTTP %s: Body=%s",
-                channel,
-                response.status_code,
-                response.text,
-            )
-            if response.status_code < 400:
-                data = response.json()
-                msg_sid = data.get("sid")
-                logger.info("Twilio %s dispatched successfully: SID %s to %s", channel, msg_sid, to_param)
+            response = await client.post(url, data=post_data)
+        logger.info("Twilio %s response status=%s", channel, response.status_code)
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if response.is_success:
+            provider_status = data.get("status")
+            msg_sid = data.get("sid")
+            if not isinstance(msg_sid, str) or not msg_sid:
+                return ("failed", None, "Twilio did not return a message ID")
+            if provider_status in {"failed", "undelivered", "canceled"}:
+                return ("failed", msg_sid, "Twilio reported unsuccessful delivery")
+            if provider_status in {"sent", "delivered", "read"}:
                 return ("sent", msg_sid, None)
-            else:
-                err_text = response.text
-                if "63007" in err_text or "channel with the specified from address" in err_text.lower():
-                    detailed_err = (
-                        f"Twilio WhatsApp Error 63007: WhatsApp sender '{from_param}' not configured/active on Twilio account. "
-                        f"To activate Twilio WhatsApp sandbox, visit Twilio Console -> Messaging -> Try it out -> Send a WhatsApp message."
-                    )
-                elif "63015" in err_text or "could not find recipient" in err_text.lower():
-                    detailed_err = (
-                        f"Twilio WhatsApp Sandbox Error 63015: Recipient '{to_param}' has not joined Sandbox. "
-                        f"Recipient must send Sandbox Join Code (e.g. 'join <keyword>') to +14155238886 first."
-                    )
-                elif "21608" in err_text or "unverified" in err_text.lower():
-                    detailed_err = f"Twilio Trial Restriction: Recipient '{to_param}' is unverified in your Twilio account."
-                else:
-                    detailed_err = f"Twilio HTTP {response.status_code}: {err_text}"
-                logger.warning("Twilio %s failed (HTTP %s): %s", channel, response.status_code, detailed_err)
-
-                # If WhatsApp failed due to Sandbox/Sender setup, attempt SMS fallback so customer actually receives notification
-                if channel == "whatsapp" and from_number:
-                    try:
-                        logger.info("Dispatching SMS fallback to %s for appointment/follow-up message...", clean_to)
-                        sms_res = await client.post(
-                            url,
-                            data={"From": from_number, "To": clean_to, "Body": body},
-                        )
-                        logger.info(
-                            "[SMS_FALLBACK_RESPONSE] Twilio SMS HTTP %s: Body=%s",
-                            sms_res.status_code,
-                            sms_res.text,
-                        )
-                        if sms_res.status_code < 400:
-                            sms_sid = sms_res.json().get("sid")
-                            logger.info("SMS fallback dispatched successfully: SID %s to %s", sms_sid, clean_to)
-                            return ("sent", sms_sid, f"Delivered via SMS fallback (SID: {sms_sid}) because WhatsApp sender pending join/config: {detailed_err}")
-                    except Exception as sms_exc:
-                        logger.warning("SMS fallback failed: %s", sms_exc)
-
-                return ("failed", None, detailed_err)
-    except Exception as exc:
-        logger.exception("Error dispatching Twilio %s message: %s", channel, exc)
-        return ("failed", None, str(exc))
+            return ("submitted", msg_sid, None)
+        errors = {
+            "63007": "WhatsApp sender is not configured or active in Twilio",
+            "63015": "WhatsApp sandbox recipient has not joined the sandbox",
+            "63016": "WhatsApp customer-service window closed; use an approved template",
+            "21608": "Twilio trial recipient is not verified",
+        }
+        code = str(data.get("code") or "")
+        return ("failed", None, errors.get(code, f"Twilio HTTP {response.status_code}" + (f" (code {code})" if code.isdigit() else "")))
+    except httpx.HTTPError as exc:
+        # Never log request URLs, phone numbers, tokens, or raw response bodies.
+        logger.warning("Twilio %s request failed (%s)", channel, type(exc).__name__)
+        return ("failed", None, "Twilio connection failed; verify provider status before retrying")
 
 
 async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uuid.UUID, contact_id: uuid.UUID | None, tool_input: dict) -> dict:
     if contact_id is None:
         raise ToolInputError(f"send_{channel} requires a contact_id")
     contact = await _get_workspace_contact(db, workspace_id=workspace_id, contact_id=contact_id)
-    body = tool_input.get("body", "")
-    if contact.is_suppressed or contact.consent_status not in {"granted", "opted_in"}:
-        return {"status": "failed", "error": "Recipient consent is required", "channel": channel}
-    media_url = tool_input.get("media_url")
     now = datetime.now(UTC)
+    suppressed = await db.execute(select(SuppressionEntry.id).where(
+        SuppressionEntry.workspace_id == workspace_id,
+        SuppressionEntry.phone_e164 == contact.phone_e164,
+    ).limit(1))
+    if contact.is_suppressed or suppressed.scalar_one_or_none() is not None or contact.consent_status not in {"granted", "opted_in"}:
+        return {"status": "failed", "error": "Recipient consent is required and suppression must be clear", "channel": channel}
+
+    body = tool_input.get("body", "")
+    appointment_id = tool_input.get("appointment_id") if channel == "whatsapp" else None
+    if channel == "whatsapp":
+        purposes = ("appointment_reminder", "transactional", "service") if appointment_id else ("marketing",)
+        consent = await db.execute(select(ConsentEvent.id).where(
+            ConsentEvent.workspace_id == workspace_id,
+            ConsentEvent.contact_id == contact_id,
+            ConsentEvent.source == "whatsapp_opt_in",
+            ConsentEvent.purpose.in_(purposes),
+            ConsentEvent.revoked_at.is_(None),
+            ConsentEvent.granted_at <= now,
+            or_(ConsentEvent.expires_at.is_(None), ConsentEvent.expires_at > now),
+        ).limit(1))
+        if consent.scalar_one_or_none() is None:
+            return {"status": "failed", "error": "Recorded, unexpired WhatsApp opt-in is required", "channel": channel}
+
+    content_sid = None
+    content_variables = None
+    if appointment_id:
+        from jkr_db.appointment_notifications import build_appointment_confirmation, get_appointment_workspace
+        appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=str(appointment_id))
+        if appointment.contact_id != contact_id:
+            raise ToolInputError("Appointment does not belong to this contact")
+        try:
+            workspace = await get_appointment_workspace(db, workspace_id)
+            confirmation = build_appointment_confirmation(
+                appointment, workspace, language=contact.preferred_language,
+            )
+        except (ValueError, KeyError) as exc:
+            raise ToolInputError("Confirmed appointment and valid workspace timezone required") from exc
+        body = confirmation["body"]
+        content_sid = confirmation["content_sid"]
+        content_variables = confirmation["content_variables"]
 
     msg_status, provider_msg_id, error_detail = await _dispatch_twilio_message(
-        channel=channel, to_e164=contact.phone_e164, body=body, media_url=media_url
+        channel=channel, to_e164=contact.phone_e164, body=body,
+        media_url=tool_input.get("media_url"),
+        content_sid=content_sid, content_variables=content_variables,
+        require_template=bool(appointment_id), simulate=tool_input.get("simulate") is True,
     )
-
-    delivered_channel = "sms_fallback" if (error_detail and "Delivered via SMS fallback" in error_detail) else channel
     message = Message(
         workspace_id=workspace_id,
         contact_id=contact_id,
-        channel=delivered_channel,
+        channel=channel,
         direction="outbound",
         body=body,
         status=msg_status,
         provider_message_id=provider_msg_id,
-        sent_at=now if msg_status in ("sent", "mock_sent") else None,
+        sent_at=now if msg_status == "sent" else None,
     )
     db.add(message)
     await db.flush()
     return {
         "message_id": str(message.id),
         "status": msg_status,
-        "channel": delivered_channel,
+        "channel": channel,
         "recipient_phone": contact.phone_e164,
         "provider_message_id": provider_msg_id,
         "error": error_detail,
@@ -675,7 +683,7 @@ async def _run_create_lead(db: AsyncSession, *, workspace_id: uuid.UUID, contact
             workspace_id=workspace_id,
             phone_e164=normalized_phone,
             full_name=name,
-            consent_status="opted_in",
+            consent_status="none",
             lead_source="ai_call",
         )
         db.add(contact)
@@ -814,3 +822,4 @@ def _run_send_email(tool_input: dict) -> dict:
         "provider_message_id": f"email-mock-{uuid.uuid4()}",
         "note": "Email recorded locally as mock_sent.",
     }
+
