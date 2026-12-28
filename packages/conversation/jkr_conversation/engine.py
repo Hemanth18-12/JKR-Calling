@@ -448,7 +448,9 @@ async def process_turn(
         new_state["next_best_action"] = "defer_question"
     elif decision.action == "COMPLETE_OBJECTIVE":
         new_state["awaiting_field"] = None
-        if new_state.get("live_real_call") and new_state.get("objective") == "book_appointment" and decision.reason not in {"appointment_slot_confirmed", "already_completed"}:
+        if decision.reason == "appointment_declined":
+            new_state["objective_status"] = "not_interested"
+        elif new_state.get("live_real_call") and new_state.get("objective") == "book_appointment" and decision.reason not in {"appointment_slot_confirmed", "already_completed"}:
             new_state["objective_status"] = "needs_human"
         else:
             new_state["objective_status"] = "completed"
