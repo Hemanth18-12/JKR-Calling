@@ -216,6 +216,10 @@ async def _speak(
     on this transport. Always passed through (unlike speaker) since 1.0 is
     Sarvam's own natural-pace default — there is no "omit it" case to
     preserve here."""
+    from jkr_conversation.formatter import clean_spoken_text
+    text = clean_spoken_text(text, language=language_code)
+    if not text:
+        return ("say", "")
     try:
         if select_tts_provider(settings) == "cartesia":
             tts = CartesiaTTS(
@@ -335,22 +339,21 @@ async def start_live_test_call(
     if not biz_name or any(p in biz_name.lower() for p in ["hackathon", "test biz", "original name"]):
         biz_name = agent.name.strip() if agent.name else "Our Business"
 
-    is_clothing = any(k in (biz_name + " " + agent.name).lower() for k in ["cloth", "apparel", "wear", "boutique", "fashion", "garment", "textile"])
-    if is_clothing:
-        service_name = "clothing collections, sizes, and offers"
-        calling_reason = f"following up on your inquiry with {biz_name} regarding our latest clothing collections, offers, and sizing"
-    elif agent.category == "appointment_coordinator" or version.primary_objective == "book_appointment":
-        service_name = "consultation and appointment"
-        calling_reason = f"following up regarding your inquiry with {biz_name} to confirm your appointment"
-    elif agent.category == "retention_specialist" or version.primary_objective == "renewal_reminder":
-        service_name = "account renewal and payment options"
+    from jkr_conversation.sales_flow import SALES_OBJECTIVES, product_label, sales_opening
+    sales = version.primary_objective in SALES_OBJECTIVES
+    product = product_label(agent.description)
+    if sales:
+        service_name = product or "products or services"
+        calling_reason = f"introducing {product or 'the business offerings'} from {biz_name}"
+    elif version.primary_objective == "renewal_reminder":
+        service_name = "account renewal"
         calling_reason = f"courtesy call from {biz_name} regarding your account"
-    elif agent.category == "feedback_collector" or version.primary_objective == "collect_feedback":
-        service_name = "customer feedback and support"
-        calling_reason = f"following up with {biz_name} to gather your valuable feedback"
+    elif version.primary_objective == "collect_feedback":
+        service_name = "customer feedback"
+        calling_reason = f"requesting feedback about {biz_name}"
     else:
-        service_name = f"{biz_name} services and products"
-        calling_reason = f"following up on your inquiry with {biz_name} to assist you"
+        service_name = "customer support"
+        calling_reason = f"calling from {biz_name} to assist you"
 
     resolved_cust_name = (customer_name or "").strip()
     conversation_state = new_conversation_state(
@@ -361,6 +364,9 @@ async def start_live_test_call(
     conversation_state["customer_name"] = resolved_cust_name or "Customer"
     conversation_state["service_name"] = service_name
     conversation_state["calling_reason"] = calling_reason
+    if sales:
+        conversation_state["sales_stage"] = "interest"
+        conversation_state["product_label"] = product
 
     async with workspace_scoped_session(workspace_id) as write_db:
         contact = await _get_or_create_contact(write_db, workspace_id=workspace_id, phone_e164=to_e164)
@@ -454,7 +460,9 @@ async def start_live_test_call(
         .replace("AI assistantని", "AI అసిస్టెంట్‌ని")
         .strip()
     )
-    greeting = greeting_body if (disclosure and disclosure in greeting_body) else (disclosure + " " + greeting_body).strip()
+    greeting = sales_opening(biz_name, product, language_code) if sales else (greeting_body if (disclosure and disclosure in greeting_body) else (disclosure + " " + greeting_body).strip())
+    from jkr_conversation.formatter import clean_spoken_text
+    greeting = clean_spoken_text(greeting, language=language_code)
 
     from app.modules.agents.safety import detect_abusive_content
     offending_term = detect_abusive_content(greeting)
