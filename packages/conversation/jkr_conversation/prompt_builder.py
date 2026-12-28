@@ -385,6 +385,10 @@ async def generate(
 ) -> str:
     objective = objectives.get_objective(state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
 
+    if decision.reason == "confirm_appointment_slot":
+        from jkr_conversation.appointment_confirmation import recap_slot
+        return recap_slot(state, language)
+
     if decision.action == "SAFETY_STOP":
         kind = "do_not_call" if extraction.do_not_call else "wrong_number"
         return policy.fallback_text(kind=kind, language=language)
