@@ -732,6 +732,8 @@ async def _finalize_call(
 
     turns_result = await db.execute(select(CallTurn).where(CallTurn.call_session_id == call_session_id).order_by(CallTurn.sequence_index))
     turns = list(turns_result.scalars().all())
+    # Repeated agent prompts do not constitute a customer exchange.
+    had_exchange = any(t.speaker == "customer" and t.text.strip() for t in turns)
     full_text = "\n".join(f"[{t.speaker}] {t.text}" for t in turns)
 
     now = datetime.now(UTC)
@@ -966,7 +968,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                     reprompt, language_code=language_code, settings=settings, redis=redis,
                     speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0),
                 )
-                await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+                await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
                 await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
                 return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
@@ -1061,14 +1063,14 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
             t0 = time.perf_counter()
             kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
-            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
             return _twiml_speak_then_grace_listen(kind, content, action_url=closing_grace_url)
 
         await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
         t0 = time.perf_counter()
         kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
-        await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+        await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
         await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
         return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
@@ -1233,8 +1235,8 @@ async def handle_status_webhook(*, token: str, form: dict[str, str], signature: 
         provider_duration = int(provider_dur_raw) if provider_dur_raw and provider_dur_raw.isdigit() else None
         async with workspace_scoped_session(workspace_id) as db:
             await _finalize_call(
-                db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
-                end_reason=state.get("pending_end_reason", "completed"), had_exchange=state["agent_turns"] > 1,
+                db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="failed" if state.get("audio_failure_seen") else "completed",
+                end_reason="audio_input_failed" if state.get("audio_failure_seen") else state.get("pending_end_reason", "completed"), had_exchange=state["agent_turns"] > 1,
                 language_code=state.get("language_code", FALLBACK_LANGUAGE), settings=settings,
                 provider_duration=provider_duration,
             )
