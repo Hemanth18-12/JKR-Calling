@@ -338,7 +338,7 @@ async def _run_batch_turn_loop(
     STT_MODE=streaming "batch_next_turn" fallback path can reach it."""
     from app.modules.live_call.service import _finalize_call, _reopen_conversation_state
 
-    turn_buffer = TurnBuffer()
+    turn_buffer = TurnBuffer(trailing_silence_seconds=settings.batch_turn_silence_seconds)
     in_grace_period = False
     grace_deadline = 0.0
 
