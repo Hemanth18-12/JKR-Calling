@@ -53,6 +53,17 @@ class FormattedResponse:
     original_sentence_count: int
 
 
+def clean_spoken_text(text: str, *, language: str = "en-IN") -> str:
+    """Remove punctuation-only fragments and ellipses without damaging decimal values."""
+    text = re.sub(r"(?<!\d)(?:\.{2,}|…+)(?!\d)", " ", text)
+    text = re.sub(r"(?<!\w)(?:\.\s+){1,}\.(?!\w)", " ", text)
+    text = re.sub(r"\b(?:dot[\s,]+){1,}dot\b", " ", text, flags=re.I)
+    text = re.sub(r"(?<!\S)[.*_#`|]+(?!\S)", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    # Keep letters, numbers and valid sentence punctuation. Never synthesize a symbol-only chunk.
+    return text if any(char.isalnum() for char in text) else ""
+
+
 def strip_for_streaming_chunk(text: str) -> str:
     """P5 §29-31 — the streaming-safe subset of SpokenResponseFormatter's
     full pipeline: markdown/URL stripping and whitespace normalization are
@@ -67,7 +78,7 @@ def strip_for_streaming_chunk(text: str) -> str:
     text = _MARKDOWN_BOLD_ITALIC.sub(r"\1", text)
     text = _MARKDOWN_HEADER.sub("", text)
     text = _MARKDOWN_BULLET.sub("", text)
-    return re.sub(r"\s+", " ", text).strip()
+    return clean_spoken_text(text)
 
 
 @dataclass
@@ -117,7 +128,7 @@ class SpokenResponseFormatter:
         text = self.strip_markdown(text)
         text = self.expand_abbreviations(text)
         text = self.normalize_numbers(text)
-        text = re.sub(r"\s+", " ", text).strip()
+        text = clean_spoken_text(text, language=self.language)
 
         text, truncated, original_count = self.enforce_short_sentences(text)
 

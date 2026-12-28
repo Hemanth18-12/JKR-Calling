@@ -59,6 +59,7 @@ _END_REASON_BY_PLANNER_REASON = {
     "wrong_number": "wrong_number",
     "all_fields_collected": "objective_completed",
     "appointment_slot_confirmed": "objective_completed",
+    "sales_declined": "objective_completed",
     "max_turns_reached": "max_turns_reached",
     "max_duration_reached": "max_duration_reached",
 }
@@ -376,7 +377,13 @@ async def process_turn(
     decision = planner.decide(extraction=extraction, state=new_state, conversation_policy=conversation_policy, now=now)
     if new_state.get("live_real_call"):
         from jkr_conversation.appointment_confirmation import guard_live_booking
-        decision = guard_live_booking(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
+        from jkr_conversation.sales_flow import guard_sales
+        decision = guard_sales(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
+        if decision.reason == "sales_date":
+            known_fields = dict(new_state["known_fields"])
+            field_confidence = dict(new_state["field_confidence"])
+        if not decision.reason.startswith("sales_"):
+            decision = guard_live_booking(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
     latency_ms["planning"] = int((time.perf_counter() - t0) * 1000)
 
     rag_chunks: list = []
@@ -448,7 +455,7 @@ async def process_turn(
         new_state["next_best_action"] = "defer_question"
     elif decision.action == "COMPLETE_OBJECTIVE":
         new_state["awaiting_field"] = None
-        if decision.reason == "appointment_declined":
+        if decision.reason in {"appointment_declined", "sales_declined"}:
             new_state["objective_status"] = "not_interested"
         elif new_state.get("live_real_call") and new_state.get("objective") == "book_appointment" and decision.reason not in {"appointment_slot_confirmed", "already_completed"}:
             new_state["objective_status"] = "needs_human"
