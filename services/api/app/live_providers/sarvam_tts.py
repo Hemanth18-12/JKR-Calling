@@ -6,6 +6,8 @@ docs.sarvam.ai (Bulbul model) for the REST contract this mirrors.
 import base64
 import logging
 
+from app.live_providers.speech_diagnostics import log_provider_failure, pcm_to_wav
+
 from app.live_providers._shared_http import get_shared_http_client
 from app.live_providers._speech_common import clean_text_for_tts, openai_speech_key, require_wav
 
@@ -26,15 +28,15 @@ async def _fallback_synthesize_openai(*, text: str, language_code: str) -> bytes
         response = await client.post(
             "https://api.openai.com/v1/audio/speech",
             headers={"Authorization": f"Bearer {openai_api_key}", "Content-Type": "application/json"},
-            json={"model": "tts-1-hd", "input": cleaned_text, "voice": "nova", "speed": 0.92, "response_format": "wav"},
+            json={"model": "tts-1-hd", "input": cleaned_text, "voice": "nova", "speed": 0.92, "response_format": "pcm"},
             timeout=25.0,
         )
         response.raise_for_status()
-        audio = require_wav(response.content)
+        audio = require_wav(pcm_to_wav(response.content))
         logger.info("OpenAI TTS-HD fallback successfully synthesized audio (%d bytes)", len(audio))
         return audio
     except Exception as exc:
-        logger.warning("OpenAI TTS fallback synthesis failed (%s)", type(exc).__name__)
+        log_provider_failure(logger, "openai_tts", exc)
         return None
 
 
@@ -47,7 +49,7 @@ class SarvamTTS:
         self._model = model
         self._pace = pace
 
-    async def synthesize(self, *, text: str, language_code: str) -> bytes:
+    async def synthesize(self, *, text: str, language_code: str, allow_openai_fallback: bool = True) -> bytes:
         """Returns raw WAV bytes for the given text. Falls back to OpenAI TTS-HD
         if Sarvam is unavailable or out of credits."""
         cleaned_text = clean_text_for_tts(text, language_code)
@@ -57,15 +59,17 @@ class SarvamTTS:
                 response = await client.post(
                     "https://api.sarvam.ai/text-to-speech",
                     headers={"api-subscription-key": self._api_key, "Content-Type": "application/json"},
-                    json={"text": cleaned_text, "language_code": language_code, "speaker": self._speaker, "model": self._model, "pace": self._pace},
+                    json={"text": cleaned_text, "language_code": language_code, "speaker": self._speaker, "model": self._model, "pace": self._pace, "output_audio_codec": "wav"},
                     timeout=15.0,
                 )
                 response.raise_for_status()
                 data = response.json()
                 return require_wav(base64.b64decode(data["audios"][0], validate=True))
             except Exception as exc:
-                logger.warning("Sarvam TTS failed (%s), attempting OpenAI TTS fallback...", type(exc).__name__)
+                log_provider_failure(logger, "sarvam_tts", exc)
 
+        if not allow_openai_fallback:
+            raise RuntimeError("Sarvam primary synthesis failed")
         fallback = await _fallback_synthesize_openai(text=text, language_code=language_code)
         if fallback is not None:
             return fallback
