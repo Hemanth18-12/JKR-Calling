@@ -10,7 +10,6 @@ Every stage here is real, rule-based logic operating on real persisted data
 from __future__ import annotations
 
 import logging
-import os
 import re
 import uuid
 
@@ -40,6 +39,9 @@ from jkr_db.models.calls import InterruptionEvent as InterruptionEventModel
 from jkr_db.models.contacts import Contact, SuppressionEntry
 from jkr_db.models.knowledge import RetrievalEvent
 from jkr_db.models.tools import Appointment, FollowUpTask
+from jkr_db.appointment_notifications import (
+    appointment_calendar_links, get_appointment_workspace, send_appointment_confirmation,
+)
 from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, execute_tool
 from jkr_db.webhook_engine import deliver_webhook
 from jkr_db.integrations.dispatch import dispatch_post_call_integrations
@@ -64,103 +66,66 @@ OUTCOME_FOLLOWUP_CHANNEL = {
 
 WHATSAPP_TEMPLATE_BY_OUTCOME = {
     "appointment_booked": "Appointment Confirmed! 📅 Date: {date} | ⏰ Time: {time} | 📍 Location: {location}. We look forward to seeing you!",
-    "qualified": "Thank you for your interest! Your enquiry has been qualified with our specialist team. 📄 Brochure: https://jkr.ai/info/brochure. A representative will contact you shortly.",
-    "interested": "Thank you for speaking with us today! 🌐 More information & services: https://jkr.ai/info/services. Feel free to reply or call us back anytime.",
+    "qualified": "Thank you for your interest. Our team will follow up on your enquiry.",
+    "interested": "Thank you for speaking with us. Please let our team know if you have any further questions.",
 }
 
 
-async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, follow_up_task: FollowUpTask, category: str) -> None:
+async def _dispatch_follow_up(
+    db: AsyncSession, *, workspace_id: uuid.UUID, follow_up_task: FollowUpTask,
+    category: str, agent_version_id: uuid.UUID | None = None, simulate: bool = False,
+) -> None:
     channel = follow_up_task.channel
     idempotency_key = f"followup-{follow_up_task.id}-{channel}"
 
     if channel == "whatsapp":
-        if category == "appointment_booked":
-            apt_result = await db.execute(
-                select(Appointment).where(
+        try:
+            if category == "appointment_booked":
+                # Confirmation must refer to this exact customer/call and a real
+                # persisted slot, never another appointment for the same phone.
+                apt = (await db.execute(select(Appointment).where(
                     Appointment.workspace_id == workspace_id,
                     Appointment.call_session_id == follow_up_task.call_session_id,
+                    Appointment.contact_id == follow_up_task.contact_id,
                     Appointment.status.in_(["scheduled", "confirmed"]),
-                ).order_by(Appointment.created_at.desc())
-            )
-            apt = apt_result.scalar_one_or_none()
-            if apt is None or apt.scheduled_for is None:
-                follow_up_task.status = "failed"
-                follow_up_task.payload = {**follow_up_task.payload, "error": "No confirmed appointment for this call"}
-                return
-
-            if apt and apt.scheduled_for:
-                from zoneinfo import ZoneInfo
-                from jkr_db.models.tenancy import Workspace
-                ws = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
-                local_time = apt.scheduled_for.astimezone(ZoneInfo((ws.timezone if ws else None) or "Asia/Kolkata"))
-                date_str = local_time.strftime("%A, %B %d, %Y")
-                time_str = local_time.strftime("%I:%M %p %Z")
-            else:
-                date_str = "upcoming appointment date"
-                time_str = "confirmed time"
-
-            loc_str = apt.location if (apt and apt.location) else "Please confirm the location with our team"
-            api_base = os.getenv("API_BASE_URL") or os.getenv("NEXT_PUBLIC_API_URL") or "https://jkr-api.onrender.com"
-            api_base = api_base.rstrip("/")
-            from jkr_db.calendar_invite import generate_google_calendar_url, signed_calendar_download_url
-            secret = os.getenv("SESSION_SECRET")
-            download_url = signed_calendar_download_url(
-                appointment_id=apt.id, workspace_id=workspace_id, api_base_url=api_base, secret=secret,
-            ) if apt and secret else None
-            if apt and apt.scheduled_for:
-                gcal_url = generate_google_calendar_url(
-                    summary="Appointment Confirmation",
-                    description=f"Appointment at {loc_str}",
-                    start_time=apt.scheduled_for,
-                    duration_minutes=30,
-                    location=loc_str,
+                ).order_by(Appointment.created_at.desc()).limit(1))).scalar_one_or_none()
+                if apt is None or apt.scheduled_for is None:
+                    follow_up_task.status = "failed"
+                    follow_up_task.payload = {**follow_up_task.payload, "error": "No confirmed appointment for this call"}
+                    return
+                workspace = await get_appointment_workspace(db, workspace_id)
+                follow_up_task.payload = {
+                    **follow_up_task.payload,
+                    "appointment_id": str(apt.id),
+                    **appointment_calendar_links(apt, workspace),
+                }
+                execution = await send_appointment_confirmation(
+                    db, appointment=apt, agent_version_id=agent_version_id, simulate=simulate,
                 )
             else:
-                gcal_url = None
-
-            body_parts = [
-                f"Appointment Confirmed! 📅 Date: {date_str} | ⏰ Time: {time_str} | 📍 Location: {loc_str}."
-            ]
-            if download_url:
-                body_parts.append(f"📆 Add to Calendar (.ics): {download_url}")
-            if gcal_url:
-                body_parts.append(f"📲 1-Tap Google Calendar: {gcal_url}")
-            body_parts.append("We look forward to seeing you!")
-            body = "\n\n".join(body_parts)
-
-            tool_input = {"body": body}
-            if download_url:
-                tool_input["media_url"] = download_url
-        elif category == "qualified":
-            body = "Thank you for your interest! Your enquiry has been qualified with our specialist team. 📄 Brochure: https://jkr.ai/info/brochure. A representative will contact you shortly."
-            tool_input = {"body": body}
-        elif category == "interested":
-            body = "Thank you for speaking with us today! 🌐 More information & services: https://jkr.ai/info/services. Feel free to reply or call us back anytime."
-            tool_input = {"body": body}
-        else:
-            body = WHATSAPP_TEMPLATE_BY_OUTCOME.get(category, "Thanks for your time — our team will follow up shortly.")
-            tool_input = {"body": body}
-
-        try:
-            execution = await execute_tool(
-                db, workspace_id=workspace_id, tool_name="send_whatsapp", tool_input=tool_input,
-                idempotency_key=idempotency_key, call_session_id=follow_up_task.call_session_id, contact_id=follow_up_task.contact_id,
-            )
+                body = WHATSAPP_TEMPLATE_BY_OUTCOME.get(category, "Thanks for your time — our team will follow up shortly.")
+                execution = await execute_tool(
+                    db, workspace_id=workspace_id, tool_name="send_whatsapp",
+                    tool_input={"body": body, "simulate": simulate}, idempotency_key=idempotency_key,
+                    call_session_id=follow_up_task.call_session_id, contact_id=follow_up_task.contact_id,
+                    agent_version_id=agent_version_id,
+                )
             out = execution.output or {}
-            if execution.status != "succeeded" or out.get("status") not in {"sent", "mock_sent"}:
+            delivery = out.get("status")
+            if execution.status != "succeeded" or delivery not in {"sent", "submitted", "mock_sent"}:
                 follow_up_task.status = "failed"
-                follow_up_task.payload = {**follow_up_task.payload, "error": out.get("error")}
+                follow_up_task.payload = {**follow_up_task.payload, "error": out.get("error") or execution.error or "Message not submitted"}
             else:
-                follow_up_task.status = "sent" if out["status"] == "sent" else "pending"
-                follow_up_task.payload = {**follow_up_task.payload, "delivery_status": out["status"]}
+                follow_up_task.status = "sent" if delivery == "sent" else "pending"
+                follow_up_task.payload = {**follow_up_task.payload, "delivery_status": delivery}
                 if out.get("provider_message_id"):
-                    follow_up_task.payload = {**follow_up_task.payload, "provider_message_id": out.get("provider_message_id")}
+                    follow_up_task.payload = {**follow_up_task.payload, "provider_message_id": out["provider_message_id"]}
         except (ToolNotDefinedError, ToolNotEnabledError) as exc:
             follow_up_task.status = "failed"
-            follow_up_task.payload = {**follow_up_task.payload, "error": f"Tool error: {str(exc)}"}
+            follow_up_task.payload = {**follow_up_task.payload, "error": str(exc)}
         except Exception as exc:
             follow_up_task.status = "failed"
-            follow_up_task.payload = {**follow_up_task.payload, "error": str(exc)}
+            follow_up_task.payload = {**follow_up_task.payload, "error": f"Confirmation processing failed ({type(exc).__name__})"}
     elif channel == "human_callback":
         try:
             await execute_tool(
@@ -187,7 +152,7 @@ async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, foll
 
 async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, call_id: uuid.UUID, encryption_key: str) -> dict:
     session_result = await db.execute(
-        select(CallSession).where(CallSession.id == call_id, CallSession.workspace_id == workspace_id)
+        select(CallSession).where(CallSession.id == call_id, CallSession.workspace_id == workspace_id).with_for_update()
     )
     call_session = session_result.scalar_one_or_none()
     if call_session is None:
@@ -230,7 +195,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
         objective=objective, objective_status=objective_status, known_fields=known_fields, transcript_text=full_transcript_text,
     )
     apt_check = await db.execute(
-        select(Appointment).where(Appointment.call_session_id == call_id, Appointment.workspace_id == workspace_id)
+        select(Appointment).where(Appointment.call_session_id == call_id, Appointment.workspace_id == workspace_id, Appointment.status.in_(["scheduled", "confirmed"])).order_by(Appointment.created_at.desc()).limit(1)
     )
     existing_apt = apt_check.scalar_one_or_none()
     # Only a persisted scheduled appointment is authoritative.
@@ -265,14 +230,28 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
     # --- follow_up_planner ---------------------------------------------------
     if call_session.contact_id is not None and not (call_session.end_reason == "audio_input_failed" and category == "needs_human"):
         channel = OUTCOME_FOLLOWUP_CHANNEL.get(category, "human_callback")
-        follow_up_task = FollowUpTask(
-            workspace_id=workspace_id, contact_id=call_session.contact_id, call_session_id=call_id,
-            channel=channel, status="pending",
-            payload={"outcome_category": category, "known_fields": known_fields},
-        )
-        db.add(follow_up_task)
-        await db.flush()
-        await _dispatch_follow_up(db, workspace_id=workspace_id, follow_up_task=follow_up_task, category=category)
+        # The locked call row serializes concurrent post-call retries.
+        # Reuse an existing automatic task (including failed/pending tasks);
+        # provider timeouts are ambiguous, so do not silently resend.
+        existing_task = (await db.execute(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == workspace_id,
+            FollowUpTask.call_session_id == call_id,
+            FollowUpTask.contact_id == call_session.contact_id,
+            FollowUpTask.channel == channel,
+            FollowUpTask.payload["outcome_category"].as_string() == category,
+        ).order_by(FollowUpTask.created_at.asc()).limit(1))).scalar_one_or_none()
+        if existing_task is None:
+            follow_up_task = FollowUpTask(
+                workspace_id=workspace_id, contact_id=call_session.contact_id, call_session_id=call_id,
+                channel=channel, status="pending",
+                payload={"outcome_category": category, "known_fields": known_fields},
+            )
+            db.add(follow_up_task)
+            await db.flush()
+            await _dispatch_follow_up(
+                db, workspace_id=workspace_id, follow_up_task=follow_up_task, category=category,
+                agent_version_id=call_session.agent_version_id, simulate=call_session.is_mock,
+            )
 
     # --- Persist CallTranscript & CallRecording to MinIO Storage & DB --------
     transcript_payload = {
@@ -357,7 +336,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
 
     await db.flush()
 
-    if encryption_key:
+    if encryption_key and not call_session.is_mock:
         await deliver_webhook(
             db, encryption_key=encryption_key, workspace_id=workspace_id, event_type="call.completed",
             payload={"call_id": str(call_id), "outcome_category": category, "lead_score": lead_score, "summary": summary_text},
@@ -513,3 +492,4 @@ async def _upsert_quality(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
     else:
         for key, value in quality.items():
             setattr(row, key, value)
+
