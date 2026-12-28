@@ -22,7 +22,8 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
     slot = [known.get("preferred_date"), known.get("preferred_time")]
     answer = utterance.strip().lower().rstrip(".!।").strip()
     if previous and answer in _NO:
-        return replace(decision, action="HUMAN_HANDOFF", reason="appointment_not_confirmed", target_field=None)
+        state["appointment_declined"] = True
+        return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_declined", target_field=None, answer_question_first=False, rag_query=None)
     if decision.action in {"CLARIFY", "CONFIRM_FIELD", "HANDLE_OBJECTION"}:
         return decision
     if previous == slot and all(slot) and answer in _YES and not extraction.detected_question and not extraction.objection:
