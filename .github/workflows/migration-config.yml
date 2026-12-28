@@ -1,0 +1,41 @@
+name: Migration deployment config
+on:
+  pull_request:
+    paths:
+      - 'packages/db/**'
+      - 'render.yaml'
+      - '.github/workflows/migration-config.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migration-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: jkr_ci_admin
+          POSTGRES_PASSWORD: jkr_ci_disposable
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jkr_ci_admin"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --package jkr-db --dev
+      - run: uv run --package jkr-db --no-sync python -m pytest packages/db/tests/test_migration_config.py -q
+      - run: uv run --package jkr-db --no-sync alembic -c packages/db/alembic.ini heads
+      - name: Test migration chain on disposable PostgreSQL
+        env:
+          JKR_TEST_MIGRATION_ADMIN_URL: postgresql+psycopg://jkr_ci_admin:jkr_ci_disposable@localhost:5432/postgres
+        run: uv run --package jkr-db --no-sync python -m pytest packages/db/tests/test_migration_chain_postgres.py -q
