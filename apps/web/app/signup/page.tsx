@@ -41,8 +41,9 @@ export default function SignupPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const redirect = params.get("redirect");
-      if (redirect && redirect.startsWith("/")) {
-        return redirect;
+      if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
+        const target = new URL(redirect, window.location.origin);
+        if (target.origin === window.location.origin) return target.href;
       }
     }
     return "/app/dashboard";
@@ -62,13 +63,13 @@ export default function SignupPage() {
   const [timerSeconds, setTimerSeconds] = React.useState(0);
   const [stepLabel, setStepLabel] = React.useState("Opening Google…");
   const [isOverTime, setIsOverTime] = React.useState(false);
+  const redirectHandled = React.useRef(false);
   const timerIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
   React.useEffect(() => {
     if (googleLoading) {
       setTimerSeconds(0);
       setIsOverTime(false);
-      setStepLabel("Opening Google…");
       timerIntervalRef.current = setInterval(() => {
         setTimerSeconds((prev) => {
           const next = prev + 1;
@@ -96,7 +97,6 @@ export default function SignupPage() {
       try {
         getFirebaseAuth();
       } catch {}
-      fetch("/health", { keepalive: true }).catch(() => {});
       fetch("/api/v1/health", { keepalive: true }).catch(() => {});
 
       const params = new URLSearchParams(window.location.search);
@@ -106,13 +106,15 @@ export default function SignupPage() {
       }
 
       // Check Firebase redirect result if returning from mobile redirect
-      if (isFirebaseConfigured()) {
+      if (isFirebaseConfigured() && !redirectHandled.current) {
+        redirectHandled.current = true;
         checkRedirectResult()
           .then(async (res) => {
             if (res?.idToken) {
               setGoogleLoading(true);
               setStepLabel("Verifying your account…");
               const user = await authApi.googleAuth({ id_token: res.idToken });
+              if (!user) throw new Error("The server did not return a login session. Please try again.");
               if (user) {
                 setStepLabel("Setting up your workspace…");
                 setGoogleSuccess(true);
@@ -123,6 +125,8 @@ export default function SignupPage() {
             }
           })
           .catch((error) => {
+            setGoogleLoading(false);
+            setGoogleSuccess(false);
             setFormError(error?.message || "Google redirect authentication failed.");
           });
       }
@@ -148,6 +152,7 @@ export default function SignupPage() {
       setStepLabel("Verifying your account…");
 
       const user = await authApi.googleAuth({ id_token: idToken });
+      if (!user) throw new Error("The server did not return a login session. Please try again.");
 
       if (user) {
         setStepLabel("Setting up your workspace…");
@@ -180,10 +185,6 @@ export default function SignupPage() {
         } else {
           setFormError(rawMsg || "Google authentication could not be completed. Please try again.");
         }
-      }
-    } finally {
-      if (!googleSuccess) {
-        setGoogleLoading(false);
       }
     }
   };
@@ -337,7 +338,7 @@ export default function SignupPage() {
                         <span className="text-xs font-semibold text-foreground">Setting up your account…</span>
                       </div>
                       <span className="text-xs font-mono font-bold text-primary bg-primary/10 px-2 py-0.5 rounded-full">
-                        {timerSeconds}s / 10s
+                        {timerSeconds}s elapsed
                       </span>
                     </div>
 
@@ -353,7 +354,7 @@ export default function SignupPage() {
 
                     <div className="flex items-center justify-between text-xs text-muted-foreground">
                       <span className="font-medium text-foreground">{stepLabel}</span>
-                      <span className="text-[11px]">Takes up to 10s</span>
+                      <span className="text-[11px]">Waiting for Google or server</span>
                     </div>
 
                     {timerSeconds >= 5 && !isOverTime && (
@@ -373,23 +374,11 @@ export default function SignupPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={handleGoogleSignUp}
+                            onClick={() => window.location.reload()}
                             className="h-8 text-xs font-medium"
                           >
                             <RefreshCw className="h-3 w-3 mr-1" />
-                            Try again
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setGoogleLoading(false);
-                              setIsOverTime(false);
-                            }}
-                            className="h-8 text-xs font-medium"
-                          >
-                            Use email signup instead
+                            Reload and try again
                           </Button>
                         </div>
                       </div>

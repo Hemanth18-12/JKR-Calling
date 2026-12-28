@@ -88,7 +88,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     throw new ApiClientError(
       response.status,
       err?.code ?? response.status,
-      err?.message ?? response.statusText ?? "Request failed",
+      err?.message ?? (typeof payload?.detail === "string" ? payload.detail : undefined) ?? (response.statusText || "Request failed"),
       err?.details ?? {}
     );
   }

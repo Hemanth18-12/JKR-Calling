@@ -54,8 +54,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("FIREBASE_PROJECT_ID", "firebase_project_id"),
     )
 
-    enable_live_calls: bool = True
-    authorized_test_numbers: str = "+916301567773,+918074634178,+919742682839,+918019101606,+919100664228,+919704917948,*"
+    enable_live_calls: bool = False
+    authorized_test_numbers: str = ""
 
     # --- Live real-call test path (app/modules/live_call) — additive, off by
     # default; see docs comment in .env.example. ---
@@ -310,7 +310,7 @@ class Settings(BaseSettings):
 
     def is_authorized_test_number(self, phone: str) -> bool:
         numbers = self.authorized_test_numbers_list
-        if not numbers or "*" in numbers:
+        if "*" in numbers:
             return True
         return phone in numbers
 

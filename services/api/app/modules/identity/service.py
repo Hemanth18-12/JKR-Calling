@@ -401,6 +401,25 @@ async def authenticate_with_google(
     result = await db.execute(select(User).where(User.email == clean_email))
     user = result.scalar_one_or_none()
 
+    from jkr_db.models.identity import OAuthIdentity
+    if not google_sub:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Google account identity is missing.")
+    existing_ident = (await db.execute(
+        select(OAuthIdentity).where(
+            OAuthIdentity.provider == "google",
+            OAuthIdentity.provider_user_id == str(google_sub),
+        )
+    )).scalar_one_or_none()
+    if existing_ident is not None and (user is None or existing_ident.user_id != user.id):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Google identity is linked to a different account. Contact support.")
+    if user is not None and not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Account is disabled.")
+    if user is not None and existing_ident is None:
+        prior_identity = (await db.execute(
+            select(OAuthIdentity).where(OAuthIdentity.user_id == user.id, OAuthIdentity.provider == "google")
+        )).scalar_one_or_none()
+        if prior_identity is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "A different Google identity is already linked to this account.")
     if user is None:
         # New Google user: create user + random credential + superadmin gate
         is_admin = (clean_email == "jkrcalling4@gmail.com")
@@ -425,38 +444,12 @@ async def authenticate_with_google(
     user.last_login_at = datetime.now(UTC)
     await db.flush()
 
-    # Link OAuthIdentity to record google_sub
-    if google_sub:
-        from jkr_db.models.identity import OAuthIdentity
-
-        ident_res = await db.execute(
-            select(OAuthIdentity).where(
-                OAuthIdentity.provider == "google",
-                OAuthIdentity.provider_user_id == str(google_sub),
-            )
-        )
-        existing_ident = ident_res.scalar_one_or_none()
-        if existing_ident is None:
-            user_ident_res = await db.execute(
-                select(OAuthIdentity).where(
-                    OAuthIdentity.provider == "google",
-                    OAuthIdentity.user_id == user.id,
-                )
-            )
-            user_ident = user_ident_res.scalar_one_or_none()
-            if user_ident is not None:
-                user_ident.provider_user_id = str(google_sub)
-                user_ident.email = clean_email
-            else:
-                db.add(
-                    OAuthIdentity(
-                        user_id=user.id,
-                        provider="google",
-                        provider_user_id=str(google_sub),
-                        email=clean_email,
-                    )
-                )
-            await db.flush()
+    # The verified identity was checked above; never overwrite a previous binding.
+    if existing_ident is None:
+        db.add(OAuthIdentity(
+            user_id=user.id, provider="google", provider_user_id=str(google_sub), email=clean_email,
+        ))
+        await db.flush()
 
     # Set user context on session so RLS allows workspace & member creation
     if db.bind and db.bind.dialect.name == "postgresql":

@@ -81,9 +81,9 @@ async def stream_openai_chat_completion(
     contract (see llm_client.py's own docstring)."""
     import httpx
 
-    client = get_shared_http_client()
     full_text_parts: list[str] = []
     try:
+        client = get_shared_http_client()
         async with client.stream(
             "POST", "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -110,16 +110,23 @@ async def stream_openai_chat_completion(
                 return
 
             started = False
+            done = False
             async for line in response.aiter_lines():
-                if not line.startswith("data: "):
+                if not line.startswith("data:"):
                     continue
-                payload = line[len("data: "):]
+                payload = line[len("data:"):].lstrip()
                 if payload == "[DONE]":
+                    done = True
                     break
                 try:
                     data = json.loads(payload)
                 except (TypeError, ValueError):
                     continue
+                if not isinstance(data, dict):
+                    continue
+                if data.get("error"):
+                    yield LLMResponseFailed(failure_class=LLMFailureClass.PROVIDER_INTERNAL, message="Provider returned a streaming error")
+                    return
                 if not started:
                     started = True
                     yield LLMResponseStarted(request_id=data.get("id"))
@@ -133,6 +140,12 @@ async def stream_openai_chat_completion(
                 usage = data.get("usage")
                 if usage:
                     yield LLMUsage(input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
+            if not done:
+                yield LLMResponseFailed(
+                    failure_class=LLMFailureClass.STREAM_INTERRUPTED,
+                    message="Provider stream ended before the completion marker",
+                )
+                return
             yield LLMResponseCompleted(full_text="".join(full_text_parts))
     except httpx.TimeoutException as exc:
         yield LLMResponseFailed(failure_class=LLMFailureClass.TIMEOUT, message=str(exc))

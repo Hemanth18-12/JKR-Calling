@@ -44,8 +44,9 @@ export default function LoginPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const redirect = params.get("redirect");
-      if (redirect && redirect.startsWith("/")) {
-        return redirect;
+      if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
+        const target = new URL(redirect, window.location.origin);
+        if (target.origin === window.location.origin) return target.href;
       }
     }
     return "/app/dashboard";
@@ -65,6 +66,7 @@ export default function LoginPage() {
   const [googleSuccess, setGoogleSuccess] = React.useState(false);
   const [stepLabel, setStepLabel] = React.useState("Opening Google...");
   const [isOverTime, setIsOverTime] = React.useState(false);
+  const redirectHandled = React.useRef(false);
   const timerIntervalRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Status progression during Google authentication following real timing (10-second cap)
@@ -97,7 +99,6 @@ export default function LoginPage() {
       try {
         getFirebaseAuth();
       } catch {}
-      fetch("/health", { keepalive: true }).catch(() => {});
       fetch("/api/v1/health", { keepalive: true }).catch(() => {});
 
       const params = new URLSearchParams(window.location.search);
@@ -107,13 +108,15 @@ export default function LoginPage() {
       }
 
       // Check Firebase redirect result if arriving back from mobile or full-page redirect
-      if (isFirebaseConfigured()) {
+      if (isFirebaseConfigured() && !redirectHandled.current) {
+        redirectHandled.current = true;
         checkRedirectResult()
           .then(async (res) => {
             if (res?.idToken) {
               setGoogleLoading(true);
               setStepLabel("Verifying your account…");
               const user = await authApi.googleAuth({ id_token: res.idToken });
+              if (!user) throw new Error("The server did not return a login session. Please try again.");
               if (user) {
                 setStepLabel("Setting up your workspace…");
                 setGoogleSuccess(true);
@@ -124,6 +127,8 @@ export default function LoginPage() {
             }
           })
           .catch((error) => {
+            setGoogleLoading(false);
+            setGoogleSuccess(false);
             setFormError(error?.message || "Google redirect authentication failed.");
           });
       }
@@ -149,6 +154,7 @@ export default function LoginPage() {
       setStepLabel("Verifying your account…");
 
       const user = await authApi.googleAuth({ id_token: idToken });
+      if (!user) throw new Error("The server did not return a login session. Please try again.");
 
       if (user) {
         setStepLabel("Setting up your workspace…");
@@ -184,10 +190,6 @@ export default function LoginPage() {
         } else {
           setFormError(rawMsg || "Google authentication could not be completed. Please try again.");
         }
-      }
-    } finally {
-      if (!googleSuccess) {
-        setGoogleLoading(false);
       }
     }
   };
@@ -398,25 +400,11 @@ export default function LoginPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={handleGoogleSignIn}
+                            onClick={() => window.location.reload()}
                             className="h-8 text-xs font-medium"
                           >
                             <RefreshCw className="h-3 w-3 mr-1" />
-                            Try again
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => {
-                              setGoogleLoading(false);
-                              setIsOverTime(false);
-                              setLoginMode("otp_only");
-                            }}
-                            className="h-8 text-xs font-medium"
-                          >
-                            <Mail className="h-3 w-3 mr-1" />
-                            Use email OTP instead
+                            Reload and try again
                           </Button>
                         </div>
                       </div>

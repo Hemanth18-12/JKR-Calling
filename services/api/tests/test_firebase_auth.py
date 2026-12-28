@@ -290,3 +290,36 @@ async def test_authenticate_with_google_superadmin_gate(memory_db: AsyncSession,
         )
         assert admin_user.email == "jkrcalling4@gmail.com"
         assert admin_user.is_platform_super_admin is True
+
+
+@pytest.mark.parametrize("claims", [{"auth_time": int(time.time()) + 3600}, {"sub": ""}, {"email_verified": "true"}])
+async def test_invalid_firebase_claims_rejected(rsa_test_keys, claims):
+    token = make_firebase_token(rsa_test_keys, **claims)
+    with patch("app.modules.identity.firebase_auth._get_google_public_certs",
+               return_value={rsa_test_keys["kid"]: rsa_test_keys["cert_pem"]}):
+        with pytest.raises(HTTPException):
+            await verify_firebase_id_token(token, "test-jkr-project")
+
+
+async def test_google_disabled_account_rejected(memory_db):
+    user = User(email="disabled@example.com", full_name="Disabled", is_active=False)
+    memory_db.add(user)
+    await memory_db.flush()
+    with pytest.raises(HTTPException) as exc:
+        await identity_service.authenticate_with_google(
+            memory_db, verified_data={"email": user.email, "uid": "disabled-google-id"}, settings=Settings()
+        )
+    assert exc.value.status_code == 403
+
+
+async def test_google_identity_cannot_be_relinked(memory_db):
+    user = User(email="linked@example.com", full_name="Linked")
+    memory_db.add(user)
+    await memory_db.flush()
+    memory_db.add(OAuthIdentity(user_id=user.id, provider="google", provider_user_id="old-id", email=user.email))
+    await memory_db.flush()
+    with pytest.raises(HTTPException) as exc:
+        await identity_service.authenticate_with_google(
+            memory_db, verified_data={"email": user.email, "uid": "other-id"}, settings=Settings()
+        )
+    assert exc.value.status_code == 409
