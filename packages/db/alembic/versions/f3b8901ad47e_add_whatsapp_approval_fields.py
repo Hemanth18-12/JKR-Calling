@@ -14,6 +14,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from jkr_db.migrations.coin_schema import ensure_legacy_coin_tables, ensure_approval_columns
 
 
 # revision identifiers, used by Alembic.
@@ -24,48 +25,14 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # 1. Add request_code (nullable first for safe backfill)
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('request_code', sa.String(32), nullable=True)
-    )
-
-    # 2. Add other tracking columns
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('utr_reference', sa.String(64), nullable=True)
-    )
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('approved_via', sa.String(32), nullable=True)
-    )
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('notification_status', sa.String(32), server_default='pending', nullable=False)
-    )
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('notify_error', sa.Text(), nullable=True)
-    )
-    op.add_column(
-        'coin_topup_requests',
-        sa.Column('whatsapp_message_sid', sa.String(100), nullable=True)
-    )
-
-    # 3. Backfill existing records with a deterministic unique request_code
-    op.execute(
-        "UPDATE coin_topup_requests SET request_code = 'TP-' || UPPER(SUBSTRING(REPLACE(id::text, '-', ''), 1, 6)) WHERE request_code IS NULL;"
-    )
-
-    # 4. Enforce NOT NULL and add UNIQUE constraint & index on request_code
-    op.alter_column('coin_topup_requests', 'request_code', nullable=False)
-    op.create_unique_constraint('uq_coin_topup_request_code', 'coin_topup_requests', ['request_code'])
-    op.create_index('ix_coin_topup_requests_request_code', 'coin_topup_requests', ['request_code'])
+    ensure_legacy_coin_tables()
+    ensure_approval_columns()
 
 
 def downgrade() -> None:
     op.drop_index('ix_coin_topup_requests_request_code', table_name='coin_topup_requests')
-    op.drop_constraint('uq_coin_topup_request_code', 'coin_topup_requests', type_='unique')
+    if any(c["name"] == "uq_coin_topup_request_code" for c in sa.inspect(op.get_bind()).get_unique_constraints("coin_topup_requests")):
+        op.drop_constraint('uq_coin_topup_request_code', 'coin_topup_requests', type_='unique')
     op.drop_column('coin_topup_requests', 'whatsapp_message_sid')
     op.drop_column('coin_topup_requests', 'notify_error')
     op.drop_column('coin_topup_requests', 'notification_status')

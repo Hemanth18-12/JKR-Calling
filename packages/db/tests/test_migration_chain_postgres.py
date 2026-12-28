@@ -1,0 +1,113 @@
+"""Run against an explicitly supplied disposable PostgreSQL admin server.
+
+Each test creates its own randomly named database and drops only that database.
+No configured application database is modified.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from jkr_db.base import Base
+import jkr_db.models  # noqa: F401
+from jkr_db.models.identity import User
+from jkr_db.models.tenancy import Organization, Workspace
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def migrated_db():
+    admin_url = os.environ.get("JKR_TEST_MIGRATION_ADMIN_URL")
+    if not admin_url:
+        pytest.skip("Set JKR_TEST_MIGRATION_ADMIN_URL to a disposable PostgreSQL admin server")
+    db_name = "jkr_migration_test_" + uuid.uuid4().hex
+    admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+    url = make_url(admin_url).set(database=db_name).render_as_string(hide_password=False)
+    engine = create_engine(url)
+
+    def alembic(*args):
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "-c", str(ROOT / "packages/db/alembic.ini"), *args],
+            cwd=ROOT, env={**os.environ, "MIGRATIONS_DATABASE_URL_SYNC": url}, check=True, capture_output=True, text=True,
+        )
+
+    try:
+        yield engine, alembic
+    finally:
+        engine.dispose()
+        with admin.connect() as conn:
+            conn.execute(text(f'DROP DATABASE "{db_name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+def _assert_schema(engine):
+    inspector = inspect(engine)
+    assert set(Base.metadata.tables) <= set(inspector.get_table_names())
+    for name, table in Base.metadata.tables.items():
+        assert set(table.columns.keys()) <= {c["name"] for c in inspector.get_columns(name)}, name
+    assert any(
+        set(c["column_names"]) == {"workspace_id", "transaction_type", "reference_id"}
+        for c in inspector.get_unique_constraints("coin_transactions")
+    )
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT has_table_privilege('jkr_app', 'email_verification_codes', 'INSERT')"))
+        assert conn.scalar(text("SELECT has_table_privilege('jkr_app', 'coin_wallets', 'SELECT')"))
+
+
+def test_fresh_database_upgrade_and_repeat(migrated_db):
+    engine, alembic = migrated_db
+    alembic("upgrade", "head")
+    _assert_schema(engine)
+    alembic("upgrade", "head")
+    _assert_schema(engine)
+
+
+def test_legacy_rows_survive_upgrade_and_colliding_codes_are_backfilled(migrated_db):
+    engine, alembic = migrated_db
+    alembic("upgrade", "e2a48cf1d092")
+    with Session(engine) as session, session.begin():
+        organization = Organization(name="Migration test")
+        user = User(email="migration@example.invalid", full_name="Migration test")
+        session.add_all([organization, user])
+        session.flush()
+        workspace = Workspace(organization_id=organization.id, name="Migration test", slug="migration-test")
+        session.add(workspace)
+        session.flush()
+        session.execute(text("INSERT INTO coin_wallets(workspace_id,balance_coins) VALUES (:ws,73)"), {"ws": workspace.id})
+        for suffix in ("000000000001", "000000000002"):
+            session.execute(text("""
+                INSERT INTO coin_topup_requests
+                (id,workspace_id,user_id,tier_id,price_inr,base_coins,total_coins,screenshot_path)
+                VALUES (:id,:ws,:user,'test',100,10,10,'test')
+            """), {"id": uuid.UUID("aabbcc00-0000-0000-0000-" + suffix), "ws": workspace.id, "user": user.id})
+    alembic("upgrade", "head")
+    _assert_schema(engine)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT balance_coins FROM coin_wallets")) == 73
+        codes = conn.execute(text("SELECT request_code FROM coin_topup_requests ORDER BY id")).scalars().all()
+        assert len(set(codes)) == 2
+        assert codes[0] == "TP-AABBCC"
+        assert all(4 <= len(c.removeprefix("TP-")) <= 8 for c in codes)
+
+
+def test_already_stamped_database_repairs_missing_tables(migrated_db):
+    engine, alembic = migrated_db
+    alembic("upgrade", "head")
+    with engine.begin() as conn:
+        # Emulate a historical deployment that stamped head but lacked the
+        # missing baseline tables. This database is generated solely for this test.
+        conn.execute(text("DROP TABLE email_verification_codes, coin_wallets, coin_topup_requests, coin_transactions"))
+        conn.execute(text("UPDATE alembic_version SET version_num = 'f3b8901ad47e'"))
+    alembic("upgrade", "head")
+    _assert_schema(engine)

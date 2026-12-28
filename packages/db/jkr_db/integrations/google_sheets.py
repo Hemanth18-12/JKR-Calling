@@ -6,16 +6,17 @@ to a Google Spreadsheet using the Google Sheets REST API.
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from jkr_db.crypto import decrypt_secret, encrypt_secret
+from jkr_db.crypto import encrypt_secret
+from jkr_db.integrations.google_calendar import valid_google_access_token
 from jkr_db.enums import IntegrationStatus, IntegrationType
 from jkr_db.models.integrations import Integration, IntegrationCredential
 
@@ -38,6 +39,10 @@ async def save_google_sheets_connection(
     sheet_name: str = "Appointments & Leads",
 ) -> Integration:
     """Save or update Google Sheets integration and encrypted credentials."""
+    if not access_token or access_token.startswith(("simulated_", "mock_", "dev_")):
+        raise ValueError("A real Google access token is required")
+    if not spreadsheet_id:
+        raise ValueError("A destination spreadsheet ID is required")
     result = await db.execute(
         select(Integration).where(
             Integration.workspace_id == workspace_id,
@@ -121,25 +126,11 @@ async def get_active_google_sheets_token(
     integration, cred = row
     cfg = integration.config or {}
 
-    decrypted = decrypt_secret(cred.encrypted_secret, encryption_key)
-    parts = decrypted.split(":::", 1)
-    access_token = parts[0]
-    refresh_token = parts[1] if len(parts) > 1 else ""
-
-    # Check if expired and refreshable
-    if cred.expires_at and cred.expires_at < datetime.now(UTC) and refresh_token and client_id and client_secret:
-        try:
-            from jkr_db.integrations.google_calendar import refresh_access_token
-            refreshed = await refresh_access_token(refresh_token, client_id, client_secret)
-            access_token = refreshed["access_token"]
-            expires_in = refreshed.get("expires_in", 3600)
-            cred.encrypted_secret = encrypt_secret(f"{access_token}:::{refresh_token}", encryption_key)
-            cred.expires_at = datetime.now(UTC) + timedelta(seconds=expires_in)
-            await db.flush()
-        except Exception as exc:
-            logger.warning("Google Sheets token refresh failed: %s", exc)
-
-    return access_token, cfg
+    token = await valid_google_access_token(
+        db, integration=integration, cred=cred, encryption_key=encryption_key,
+        client_id=client_id, client_secret=client_secret,
+    )
+    return token, cfg
 
 
 async def append_appointment_row(
@@ -153,22 +144,23 @@ async def append_appointment_row(
     if not spreadsheet_id:
         return {"status": "skipped", "reason": "No spreadsheet_id configured"}
 
-    if access_token.startswith("mock_") or access_token.startswith("simulated_") or access_token.startswith("dev_"):
-        return {"status": "appended", "is_simulated": True, "values": values}
+    if not access_token or access_token.startswith(("mock_", "simulated_", "dev_")):
+        raise ValueError("A real Google access token is required")
 
-    url = f"{GOOGLE_SHEETS_API_BASE}/{spreadsheet_id}/values/{sheet_name}!A1:append?valueInputOption=USER_ENTERED"
+    a1_range = "'" + sheet_name.replace("'", "''") + "'!A1"
+    url = f"{GOOGLE_SHEETS_API_BASE}/{quote(spreadsheet_id, safe='')}/values/{quote(a1_range, safe='')}:append"
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
     }
     body = {
-        "range": f"{sheet_name}!A1",
+        "range": a1_range,
         "majorDimension": "ROWS",
         "values": [values],
     }
 
     async with httpx.AsyncClient(timeout=15.0) as client:
-        res = await client.post(url, json=body, headers=headers)
+        res = await client.post(url, json=body, headers=headers, params={"valueInputOption": "RAW"})
         if res.status_code not in (200, 201):
             raise RuntimeError(f"Google Sheets row append failed ({res.status_code}): {res.text}")
         return res.json()

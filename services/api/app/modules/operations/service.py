@@ -292,6 +292,12 @@ async def cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, appoi
 
 async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> str:
     import csv, io
+    from zoneinfo import ZoneInfo
+
+    def csv_safe(value):
+        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+            return "'" + value
+        return value
     appointments = await list_appointments(db, workspace_id=workspace_id, status_filter=None)
     output = io.StringIO()
     writer = csv.writer(output)
@@ -308,11 +314,13 @@ async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) 
     ])
     for a in appointments:
         dt = a.get("scheduled_for")
+        if dt:
+            dt = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(ZoneInfo("Asia/Kolkata"))
         date_str = dt.strftime("%Y-%m-%d") if dt else ""
         time_str = dt.strftime("%I:%M %p") if dt else ""
         created_str = a["created_at"].strftime("%Y-%m-%d %H:%M:%S UTC") if a.get("created_at") else ""
         clean_notes = (a.get("notes") or "").replace("\n", " ").strip()
-        writer.writerow([
+        writer.writerow([csv_safe(v) for v in [
             str(a["id"]),
             a.get("contact_name") or "Customer",
             date_str,
@@ -322,17 +330,17 @@ async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) 
             a.get("location") or "",
             clean_notes,
             created_str,
-        ])
+        ]])
     return output.getvalue()
 
 
-async def get_appointment_ics(db: AsyncSession, *, appointment_id: uuid.UUID) -> tuple[str, str]:
+async def get_appointment_ics(db: AsyncSession, *, appointment_id: uuid.UUID, workspace_id: uuid.UUID) -> tuple[str, str]:
     from jkr_db.calendar_invite import generate_ics_content
 
     result = await db.execute(
         select(Appointment, Contact.full_name, Contact.phone_e164)
         .outerjoin(Contact, Contact.id == Appointment.contact_id)
-        .where(Appointment.id == appointment_id)
+        .where(Appointment.id == appointment_id, Appointment.workspace_id == workspace_id)
     )
     row = result.first()
     if not row:
@@ -340,7 +348,7 @@ async def get_appointment_ics(db: AsyncSession, *, appointment_id: uuid.UUID) ->
     apt, contact_name, contact_phone = row
     name = contact_name or "Customer"
     summary = f"Appointment: {name}"
-    description = f"Appointment with {name}\nLocation: {apt.location or 'Office'}\nNotes: {apt.notes or 'General Appointment'}\nPhone: {contact_phone or ''}"
+    description = f"Appointment with {name}\nLocation: {apt.location or 'Office'}"
 
     ics_content = generate_ics_content(
         appointment_id=apt.id,

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.db import platform_db
-from app.deps import AuthContext, require_permission, workspace_db_for
+from jkr_db.session import workspace_scoped_session
+from jkr_messaging import get_redis
+from app.deps import AuthContext, get_auth_context, require_permission, with_workspace, workspace_db_for
 from app.modules.integrations import service
 from app.modules.integrations.schemas import (
     CrmVerifyRequest,
@@ -92,11 +94,15 @@ async def list_deliveries(
 @router.get("/google/auth-url", response_model=OAuthUrlResponse)
 async def get_google_oauth_url_endpoint(
     integration_type: str = Query(default="google_calendar"),
+    spreadsheet_id: str | None = Query(default=None),
+    sheet_name: str = Query(default="Appointments & Leads"),
     auth: AuthContext = Depends(require_permission("integrations:manage")),
     settings: Settings = Depends(get_settings),
 ) -> OAuthUrlResponse:
-    auth_url, is_configured, message = service.get_google_oauth_url(
-        auth.workspace_id, integration_type=integration_type, settings=settings
+    auth_url, is_configured, message = await service.get_google_oauth_url(
+        auth.workspace_id, integration_type=integration_type, settings=settings,
+        session_id=auth.session.id, redis=get_redis(),
+        spreadsheet_id=spreadsheet_id, sheet_name=sheet_name,
     )
     return OAuthUrlResponse(auth_url=auth_url, configured=is_configured, message=message)
 
@@ -105,24 +111,34 @@ async def get_google_oauth_url_endpoint(
 async def google_oauth_callback_endpoint(
     code: str = Query(...),
     state: str = Query(...),
-    db: AsyncSession = Depends(platform_db),
+    auth: AuthContext = Depends(get_auth_context),
     settings: Settings = Depends(get_settings),
 ):
-    integration_type, email = await service.exchange_google_code_and_connect(
-        db, code=code, state=state, settings=settings
-    )
-    redirect_target = f"{settings.app_base_url}/app/integrations?connected={integration_type}&email={email}"
-    return RedirectResponse(url=redirect_target)
+    data = await service.consume_google_oauth_state(redis=get_redis(), state=state, session_id=auth.session.id)
+    # Recheck membership and permission at callback time, including revocations.
+    auth = await with_workspace(workspace_id=data["workspace_id"], auth=auth)
+    if "integrations:manage" not in auth.permissions and not auth.user.is_platform_super_admin:
+        raise HTTPException(403, "Missing permission: integrations:manage")
+    async with workspace_scoped_session(auth.workspace_id) as db:
+        if data["type"] == "google_calendar":
+            await service.connect_google_calendar(db, workspace_id=auth.workspace_id, settings=settings, code=code)
+        else:
+            await service.connect_google_sheets(
+                db, workspace_id=auth.workspace_id, settings=settings, code=code,
+                spreadsheet_id=data["spreadsheet_id"], sheet_name=data["sheet_name"],
+            )
+    redirect_target = f"{settings.app_base_url.rstrip('/')}/app/integrations?{urlencode({'connected': data['type']})}"
+    return RedirectResponse(url=redirect_target, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
-# Legacy endpoints for compatibility
 @router.get("/google-calendar/auth-url")
 async def get_google_calendar_auth_url_endpoint(
     auth: AuthContext = Depends(require_permission("integrations:manage")),
     settings: Settings = Depends(get_settings),
 ) -> dict:
-    auth_url, is_configured, message = service.get_google_oauth_url(
-        auth.workspace_id, integration_type="google_calendar", settings=settings
+    auth_url, is_configured, message = await service.get_google_oauth_url(
+        auth.workspace_id, integration_type="google_calendar", settings=settings,
+        session_id=auth.session.id, redis=get_redis(),
     )
     return {"auth_url": auth_url, "configured": is_configured, "message": message}
 
@@ -145,7 +161,7 @@ async def connect_google_calendar_endpoint(
         calendar_id=payload.calendar_id,
     )
     email = (integration.config or {}).get("email")
-    ext_url = f"https://calendar.google.com/calendar/u/0/r?authuser={email}" if email else "https://calendar.google.com/calendar/r"
+    ext_url = f"https://calendar.google.com/calendar/u/0/r?{urlencode(dict(authuser=email))}" if email else "https://calendar.google.com/calendar/r"
     return GoogleCalendarStatusOut(
         is_connected=True,
         display_name=integration.display_name,
@@ -160,17 +176,16 @@ async def connect_google_calendar_endpoint(
 async def get_google_calendar_status_endpoint(
     auth: AuthContext = Depends(require_permission("integrations:view")),
     db: AsyncSession = Depends(workspace_db_for("integrations:view")),
+    settings: Settings = Depends(get_settings),
 ) -> GoogleCalendarStatusOut:
-    cat = await service.catalog(db, workspace_id=auth.workspace_id)
-    gcal = next((item for item in cat if item["type"] == "google_calendar"), None)
-    if not gcal or gcal["status"] != "connected":
+    integration = await service.google_calendar_account_status(db, workspace_id=auth.workspace_id, settings=settings)
+    if not integration:
         return GoogleCalendarStatusOut(is_connected=False)
     return GoogleCalendarStatusOut(
-        is_connected=True,
-        display_name=f"Google Calendar ({gcal['connected_account']})",
-        email=gcal["connected_account"],
-        external_url=gcal["external_url"],
-        last_synced_at=gcal["last_synced_at"],
+        is_connected=True, display_name=integration.display_name,
+        calendar_id=integration.config.get("calendar_id", "primary"),
+        email=integration.config.get("email"), last_synced_at=integration.last_synced_at,
+        external_url="https://calendar.google.com/calendar/r",
     )
 
 
@@ -192,7 +207,7 @@ async def connect_google_sheets_endpoint(
         sheet_name=payload.sheet_name or "Appointments & Leads",
     )
     email = (integration.config or {}).get("email")
-    ext_url = f"https://docs.google.com/spreadsheets/u/0/?authuser={email}" if email else "https://docs.google.com/spreadsheets/u/0/"
+    ext_url = f"https://docs.google.com/spreadsheets/u/0/?{urlencode(dict(authuser=email))}" if email else "https://docs.google.com/spreadsheets/u/0/"
     return {
         "is_connected": True,
         "display_name": integration.display_name,
@@ -256,13 +271,14 @@ async def verify_n8n_endpoint(
     payload: N8nVerifyRequest,
     auth: AuthContext = Depends(require_permission("integrations:manage")),
     db: AsyncSession = Depends(workspace_db_for("integrations:manage")),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     return await service.verify_and_connect_n8n(
         db,
         workspace_id=auth.workspace_id,
         instance_url=payload.instance_url,
         api_key=payload.api_key,
-        webhook_url=payload.webhook_url,
+        webhook_url=payload.webhook_url, settings=settings,
     )
 
 

@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_db.crypto import decrypt_secret
+from jkr_db.outbound_urls import validate_public_http_url
 from jkr_db.models.integrations import WebhookDelivery, WebhookEndpoint
 
 
@@ -53,9 +54,10 @@ async def deliver_webhook(
         await db.flush()
 
         try:
+            validate_public_http_url(endpoint.url)
             secret = decrypt_secret(endpoint.secret_encrypted, encryption_key)
             signature = sign_payload(secret, body)
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
                 response = await client.post(
                     endpoint.url, content=body,
                     headers={"Content-Type": "application/json", "X-JKR-Signature": signature, "X-JKR-Event": event_type},

@@ -5,17 +5,14 @@ WhatsApp Business, n8n, CRM, and Outgoing Webhooks.
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import logging
-import os
 import re
+import secrets
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode
 
 import httpx
 from fastapi import HTTPException, status
@@ -23,7 +20,6 @@ from jkr_db.crypto import decrypt_secret, encrypt_secret
 from jkr_db.enums import IntegrationStatus, IntegrationType, WebhookDeliveryStatus
 from jkr_db.integrations.google_calendar import (
     exchange_code_for_tokens,
-    get_google_auth_url as _gen_google_auth_url,
     save_google_calendar_connection,
 )
 from jkr_db.integrations.google_sheets import save_google_sheets_connection
@@ -32,20 +28,29 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.security import assert_public_host
+from jkr_db.outbound_urls import validate_public_http_url
+from jkr_db.webhook_engine import sign_payload
 
 logger = logging.getLogger(__name__)
+
+
+def _public_target(url: str) -> str:
+    try:
+        return validate_public_http_url(url)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
 
 INTEGRATION_METADATA: dict[str, dict] = {
     "webhook": {
         "label": "Outgoing Webhooks",
-        "description": "Real-time HMAC-signed webhooks triggered on call completion and CRM lifecycle events.",
+        "description": "HMAC-signed call-completed notifications to your registered receiver.",
         "requires_oauth": False,
         "default_url": None,
     },
     "crm": {
         "label": "CRM Lead Pipeline",
-        "description": "Bidirectional lead qualification and pipeline sync (Salesforce, HubSpot, Zoho, College ERPs).",
+        "description": "Send opted-in qualified callers to HubSpot or a verified CRM webhook.",
         "requires_oauth": False,
         "default_url": None,
     },
@@ -63,19 +68,19 @@ INTEGRATION_METADATA: dict[str, dict] = {
     },
     "meta_lead_ads": {
         "label": "Meta Lead Ads",
-        "description": "Captures inbound leads from Facebook and Instagram Ads and triggers instant AI outreach calls.",
+        "description": "Validate a Facebook Page token. Lead webhook ingestion and automated outreach require further setup.",
         "requires_oauth": True,
         "default_url": "https://adsmanager.facebook.com/",
     },
     "whatsapp": {
         "label": "WhatsApp Business",
-        "description": "Sends instant appointment confirmations and brochures directly to callers over WhatsApp.",
+        "description": "Verify a Meta WhatsApp Business account. Delivery uses the separately configured messaging provider.",
         "requires_oauth": True,
         "default_url": "https://business.facebook.com/wa/manage/",
     },
     "n8n": {
         "label": "n8n Workflow Automation",
-        "description": "Connects your self-hosted or cloud n8n workflows for custom lead processing pipelines.",
+        "description": "Deliver call-completed events to a verified n8n production webhook.",
         "requires_oauth": False,
         "default_url": "https://n8n.io",
     },
@@ -112,6 +117,7 @@ async def catalog(db: AsyncSession, *, workspace_id: uuid.UUID) -> list[dict]:
         external_url = meta.get("default_url")
         last_synced_at = None
         last_error = None
+        external_connected = False
 
         if itype == "webhook":
             if has_active_webhook:
@@ -172,6 +178,23 @@ async def catalog(db: AsyncSession, *, workspace_id: uuid.UUID) -> list[dict]:
                 else:
                     external_url = cfg.get("portal_url") or None
 
+        if itype in GOOGLE_INTEGRATION_TYPES and itype in int_by_type:
+            integration, cred = int_by_type[itype]
+            external_connected = bool(
+                integration.status == IntegrationStatus.CONNECTED and cred and cred.encrypted_secret
+                and (integration.config or {}).get("oauth_verified")
+            )
+            if external_connected:
+                connected_account = "Built-in export + verified Google account"
+        if itype in ("meta_lead_ads", "whatsapp") and is_conn:
+            status_str = "verified" if cred and cred.encrypted_secret else "not_connected"
+        if itype == "n8n" and is_conn and not cfg.get("webhook_verified"):
+            status_str = "error"
+            last_error = "Reconnect with a verified production workflow URL."
+        if itype == "crm" and is_conn and cfg.get("crm_type", "hubspot") == "hubspot" and not (cred and cred.encrypted_secret):
+            status_str = "error"
+            last_error = "Reconnect with a HubSpot access token."
+
         items.append({
             "type": itype,
             "label": meta["label"],
@@ -182,6 +205,7 @@ async def catalog(db: AsyncSession, *, workspace_id: uuid.UUID) -> list[dict]:
             "external_url": external_url,
             "last_synced_at": last_synced_at,
             "last_error": last_error,
+            "external_connected": external_connected,
         })
 
     return items
@@ -189,201 +213,177 @@ async def catalog(db: AsyncSession, *, workspace_id: uuid.UUID) -> list[dict]:
 
 # --- Google OAuth Flow (Calendar & Sheets) ---
 
-def get_google_oauth_url(
+GOOGLE_INTEGRATION_TYPES = {"google_calendar", "google_sheets"}
+_OAUTH_STATE_TTL = 600
+
+
+async def get_google_oauth_url(
     workspace_id: uuid.UUID,
     integration_type: str,
     settings: Settings,
+    *,
+    session_id: uuid.UUID,
+    redis,
+    spreadsheet_id: str | None = None,
+    sheet_name: str = "Appointments & Leads",
 ) -> tuple[str | None, bool, str | None]:
-    """Generates real Google OAuth consent URL. Returns (auth_url, is_configured, message)."""
-    client_id = settings.google_client_id or os.getenv("GOOGLE_CLIENT_ID", "")
-    if not client_id:
-        return (
-            None,
-            False,
-            "Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in environment to connect.",
-        )
+    """Store an opaque, single-use state tied to the initiating login session."""
+    if integration_type not in GOOGLE_INTEGRATION_TYPES:
+        raise HTTPException(400, "Unsupported Google integration")
+    if not (settings.google_client_id and settings.google_client_secret):
+        return None, False, "Optional Google sync requires GOOGLE_INTEGRATIONS_CLIENT_ID and GOOGLE_INTEGRATIONS_CLIENT_SECRET. Built-in .ics and CSV exports work without OAuth."
+    if integration_type == "google_sheets" and not spreadsheet_id:
+        return None, False, "Enter a spreadsheet ID before connecting automatic Google Sheets sync."
 
-    redirect_uri = f"{settings.api_base_url}/api/v1/integrations/google/callback"
-    state_payload = {"ws": str(workspace_id), "type": integration_type}
-    state = base64.urlsafe_b64encode(json.dumps(state_payload).encode()).decode()
-
-    scopes = [
-        "https://www.googleapis.com/auth/userinfo.email",
-        "https://www.googleapis.com/auth/userinfo.profile",
-    ]
-    if integration_type == "google_calendar":
-        scopes.append("https://www.googleapis.com/auth/calendar.events")
-    elif integration_type == "google_sheets":
-        scopes.append("https://www.googleapis.com/auth/spreadsheets")
-
+    state = secrets.token_urlsafe(32)
+    state_payload = {
+        "ws": str(workspace_id), "session": str(session_id), "type": integration_type,
+        "spreadsheet_id": spreadsheet_id, "sheet_name": sheet_name,
+    }
+    await redis.set(f"integrations:google:state:{state}", json.dumps(state_payload), ex=_OAUTH_STATE_TTL)
+    scopes = ["https://www.googleapis.com/auth/userinfo.email"]
+    scopes.append(
+        "https://www.googleapis.com/auth/calendar.events" if integration_type == "google_calendar"
+        else "https://www.googleapis.com/auth/spreadsheets"
+    )
     params = {
-        "client_id": client_id,
-        "redirect_uri": redirect_uri,
+        "client_id": settings.google_client_id,
+        "redirect_uri": f"{settings.app_base_url.rstrip('/')}/api/v1/integrations/google/callback",
         "response_type": "code",
         "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
         "state": state,
     }
-    url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
-    return (url, True, None)
+    return f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}", True, None
 
 
-async def exchange_google_code_and_connect(
-    db: AsyncSession,
-    *,
-    code: str,
-    state: str,
-    settings: Settings,
-) -> tuple[str, str]:
-    """Exchanges Google authorization code for real access/refresh tokens and stores connection."""
+async def consume_google_oauth_state(*, redis, state: str, session_id: uuid.UUID) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+        raise HTTPException(400, "Invalid or expired Google authorization state")
+    raw = await redis.getdel(f"integrations:google:state:{state}")
     try:
-        raw_state = base64.urlsafe_b64decode(state).decode()
-        state_data = json.loads(raw_state)
-        workspace_id = uuid.UUID(state_data["ws"])
-        integration_type = state_data.get("type", "google_calendar")
-    except Exception as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Invalid OAuth state parameter: {exc}")
+        data = json.loads(raw) if raw else {}
+        if data.get("session") != str(session_id) or data.get("type") not in GOOGLE_INTEGRATION_TYPES:
+            raise ValueError("Invalid state")
+        data["workspace_id"] = uuid.UUID(data["ws"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "Invalid or expired Google authorization state") from None
+    return data
 
-    redirect_uri = f"{settings.api_base_url}/api/v1/integrations/google/callback"
-    client_id = settings.google_client_id or os.getenv("GOOGLE_CLIENT_ID", "")
-    client_secret = settings.google_client_secret or os.getenv("GOOGLE_CLIENT_SECRET", "")
 
-    tokens = await exchange_code_for_tokens(
-        code=code,
-        redirect_uri=redirect_uri,
-        client_id=client_id,
-        client_secret=client_secret,
-    )
-    access_token = tokens["access_token"]
-    refresh_token = tokens.get("refresh_token")
-    expires_in = tokens.get("expires_in", 3600)
-
-    # Get caller's Google email
-    email = None
+async def _google_credentials(
+    *, settings: Settings, code: str | None, access_token: str | None,
+    refresh_token: str | None,
+) -> tuple[str, str | None, int, str]:
+    if code:
+        if not (settings.google_client_id and settings.google_client_secret):
+            raise HTTPException(503, "Google OAuth is not configured")
+        try:
+            tokens = await exchange_code_for_tokens(
+                code=code,
+                redirect_uri=f"{settings.app_base_url.rstrip('/')}/api/v1/integrations/google/callback",
+                client_id=settings.google_client_id, client_secret=settings.google_client_secret,
+            )
+            access_token = tokens["access_token"]
+            refresh_token = tokens.get("refresh_token")
+            expires_in = int(tokens.get("expires_in", 3600))
+        except Exception:
+            raise HTTPException(400, "Google authorization code exchange failed; reconnect and try again") from None
+    else:
+        expires_in = 3600
+    if not access_token or access_token.startswith(("simulated_", "mock_", "dev_")):
+        raise HTTPException(400, "A real Google OAuth authorization or access token is required; email alone does not connect an account")
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            ui_res = await client.get(
+            response = await client.get(
                 "https://www.googleapis.com/oauth2/v2/userinfo",
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-            if ui_res.status_code == 200:
-                email = ui_res.json().get("email")
-    except Exception as exc:
-        logger.warning("Could not fetch userinfo from Google: %s", exc)
+        if not response.is_success:
+            raise ValueError("Google rejected token")
+        email = response.json().get("email")
+        if not email or not isinstance(email, str):
+            raise ValueError("No verified account")
+    except Exception:
+        raise HTTPException(400, "Google could not verify the account access token") from None
+    return access_token, refresh_token, expires_in, email
 
-    if integration_type == "google_calendar":
-        await save_google_calendar_connection(
-            db,
-            workspace_id=workspace_id,
-            encryption_key=settings.credentials_encryption_key,
-            access_token=access_token,
-            refresh_token=refresh_token,
-            expires_in_seconds=expires_in,
-            email=email,
-        )
-    elif integration_type == "google_sheets":
-        await save_google_sheets_connection(
-            db,
-            workspace_id=workspace_id,
-            encryption_key=settings.credentials_encryption_key,
-            access_token=access_token,
-            refresh_token=refresh_token,
-            expires_in_seconds=expires_in,
-            email=email,
-        )
 
-    return integration_type, email or "Google Account"
+async def _verify_google_target(*, access_token: str, url: str, params: dict | None = None) -> None:
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(url, params=params, headers={"Authorization": f"Bearer {access_token}"})
+        if not response.is_success:
+            raise ValueError("Target rejected")
+    except Exception:
+        raise HTTPException(400, "Google account does not have access to the selected Calendar or Sheets destination") from None
 
 
 async def connect_google_calendar(
-    db: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    settings: Settings,
-    code: str | None = None,
-    access_token: str | None = None,
-    refresh_token: str | None = None,
-    email: str | None = None,
+    db: AsyncSession, *, workspace_id: uuid.UUID, settings: Settings,
+    code: str | None = None, access_token: str | None = None,
+    refresh_token: str | None = None, email: str | None = None,
     calendar_id: str = "primary",
 ) -> Integration:
-    """Connects Google Calendar via OAuth code or direct account email."""
-    if code:
-        client_id = settings.google_client_id or os.getenv("GOOGLE_CLIENT_ID", "")
-        client_secret = settings.google_client_secret or os.getenv("GOOGLE_CLIENT_SECRET", "")
-        redirect_uri = f"{settings.api_base_url}/api/v1/integrations/google/callback"
-        tokens = await exchange_code_for_tokens(
-            code=code,
-            redirect_uri=redirect_uri,
-            client_id=client_id,
-            client_secret=client_secret,
-        )
-        access_token = tokens["access_token"]
-        refresh_token = tokens.get("refresh_token")
-        expires_in = tokens.get("expires_in", 3600)
-    elif access_token:
-        expires_in = 3600
-    else:
-        email = email or "gowthamkrishna19123@gmail.com"
-        access_token = f"simulated_gcal_{uuid.uuid4().hex}"
-        expires_in = 3600 * 24 * 365
-
-    return await save_google_calendar_connection(
-        db,
-        workspace_id=workspace_id,
-        encryption_key=settings.credentials_encryption_key,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in_seconds=expires_in,
-        calendar_id=calendar_id,
-        email=email,
+    token, refresh, expires, verified_email = await _google_credentials(
+        settings=settings, code=code, access_token=access_token, refresh_token=refresh_token,
     )
+    await _verify_google_target(
+        access_token=token,
+        url=f"https://www.googleapis.com/calendar/v3/calendars/{quote(calendar_id, safe='')}/events",
+        params={"maxResults": 1},
+    )
+    integration = await save_google_calendar_connection(
+        db, workspace_id=workspace_id, encryption_key=settings.credentials_encryption_key,
+        access_token=token, refresh_token=refresh, expires_in_seconds=expires,
+        calendar_id=calendar_id, email=verified_email,
+    )
+
+    integration.config = {**integration.config, "oauth_verified": True}
+    await db.flush()
+    return integration
 
 
 async def connect_google_sheets(
-    db: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    settings: Settings,
-    code: str | None = None,
-    access_token: str | None = None,
-    refresh_token: str | None = None,
-    email: str | None = None,
-    spreadsheet_id: str | None = None,
-    sheet_name: str = "Appointments & Leads",
+    db: AsyncSession, *, workspace_id: uuid.UUID, settings: Settings,
+    code: str | None = None, access_token: str | None = None,
+    refresh_token: str | None = None, email: str | None = None,
+    spreadsheet_id: str | None = None, sheet_name: str = "Appointments & Leads",
 ) -> Integration:
-    """Connects Google Sheets via OAuth code or direct account email & spreadsheet details."""
-    if code:
-        client_id = settings.google_client_id or os.getenv("GOOGLE_CLIENT_ID", "")
-        client_secret = settings.google_client_secret or os.getenv("GOOGLE_CLIENT_SECRET", "")
-        redirect_uri = f"{settings.api_base_url}/api/v1/integrations/google/callback"
-        tokens = await exchange_code_for_tokens(
-            code=code,
-            redirect_uri=redirect_uri,
-            client_id=client_id,
-            client_secret=client_secret,
-        )
-        access_token = tokens["access_token"]
-        refresh_token = tokens.get("refresh_token")
-        expires_in = tokens.get("expires_in", 3600)
-    elif access_token:
-        expires_in = 3600
-    else:
-        email = email or "gowthamkrishna19123@gmail.com"
-        access_token = f"simulated_gsheet_{uuid.uuid4().hex}"
-        expires_in = 3600 * 24 * 365
-
-    return await save_google_sheets_connection(
-        db,
-        workspace_id=workspace_id,
-        encryption_key=settings.credentials_encryption_key,
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in_seconds=expires_in,
-        email=email,
-        spreadsheet_id=spreadsheet_id,
-        sheet_name=sheet_name,
+    if not spreadsheet_id or not re.fullmatch(r"[A-Za-z0-9_-]+", spreadsheet_id):
+        raise HTTPException(400, "A valid spreadsheet ID is required for automatic Google Sheets sync")
+    token, refresh, expires, verified_email = await _google_credentials(
+        settings=settings, code=code, access_token=access_token, refresh_token=refresh_token,
     )
+    a1_range = "'" + sheet_name.replace("'", "''") + "'!A1"
+    await _verify_google_target(
+        access_token=token,
+        url=f"https://sheets.googleapis.com/v4/spreadsheets/{spreadsheet_id}/values/{quote(a1_range, safe='')}",
+    )
+    integration = await save_google_sheets_connection(
+        db, workspace_id=workspace_id, encryption_key=settings.credentials_encryption_key,
+        access_token=token, refresh_token=refresh, expires_in_seconds=expires,
+        email=verified_email, spreadsheet_id=spreadsheet_id, sheet_name=sheet_name,
+    )
+
+    integration.config = {**integration.config, "oauth_verified": True}
+    await db.flush()
+    return integration
+
+
+async def google_calendar_account_status(db: AsyncSession, *, workspace_id: uuid.UUID, settings: Settings) -> Integration | None:
+    from jkr_db.integrations.google_calendar import get_active_google_calendar_token
+    token, _ = await get_active_google_calendar_token(
+        db, workspace_id=workspace_id, encryption_key=settings.credentials_encryption_key,
+        client_id=settings.google_client_id, client_secret=settings.google_client_secret,
+    )
+    if not token:
+        return None
+    result = await db.execute(select(Integration).where(
+        Integration.workspace_id == workspace_id, Integration.type == IntegrationType.GOOGLE_CALENDAR,
+    ))
+    return result.scalar_one_or_none()
 
 
 async def _save_credential(
@@ -448,7 +448,7 @@ async def connect_meta_lead_ads(
         try:
             res = await client.get(
                 f"https://graph.facebook.com/v19.0/{clean_page_id}",
-                params={"fields": "id,name", "access_token": access_token.strip()},
+                params={"fields": "id,name"}, headers={"Authorization": f"Bearer {access_token.strip()}"},
             )
             if not res.is_success:
                 raise HTTPException(
@@ -456,6 +456,8 @@ async def connect_meta_lead_ads(
                     f"Meta Graph API rejected credentials (HTTP {res.status_code}): {res.text[:250]}",
                 )
             data = res.json()
+            if str(data.get("id")) != clean_page_id:
+                raise HTTPException(400, "Meta did not verify the requested Page ID")
             resolved_page_name = data.get("name") or resolved_page_name
         except httpx.RequestError as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Failed to connect to Meta Graph API: {exc}")
@@ -493,7 +495,7 @@ async def connect_meta_lead_ads(
             db, workspace_id=workspace_id, integration_id=integration.id, secret=access_token.strip(), settings=settings
         )
 
-    return {"status": "connected", "page_id": clean_page_id, "page_name": resolved_page_name}
+    return {"status": "verified", "page_id": clean_page_id, "page_name": resolved_page_name}
 
 
 async def connect_whatsapp_business(
@@ -519,15 +521,17 @@ async def connect_whatsapp_business(
         try:
             res = await client.get(
                 f"https://graph.facebook.com/v19.0/{waba_id.strip()}",
-                params={"fields": "id,name,currency", "access_token": access_token.strip()},
+                params={"fields": "id,name,currency"}, headers={"Authorization": f"Bearer {access_token.strip()}"},
             )
             if not res.is_success:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     f"Meta WhatsApp API rejected credentials (HTTP {res.status_code}): {res.text[:250]}",
                 )
-        except httpx.RequestError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Failed to connect to Meta WhatsApp API: {exc}")
+            if str(res.json().get("id")) != waba_id.strip():
+                raise HTTPException(400, "Meta did not verify the requested WABA ID")
+        except httpx.RequestError:
+            raise HTTPException(400, "Failed to connect to Meta WhatsApp API") from None
 
     result = await db.execute(
         select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.WHATSAPP)
@@ -562,74 +566,70 @@ async def connect_whatsapp_business(
             db, workspace_id=workspace_id, integration_id=integration.id, secret=access_token.strip(), settings=settings
         )
 
-    return {"status": "connected", "phone_number": clean_phone, "waba_id": waba_id.strip()}
+    return {"status": "verified", "phone_number": clean_phone, "waba_id": waba_id.strip()}
 
 
 # --- n8n Verification and Connection ---
 
+async def _verify_n8n_receiver(*, instance_url: str, webhook_url: str, api_key: str | None) -> dict:
+    instance_url = _public_target(instance_url.rstrip("/"))
+    webhook_url = _public_target(webhook_url)
+    if api_key and not instance_url.startswith("https://"):
+        raise HTTPException(400, "HTTPS is required when sending an n8n API key")
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+        health = await client.get(f"{instance_url}/healthz")
+        if not health.is_success:
+            raise HTTPException(400, f"n8n health endpoint returned HTTP {health.status_code}")
+        if api_key:
+            verified = await client.get(
+                f"{instance_url}/api/v1/workflows", headers={"X-N8N-API-KEY": api_key},
+                params={"limit": 1},
+            )
+            if not verified.is_success:
+                raise HTTPException(400, f"n8n API key verification returned HTTP {verified.status_code}")
+        receiver = await client.post(webhook_url, json={
+            "event_type": "integration.test", "payload": {"test": True, "source": "JKR Calling"},
+        })
+        if not receiver.is_success:
+            raise HTTPException(400, f"n8n workflow returned HTTP {receiver.status_code}")
+    return {"instance_url": instance_url, "webhook_status": receiver.status_code}
+
+
 async def verify_and_connect_n8n(
-    db: AsyncSession,
-    *,
-    workspace_id: uuid.UUID,
-    instance_url: str,
-    api_key: str | None = None,
-    webhook_url: str | None = None,
+    db: AsyncSession, *, workspace_id: uuid.UUID, instance_url: str,
+    api_key: str | None = None, webhook_url: str | None = None, settings: Settings | None = None,
 ) -> dict:
-    """Verifies n8n instance and marks status=connected ONLY if reachable."""
     clean_url = instance_url.strip().rstrip("/")
-    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
+    if not clean_url.startswith(("http://", "https://")):
         clean_url = f"https://{clean_url}"
-
-    headers = {}
-    if api_key:
-        headers["X-N8N-API-KEY"] = api_key.strip()
-
+    if not webhook_url or not webhook_url.strip():
+        raise HTTPException(400, "Enter the active n8n workflow's production webhook URL")
+    webhook_url = webhook_url.strip()
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            test_target = f"{clean_url}/healthz"
-            res = await client.get(test_target, headers=headers)
-            if not res.is_success and res.status_code != 401:
-                res = await client.get(clean_url, headers=headers)
-                if not res.is_success:
-                    raise HTTPException(
-                        status.HTTP_400_BAD_REQUEST,
-                        f"n8n instance at {clean_url} returned HTTP {res.status_code}",
-                    )
-    except httpx.RequestError as exc:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Cannot connect to n8n instance at {clean_url}: {exc}",
-        )
+        await _verify_n8n_receiver(instance_url=clean_url, webhook_url=webhook_url, api_key=api_key)
+    except httpx.RequestError:
+        raise HTTPException(400, "Cannot reach the n8n instance or workflow") from None
 
-    result = await db.execute(
-        select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.N8N)
-    )
-    integration = result.scalar_one_or_none()
-    cfg = {
-        "instance_url": clean_url,
-        "webhook_url": webhook_url or f"{clean_url}/webhook/jkr-calling",
-        "has_api_key": bool(api_key),
-    }
-
+    integration = (await db.execute(select(Integration).where(
+        Integration.workspace_id == workspace_id, Integration.type == IntegrationType.N8N,
+    ))).scalar_one_or_none()
     if integration is None:
-        integration = Integration(
-            workspace_id=workspace_id,
-            type=IntegrationType.N8N,
-            display_name=f"n8n ({clean_url})",
-            status=IntegrationStatus.CONNECTED,
-            config=cfg,
-            last_synced_at=datetime.now(UTC),
-            last_error=None,
-        )
+        integration = Integration(workspace_id=workspace_id, type=IntegrationType.N8N, display_name="n8n")
         db.add(integration)
-    else:
-        integration.status = IntegrationStatus.CONNECTED
-        integration.display_name = f"n8n ({clean_url})"
-        integration.config = cfg
-        integration.last_synced_at = datetime.now(UTC)
-        integration.last_error = None
-
+    integration.status = IntegrationStatus.CONNECTED
+    integration.display_name = f"n8n ({clean_url[:130]})"
+    integration.config = {"instance_url": clean_url, "webhook_url": webhook_url,
+                          "webhook_verified": True, "has_api_key": bool(api_key)}
+    integration.last_synced_at = datetime.now(UTC)
+    integration.last_error = None
     await db.flush()
+    if api_key:
+        await _save_credential(db, workspace_id=workspace_id, integration_id=integration.id,
+                               secret=api_key.strip(), settings=settings or Settings())
+    else:
+        await db.execute(delete(IntegrationCredential).where(
+            IntegrationCredential.workspace_id == workspace_id, IntegrationCredential.integration_id == integration.id,
+        ))
     return {"status": "connected", "instance_url": clean_url}
 
 
@@ -646,7 +646,9 @@ async def verify_and_connect_crm(
     settings: Settings | None = None,
 ) -> dict:
     """Verifies CRM endpoint / token and marks status=connected ONLY if verified live."""
-    if crm_type == "hubspot" or hubspot_token:
+    if crm_type not in ("hubspot", "webhook"):
+        raise HTTPException(400, "Unsupported CRM connection type")
+    if crm_type == "hubspot":
         clean_token = (hubspot_token or "").strip()
         if not clean_token:
             raise HTTPException(
@@ -662,10 +664,9 @@ async def verify_and_connect_crm(
                     headers={"Authorization": f"Bearer {clean_token}", "Content-Type": "application/json"},
                     json={
                         "properties": {
-                            "email": "jkr-test-lead@jkr-calling.com",
+                            "email": "jkr-verification@example.invalid",
                             "firstname": "JKR Verification",
                             "lastname": "Lead",
-                            "phone": "+919876543210",
                             "company": "JKR Calling Lead Sync",
                             "lifecyclestage": "lead",
                         }
@@ -741,15 +742,16 @@ async def verify_and_connect_crm(
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
         clean_url = f"https://{clean_url}"
 
+    _public_target(clean_url)
     test_body = {
-        "event": "crm.lead.created",
+        "event": "integration.test",
+        "test": True,
         "timestamp": datetime.now(UTC).isoformat(),
         "workspace_id": str(workspace_id),
         "source": "JKR Calling CRM Verification",
         "lead": {
             "name": "JKR Verification Lead",
-            "phone": "+919876543210",
-            "email": "jkr-test-lead@jkr-calling.com",
+            "email": "jkr-verification@example.invalid",
             "stage": "qualified",
         },
     }
@@ -793,6 +795,9 @@ async def verify_and_connect_crm(
         integration.last_error = None
     await db.flush()
 
+    await db.execute(delete(IntegrationCredential).where(
+        IntegrationCredential.workspace_id == workspace_id, IntegrationCredential.integration_id == integration.id,
+    ))
     return {"status": "connected", "crm_name": crm_name, "webhook_url": clean_url}
 
 
@@ -807,104 +812,69 @@ async def run_integration_test(
     settings: Settings | None = None,
 ) -> dict:
     """Executes a real end-to-end verification check on any of the 7 integrations."""
-    payload = payload or {}
+    supplied = payload or {}
+    payload = {**(supplied.get("config") or {}), **{k: v for k, v in supplied.items() if k != "config" and v is not None}}
     now = datetime.now(UTC)
 
     if integration_type == "webhook":
         target_url = payload.get("target_url")
-        endpoint_id = None
+        # Explicitly testing a saved URL must still use its real secret and
+        # record a delivery, just as testing the default endpoint does.
+        query = select(WebhookEndpoint).where(
+            WebhookEndpoint.workspace_id == workspace_id, WebhookEndpoint.is_active.is_(True),
+        )
+        if target_url:
+            query = query.where(WebhookEndpoint.url == target_url)
+        ep = (await db.execute(query.order_by(WebhookEndpoint.created_at.desc()))).scalars().first()
+        target_url = ep.url if ep else target_url
         if not target_url:
-            res = await db.execute(
-                select(WebhookEndpoint).where(
-                    WebhookEndpoint.workspace_id == workspace_id,
-                    WebhookEndpoint.is_active.is_(True),
-                ).order_by(WebhookEndpoint.created_at.desc())
-            )
-            ep = res.scalars().first()
-            if ep:
-                target_url = ep.url
-                endpoint_id = ep.id
-
-        if not target_url:
-            return {
-                "status": "not_configured",
-                "integration_type": "webhook",
-                "message": "No webhook endpoint registered yet. Please enter a target URL (e.g. from webhook.site) or add an endpoint below.",
-                "details": {},
-                "tested_at": now.isoformat(),
-            }
-
+            return {"status": "not_configured", "integration_type": "webhook",
+                    "message": "Register an endpoint or enter a public test URL.",
+                    "details": {}, "tested_at": now}
         test_payload = {
-            "event": "call.completed",
-            "event_id": str(uuid.uuid4()),
-            "timestamp": now.isoformat(),
-            "workspace_id": str(workspace_id),
-            "call": {
-                "call_id": str(uuid.uuid4()),
-                "contact_phone": "+919876543210",
-                "contact_name": "Test Caller",
-                "direction": "outbound",
-                "status": "completed",
-                "duration_seconds": 42,
-                "billable_seconds": 42,
-                "answered_at": (now - timedelta(seconds=42)).isoformat(),
-                "ended_at": now.isoformat(),
-                "summary": "Customer confirmed booking for Friday at 11 AM IST.",
-                "sentiment": "positive",
-                "appointment_booked": True,
-            },
+            "event_type": "call.completed",
+            "payload": {"test": True, "call_id": str(uuid.uuid4()), "outcome_category": "qualified", "lead_score": "hot", "summary": "Synthetic JKR integration test — no real caller."},
         }
-
-        secret = "jkr_test_webhook_signing_secret"
-        raw_bytes = json.dumps(test_payload, separators=(",", ":")).encode("utf-8")
-        sig = hmac.new(secret.encode("utf-8"), raw_bytes, hashlib.sha256).hexdigest()
-        headers = {
-            "Content-Type": "application/json",
-            "X-JKR-Signature": sig,
-            "X-JKR-Timestamp": now.isoformat(),
-        }
-
-        start_time = time.perf_counter()
+        raw_bytes = json.dumps(test_payload, default=str).encode("utf-8")
+        headers = {"Content-Type": "application/json", "X-JKR-Event": "call.completed"}
+        delivery = None
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            _public_target(target_url)
+            if ep:
+                if not settings:
+                    raise ValueError("Webhook signing settings missing")
+                headers["X-JKR-Signature"] = sign_payload(
+                    decrypt_secret(ep.secret_encrypted, settings.credentials_encryption_key), raw_bytes,
+                )
+                delivery = WebhookDelivery(
+                    workspace_id=workspace_id, webhook_endpoint_id=ep.id,
+                    event_type="call.completed", payload=test_payload,
+                    status=WebhookDeliveryStatus.PENDING, attempt_count=1, last_attempted_at=now,
+                )
+                db.add(delivery)
+                await db.flush()
+            start_time = time.perf_counter()
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
                 resp = await client.post(target_url, content=raw_bytes, headers=headers)
-                latency = round((time.perf_counter() - start_time) * 1000, 2)
-
-                if endpoint_id:
-                    delivery = WebhookDelivery(
-                        workspace_id=workspace_id,
-                        webhook_endpoint_id=endpoint_id,
-                        event_type="call.completed",
-                        payload=test_payload,
-                        status=WebhookDeliveryStatus.DELIVERED if resp.is_success else WebhookDeliveryStatus.FAILED,
-                        attempt_count=1,
-                        response_status=resp.status_code,
-                        last_attempted_at=now,
-                    )
-                    db.add(delivery)
-                    await db.flush()
-
-                return {
-                    "status": "success" if resp.is_success else "error",
-                    "integration_type": "webhook",
-                    "message": f"Delivered test event to {target_url} (HTTP {resp.status_code} in {latency}ms)",
-                    "details": {
-                        "http_status": resp.status_code,
-                        "latency_ms": latency,
-                        "target_url": target_url,
-                        "signature": sig,
-                        "event": "call.completed",
-                    },
-                    "tested_at": now.isoformat(),
-                }
-        except Exception as exc:
+            latency = round((time.perf_counter() - start_time) * 1000, 2)
+            if delivery:
+                delivery.status = WebhookDeliveryStatus.DELIVERED if resp.is_success else WebhookDeliveryStatus.FAILED
+                delivery.response_status = resp.status_code
+                await db.flush()
             return {
-                "status": "error",
-                "integration_type": "webhook",
-                "message": f"Failed to deliver to {target_url}: {exc}",
-                "details": {"error": str(exc), "target_url": target_url},
-                "tested_at": now.isoformat(),
+                "status": "success" if resp.is_success else "error", "integration_type": "webhook",
+                "message": f"Test receiver returned HTTP {resp.status_code} ({'signed' if ep else 'unsigned ad-hoc test'}, {latency}ms)",
+                "details": {"http_status": resp.status_code, "latency_ms": latency, "target_url": target_url,
+                            "signature": headers.get("X-JKR-Signature"), "event": "call.completed"},
+                "tested_at": now,
             }
+        except Exception:
+            if delivery:
+                delivery.status = WebhookDeliveryStatus.FAILED
+                await db.flush()
+            return {"status": "error", "integration_type": "webhook",
+                    "message": "Webhook test failed: invalid destination, signing settings or connection.",
+                    "details": {}, "tested_at": now}
 
     elif integration_type == "crm":
         token = payload.get("token")
@@ -913,6 +883,8 @@ async def run_integration_test(
             select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.CRM)
         )
         saved_int = saved_res.scalar_one_or_none()
+        if saved_int and saved_int.status == IntegrationStatus.NOT_CONNECTED:
+            saved_int = None
 
         if not token and saved_int and settings:
             token = await _get_decrypted_credential(db, integration_id=saved_int.id, settings=settings)
@@ -927,11 +899,10 @@ async def run_integration_test(
                         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                         json={
                             "properties": {
-                                "email": "jkr-test-lead@jkr-calling.com",
+                                "email": "jkr-verification@example.invalid",
                                 "firstname": "JKR Verification",
                                 "lastname": "Lead",
-                                "phone": "+919876543210",
-                                "company": "JKR Calling Lead Sync",
+                                    "company": "JKR Calling Lead Sync",
                                 "lifecyclestage": "lead",
                             }
                         },
@@ -942,7 +913,7 @@ async def run_integration_test(
                     return {
                         "status": "success",
                         "integration_type": "crm",
-                        "message": f"Verified: Successfully reached HubSpot API. Real lead synchronized (ID: {hid}).",
+                        "message": f"Verified: Successfully reached HubSpot API. Test contact verification (ID: {hid}).",
                         "details": {"provider": "hubspot", "hubspot_id": hid, "portal_url": "https://app.hubspot.com"},
                         "tested_at": now.isoformat(),
                     }
@@ -973,13 +944,14 @@ async def run_integration_test(
 
         if target_url:
             try:
-                async with httpx.AsyncClient(timeout=6.0) as client:
+                _public_target(target_url)
+                async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
                     resp = await client.post(
                         target_url,
                         json={
-                            "event": "crm.lead.created",
+                            "event": "integration.test",
+                            "test": True,
                             "source": "JKR Calling Test",
-                            "lead": {"name": "Test Lead", "phone": "+919876543210"},
                         },
                     )
                 return {
@@ -1037,7 +1009,7 @@ async def run_integration_test(
                 "ics_lines": len(ics_text.splitlines()),
                 "google_calendar_url": links["google_calendar_url"],
                 "outlook_calendar_url": links["outlook_calendar_url"],
-                "download_url": "/api/v1/operations/appointments/test/invite.ics",
+                "download_url": "/api/v1/appointments/test/invite.ics",
             },
             "tested_at": now.isoformat(),
         }
@@ -1046,16 +1018,18 @@ async def run_integration_test(
         from app.modules.operations.service import export_appointments_csv
 
         csv_text = await export_appointments_csv(db, workspace_id=workspace_id)
-        lines = csv_text.strip().splitlines()
-        row_count = max(0, len(lines) - 1)
+        import csv
+        import io
+        rows = list(csv.reader(io.StringIO(csv_text)))
+        row_count = max(0, len(rows) - 1)
         return {
             "status": "success",
             "integration_type": "google_sheets",
             "message": f"CSV export engine verified. {row_count} real record(s) ready for download.",
             "details": {
-                "columns": ["Appointment ID", "Customer Name", "Date (IST)", "Time (IST)", "Status", "Notes"],
+                "columns": rows[0] if rows else [],
                 "total_rows": row_count,
-                "download_url": "/api/v1/operations/appointments/export/csv",
+                "download_url": f"/api/v1/appointments/export/csv?workspace_id={workspace_id}",
             },
             "tested_at": now.isoformat(),
         }
@@ -1067,6 +1041,8 @@ async def run_integration_test(
             select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.META_LEAD_ADS)
         )
         saved_int = saved_res.scalar_one_or_none()
+        if saved_int and saved_int.status == IntegrationStatus.NOT_CONNECTED:
+            saved_int = None
         if not token and saved_int and settings:
             token = await _get_decrypted_credential(db, integration_id=saved_int.id, settings=settings)
         if not page_id and saved_int and saved_int.config:
@@ -1077,14 +1053,14 @@ async def run_integration_test(
                 async with httpx.AsyncClient(timeout=8.0) as client:
                     resp = await client.get(
                         f"https://graph.facebook.com/v19.0/{page_id}",
-                        params={"fields": "id,name", "access_token": token},
+                        params={"fields": "id,name"}, headers={"Authorization": f"Bearer {token}"},
                     )
                 if resp.is_success:
                     data = resp.json()
                     return {
                         "status": "success",
                         "integration_type": "meta_lead_ads",
-                        "message": f"Verified: Connected to Facebook Page '{data.get('name')}' (ID: {page_id})",
+                        "message": f"Page token verified for {data.get('name')} (ID: {page_id}); lead ingestion is not activated by this check.",
                         "details": {"page_id": page_id, "page_name": data.get("name")},
                         "tested_at": now.isoformat(),
                     }
@@ -1120,6 +1096,8 @@ async def run_integration_test(
             select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.WHATSAPP)
         )
         saved_int = saved_res.scalar_one_or_none()
+        if saved_int and saved_int.status == IntegrationStatus.NOT_CONNECTED:
+            saved_int = None
         if not token and saved_int and settings:
             token = await _get_decrypted_credential(db, integration_id=saved_int.id, settings=settings)
         if not waba_id and saved_int and saved_int.config:
@@ -1130,13 +1108,13 @@ async def run_integration_test(
                 async with httpx.AsyncClient(timeout=8.0) as client:
                     resp = await client.get(
                         f"https://graph.facebook.com/v19.0/{waba_id}",
-                        params={"fields": "id,name", "access_token": token},
+                        params={"fields": "id,name"}, headers={"Authorization": f"Bearer {token}"},
                     )
                 if resp.is_success:
                     return {
                         "status": "success",
                         "integration_type": "whatsapp",
-                        "message": f"Verified: Connected to Meta WhatsApp WABA (ID: {waba_id})",
+                        "message": f"WABA {waba_id} credentials verified; this is not a message-delivery test.",
                         "details": {"waba_id": waba_id},
                         "tested_at": now.isoformat(),
                     }
@@ -1161,66 +1139,36 @@ async def run_integration_test(
         return {
             "status": "not_configured",
             "integration_type": "whatsapp",
-            "message": "Meta Cloud API WABA not configured yet. Post-call confirmations currently dispatch via Twilio WhatsApp sender / sandbox.",
+            "message": "Meta WABA not configured. Post-call messaging requires a separately configured Twilio sender.",
             "details": {
                 "twilio_fallback_ready": twilio_ready,
-                "note": "Transactional appointment confirmations run automatically through the Twilio pipeline.",
+                "note": "Verify a configured sender and consent with a manual test; no message was sent.",
             },
             "tested_at": now.isoformat(),
         }
 
     elif integration_type == "n8n":
-        instance_url = payload.get("instance_url")
-        api_key = payload.get("api_key")
-        saved_res = await db.execute(
-            select(Integration).where(Integration.workspace_id == workspace_id, Integration.type == IntegrationType.N8N)
-        )
-        saved_int = saved_res.scalar_one_or_none()
-        if not instance_url and saved_int and saved_int.config:
-            instance_url = saved_int.config.get("instance_url")
-
-        if instance_url:
-            clean_url = instance_url.strip().rstrip("/")
-            if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-                clean_url = f"https://{clean_url}"
-            headers = {"X-N8N-API-KEY": api_key} if api_key else {}
-            start_t = time.perf_counter()
-            try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    resp = await client.get(f"{clean_url}/healthz", headers=headers)
-                    latency = round((time.perf_counter() - start_t) * 1000, 2)
-                    if resp.is_success or resp.status_code == 401:
-                        return {
-                            "status": "success",
-                            "integration_type": "n8n",
-                            "message": f"Verified: n8n instance at {clean_url} is reachable ({latency}ms).",
-                            "details": {"instance_url": clean_url, "latency_ms": latency, "status_code": resp.status_code},
-                            "tested_at": now.isoformat(),
-                        }
-                    else:
-                        return {
-                            "status": "error",
-                            "integration_type": "n8n",
-                            "message": f"n8n instance returned HTTP {resp.status_code}",
-                            "details": {"instance_url": clean_url, "status_code": resp.status_code},
-                            "tested_at": now.isoformat(),
-                        }
-            except Exception as exc:
-                return {
-                    "status": "error",
-                    "integration_type": "n8n",
-                    "message": f"Cannot reach n8n at {clean_url}: {exc}",
-                    "details": {"error": str(exc)},
-                    "tested_at": now.isoformat(),
-                }
-
-        return {
-            "status": "not_configured",
-            "integration_type": "n8n",
-            "message": "Enter your n8n instance URL to test connectivity.",
-            "details": {},
-            "tested_at": now.isoformat(),
-        }
+        saved = (await db.execute(select(Integration).where(
+            Integration.workspace_id == workspace_id, Integration.type == IntegrationType.N8N,
+            Integration.status == IntegrationStatus.CONNECTED,
+        ))).scalar_one_or_none()
+        cfg = saved.config if saved else {}
+        instance_url = payload.get("instance_url") or cfg.get("instance_url")
+        webhook_url = payload.get("target_url") or payload.get("webhook_url") or cfg.get("webhook_url")
+        api_key = payload.get("api_key") or payload.get("token")
+        if not api_key and saved and settings:
+            api_key = await _get_decrypted_credential(db, integration_id=saved.id, settings=settings)
+        if not instance_url or not webhook_url or (saved and not cfg.get("webhook_verified") and not payload.get("target_url")):
+            return {"status": "not_configured", "integration_type": "n8n",
+                    "message": "Connect an active n8n workflow with its production webhook URL.",
+                    "details": {}, "tested_at": now}
+        try:
+            details = await _verify_n8n_receiver(instance_url=instance_url, webhook_url=webhook_url, api_key=api_key)
+            return {"status": "success", "integration_type": "n8n",
+                    "message": "n8n workflow accepted a synthetic test event.", "details": details, "tested_at": now}
+        except Exception:
+            return {"status": "error", "integration_type": "n8n",
+                    "message": "n8n instance, credentials or workflow verification failed.", "details": {}, "tested_at": now}
 
     return {
         "status": "error",
@@ -1254,12 +1202,7 @@ async def disconnect_integration(db: AsyncSession, *, workspace_id: uuid.UUID, i
 async def create_webhook_endpoint(
     db: AsyncSession, *, workspace_id: uuid.UUID, settings: Settings, url: str, secret: str, event_types: list[str],
 ) -> WebhookEndpoint:
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Only http/https URLs are supported")
-    if not parsed.hostname:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid URL")
-    assert_public_host(parsed.hostname, url)
+    _public_target(url)
 
     endpoint = WebhookEndpoint(
         workspace_id=workspace_id,

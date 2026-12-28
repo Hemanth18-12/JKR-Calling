@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import platform_db
-from app.deps import AuthContext, require_permission, workspace_db_for
+from app.config import Settings, get_settings
+from jkr_db.session import workspace_scoped_session
+from app.deps import AuthContext, get_auth_context, require_permission, with_workspace, workspace_db_for
 from app.modules.operations import service
 from app.modules.operations.schemas import AppointmentCreate, AppointmentOut, FollowUpTaskOut, HumanHandoffOut
 
@@ -113,7 +114,7 @@ async def export_appointments_csv_endpoint(
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": 'attachment; filename="appointments-export.csv"',
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -137,7 +138,7 @@ async def download_test_appointment_ics() -> Response:
         media_type="text/calendar; charset=utf-8",
         headers={
             "Content-Disposition": 'attachment; filename="test_appointment.ics"',
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-store",
         },
     )
 
@@ -145,15 +146,32 @@ async def download_test_appointment_ics() -> Response:
 @router.get("/appointments/{appointment_id}/invite.ics")
 async def download_appointment_ics(
     appointment_id: uuid.UUID,
-    db: AsyncSession = Depends(platform_db),
+    workspace_id: uuid.UUID | None = Query(default=None),
+    expires: int | None = Query(default=None),
+    signature: str | None = Query(default=None),
+    jkr_session: str | None = Cookie(default=None),
+    settings: Settings = Depends(get_settings),
 ) -> Response:
-    ics_text, filename = await service.get_appointment_ics(db, appointment_id=appointment_id)
+    from jkr_db.calendar_invite import verify_calendar_invite
+    if signature is not None or expires is not None:
+        if not workspace_id or expires is None or not signature or not verify_calendar_invite(
+            appointment_id=appointment_id, workspace_id=workspace_id, expires=expires,
+            signature=signature, secret=settings.session_secret,
+        ):
+            raise HTTPException(403, "Invalid or expired calendar link")
+    else:
+        auth = await with_workspace(workspace_id=workspace_id, auth=await get_auth_context(jkr_session))
+        if "calls:view" not in auth.permissions and not auth.user.is_platform_super_admin:
+            raise HTTPException(403, "Missing permission: calls:view")
+        workspace_id = auth.workspace_id
+    async with workspace_scoped_session(workspace_id) as db:
+        ics_text, filename = await service.get_appointment_ics(db, appointment_id=appointment_id, workspace_id=workspace_id)
     return Response(
         content=ics_text,
         media_type="text/calendar; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-cache",
+            "Cache-Control": "private, no-store",
         },
     )
 

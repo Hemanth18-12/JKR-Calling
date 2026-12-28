@@ -54,6 +54,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("FIREBASE_PROJECT_ID", "firebase_project_id"),
     )
 
+    # Optional Calendar/Sheets OAuth, deliberately independent of Firebase login.
+    google_client_id: str = Field(
+        default="", validation_alias=AliasChoices("GOOGLE_INTEGRATIONS_CLIENT_ID", "GOOGLE_CLIENT_ID", "google_client_id"),
+    )
+    google_client_secret: str = Field(
+        default="", validation_alias=AliasChoices("GOOGLE_INTEGRATIONS_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET", "google_client_secret"),
+    )
+
     enable_live_calls: bool = False
     authorized_test_numbers: str = ""
 

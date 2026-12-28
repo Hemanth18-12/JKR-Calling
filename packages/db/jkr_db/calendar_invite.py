@@ -5,10 +5,14 @@ Compatible with Google Calendar, Apple Calendar, Microsoft Outlook, Thunderbird,
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import re
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode
 
 
 def escape_ics_text(text: str | None) -> str:
@@ -138,6 +142,25 @@ def generate_outlook_calendar_url(
     return f"https://outlook.live.com/calendar/0/deeplink/compose?{params}"
 
 
+def signed_calendar_download_url(*, appointment_id: uuid.UUID | str, workspace_id: uuid.UUID | str,
+                                 api_base_url: str, secret: str, expires_at: int | None = None) -> str:
+    expiry = expires_at if expires_at is not None else int(time.time()) + 7 * 86400
+    ws, apt = str(uuid.UUID(str(workspace_id))), str(uuid.UUID(str(appointment_id)))
+    message = f"calendar-invite:{ws}:{apt}:{expiry}".encode()
+    signature = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return f"{api_base_url.rstrip('/')}/api/v1/appointments/{apt}/invite.ics?{urlencode(dict(workspace_id=ws, expires=expiry, signature=signature))}"
+
+
+def verify_calendar_invite(*, appointment_id: uuid.UUID, workspace_id: uuid.UUID, expires: int,
+                           signature: str, secret: str, now: int | None = None) -> bool:
+    now = int(time.time()) if now is None else now
+    if not secret or expires < now or expires > now + 7 * 86400 or not re.fullmatch(r"[0-9a-f]{64}", signature):
+        return False
+    message = f"calendar-invite:{workspace_id}:{appointment_id}:{expires}".encode()
+    expected = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
 def get_appointment_calendar_links(
     *,
     appointment_id: str | uuid.UUID,
@@ -147,11 +170,19 @@ def get_appointment_calendar_links(
     duration_minutes: int = 30,
     location: str = "",
     api_base_url: str | None = None,
+    workspace_id: uuid.UUID | None = None,
+    signing_secret: str | None = None,
 ) -> dict[str, str]:
     """Returns a full dictionary of calendar links for an appointment."""
-    base_url = api_base_url or os.getenv("NEXT_PUBLIC_API_URL") or "https://jkr-api.onrender.com"
+    base_url = api_base_url or os.getenv("API_BASE_URL") or os.getenv("NEXT_PUBLIC_API_URL") or "https://jkr-api.onrender.com"
     base_url = base_url.rstrip("/")
-    ics_url = f"{base_url}/api/v1/appointments/{appointment_id}/invite.ics"
+    secret = signing_secret or os.getenv("SESSION_SECRET")
+    if workspace_id and secret:
+        ics_url = signed_calendar_download_url(
+            appointment_id=appointment_id, workspace_id=workspace_id, api_base_url=base_url, secret=secret,
+        )
+    else:
+        ics_url = f"{base_url}/api/v1/appointments/{appointment_id}/invite.ics"
 
     return {
         "ics_download_url": ics_url,

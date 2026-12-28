@@ -40,6 +40,7 @@ class IntegrationCatalogItem(BaseModel):
     external_url: str | None = None
     last_synced_at: datetime | None = None
     last_error: str | None = None
+    external_connected: bool = False
 
 
 class OAuthUrlResponse(BaseModel):
