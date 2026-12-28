@@ -116,7 +116,7 @@ def _sarvam_language_code(primary_language: str | None) -> str:
     return "en-IN"
 
 
-def _resolve_tts_speaker(voice: VoicePersona | None) -> str | None:
+def _resolve_tts_speaker(voice: VoicePersona | None, *, provider: str | None = None) -> str | None:
     """None means "use SarvamTTS's own default (priya)" — the safe choice
     for every agent that isn't explicitly configured for provider=
     sarvam_tts, since VoicePersona.voice_id otherwise holds a provider-
@@ -125,7 +125,9 @@ def _resolve_tts_speaker(voice: VoicePersona | None) -> str | None:
     name. Only pass voice_id through when the persona was actually set up
     for Sarvam — see docs/REALTIME_VOICE_MIGRATION_AUDIT.md."""
     if voice is not None and voice.provider in (ProviderName.SARVAM_TTS, ProviderName.CARTESIA) and voice.voice_id:
-        return voice.voice_id
+        expected = ProviderName.CARTESIA if provider == "cartesia" else ProviderName.SARVAM_TTS if provider == "sarvam" else voice.provider
+        if voice.provider == expected:
+            return voice.voice_id
     return None
 
 
@@ -311,7 +313,7 @@ async def start_live_test_call(
 
     voice_result = await db.execute(select(VoicePersona).where(VoicePersona.agent_version_id == version.id))
     voice = voice_result.scalar_one_or_none()
-    tts_speaker = _resolve_tts_speaker(voice)
+    tts_speaker = _resolve_tts_speaker(voice, provider=select_tts_provider(settings))
     tts_pace = _resolve_tts_pace(voice)
 
     missing_twilio = []
