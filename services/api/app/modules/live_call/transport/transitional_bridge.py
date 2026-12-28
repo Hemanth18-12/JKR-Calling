@@ -30,6 +30,7 @@ duplicated between the two STT modes.
 
 from __future__ import annotations
 
+import asyncio
 import audioop  # noqa: DEP001 — see audio_codec.py's module docstring; project pinned to Python 3.12
 import time
 import uuid
@@ -39,15 +40,12 @@ from dataclasses import dataclass, field
 from jkr_conversation.engine import process_turn
 from jkr_conversation.schemas import ConversationPolicySnapshot
 from jkr_conversation.streaming_response import CancellationToken, SpeakableChunk
-from jkr_db.models.calls import CallSession
+from jkr_db.models.calls import CallEvent, CallSession
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.live_providers._speech_common import select_tts_provider
-from app.live_providers.cartesia_tts import CartesiaTTS
 from app.live_providers.sarvam_stt import SarvamSTT
-from app.live_providers.sarvam_tts import SarvamTTS
 from app.modules.live_call.transport.audio_codec import pcm16_to_wav_bytes, wav_bytes_to_pcm16
 from app.modules.live_call.transport.base import AudioFrame
 from app.modules.live_call.transport.coordinator import CoordinatedResponseHandle
@@ -184,9 +182,9 @@ async def speak_turn_reply(
             for chunk_text in chunk_text_for_tts(reply_text):
                 await response_handle.send_chunk(chunk_text)
         outcome = await response_handle.finish()
-        if not outcome.failed:
+        if not outcome.failed and outcome.bytes_sent > 0:
             return SpokenReplyOutcome(mark_name=outcome.final_mark_name, fatal_failure=False, first_audio_ms=outcome.first_audio_ms)
-        if outcome.chunks_sent > 0:
+        if outcome.bytes_sent > 0:
             # spec §72 — partial audio already delivered to the customer;
             # never automatically replay what's already been heard. The
             # safest acceptable P6 behavior: stop here, let the call
@@ -194,13 +192,27 @@ async def speak_turn_reply(
             # utterance that risks repeating content.
             log_event(
                 "tts_stream_failed_after_partial_audio", call_session_id=session.call_session_id,
-                response_id=outcome.response_id, chunks_sent=outcome.chunks_sent, failure_message=outcome.failure_message,
+                response_id=outcome.response_id, chunks_sent=outcome.chunks_sent,
             )
             return SpokenReplyOutcome(mark_name=outcome.final_mark_name, fatal_failure=False, first_audio_ms=outcome.first_audio_ms)
         log_event(
             "tts_stream_failed_before_audio_falling_back_to_batch", call_session_id=session.call_session_id,
-            response_id=outcome.response_id, failure_message=outcome.failure_message,
+            response_id=outcome.response_id, reason="failed_or_empty_stream",
         )
+        # The provider may continue generating an abandoned response.
+        # Do not reuse its connection for subsequent turns (Sarvam has
+        # connection-scoped audio IDs and no provider-side cancellation).
+        tts_session = session.tts_streaming_session
+        session.tts_streaming_session = None
+        session.pipeline_coordinator = None
+        if tts_session is not None:
+            try:
+                await asyncio.wait_for(tts_session.close(), timeout=1.0)
+            except Exception as exc:
+                log_event("tts_stream_close_failed", call_session_id=session.call_session_id,
+                          error_type=type(exc).__name__)
+        if settings.tts_stream_failure_policy == "fail":
+            return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
         # falls through to the batch path below — spec §71
 
     from app.modules.live_call.transport.twilio_media_stream import (
@@ -238,22 +250,49 @@ async def process_transitional_turn(
     transcript exists is shared with the P3 streaming path via
     process_known_transcript_turn() below, so the engine/tool/reply
     pipeline is never duplicated between batch and streaming STT."""
+    from app.modules.live_call.audio_quality import prepare_recording, unusable_transcript
     from app.modules.live_call.service import (
-        _record_latency,  # local import: avoids a circular import
+        _audio_problem_message, _persist_turn, _record_latency,  # local import: avoids a circular import
     )
 
     t0 = time.perf_counter()
-    stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
-    transcript = await stt.transcribe(audio_bytes=wav_bytes, language_code=language_code)
+    transcript = None
+    audio_status = "audio_invalid"
+    try:
+        # The same 16kHz mono PCM preparation used by the Record path.
+        stt_audio, _ = prepare_recording(wav_bytes)
+        audio_status = "stt_failed"
+        stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
+        transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
+        audio_status = "unrecognized" if unusable_transcript(transcript.text) else "recognized"
+    except Exception as exc:
+        log_event("media_stt_failed", call_session_id=call_session_id,
+                  error_type=type(exc).__name__, status=audio_status)
     await _record_latency(
         db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_transcribe",
-        duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam",
+        duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam_or_openai",
     )
+    db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
+                     event_type="audio_input_diagnostic", payload={"status": audio_status, "transport": "media_stream"}))
+    if audio_status != "recognized" or transcript is None:
+        # A provider outage or unusable transcript is not a customer
+        # utterance. Never send fabricated text to the LLM/tool pipeline.
+        attempt = redis_state.get("stream_audio_failure_count", 0) + 1
+        redis_state["stream_audio_failure_count"] = attempt
+        close = attempt >= 3
+        reply = _audio_problem_message(language_code, closing=close)
+        redis_state.setdefault("recent_turns", []).append({"speaker": "agent", "text": reply})
+        redis_state["agent_turns"] = redis_state.get("agent_turns", 0) + 1
+        await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id,
+                            state=redis_state, speaker="agent", text=reply)
+        if close:
+            redis_state["pending_end_reason"] = "audio_input_failed"
+        return TurnResult(reply_text=reply, force_close=close, had_speech=False)
 
+    redis_state["stream_audio_failure_count"] = 0
+    if redis_state.get("pending_end_reason") == "audio_input_failed":
+        redis_state.pop("pending_end_reason")
     speech_result = transcript.text
-    if not speech_result:
-        return TurnResult(reply_text="", force_close=False, had_speech=False)
-
     stt_metadata = {
         "stt_detected_language_code": transcript.detected_language_code,
         "stt_language_probability": transcript.language_probability,

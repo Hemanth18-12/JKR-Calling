@@ -59,6 +59,7 @@ from app.modules.live_call.transport.replay_metrics import metrics as replay_met
 from app.modules.live_call.transport.session import RealtimeMediaSession
 
 TEXT_QUEUE_MAXSIZE = 64  # bounded — spec §21/§53: a stalled TTS connection must slow the feeder, never grow unbounded
+FIRST_AUDIO_TIMEOUT_SECONDS = 3.0  # bound silence after the full reply has been submitted
 RESPONSE_COMPLETION_TIMEOUT_SECONDS = 30.0  # generous upper bound — real measured Sarvam throughput is faster than real-time (see contract doc)
 MAX_TTS_RECONNECT_ATTEMPTS = 2  # spec §141 — bounded, not an indefinite retry loop, PER reconnect cycle
 TTS_RECONNECT_BACKOFF_SECONDS = (0.5, 1.5)
@@ -285,7 +286,18 @@ class TTSStreamingSession:
                 chunks_sent=0, bytes_sent=0, final_mark_name=None, first_audio_ms=None,
             )
         try:
-            await asyncio.wait_for(pending.event.wait(), timeout=RESPONSE_COMPLETION_TIMEOUT_SECONDS)
+            # A healthy long reply can take time to finish streaming, but
+            # a provider that never produces audio should fall back quickly.
+            first_wait = min(FIRST_AUDIO_TIMEOUT_SECONDS, RESPONSE_COMPLETION_TIMEOUT_SECONDS)
+            try:
+                await asyncio.wait_for(pending.event.wait(), timeout=first_wait)
+            except TimeoutError:
+                if pending.bytes_sent == 0:
+                    raise
+                remaining = RESPONSE_COMPLETION_TIMEOUT_SECONDS - first_wait
+                if remaining <= 0:
+                    raise
+                await asyncio.wait_for(pending.event.wait(), timeout=remaining)
         except TimeoutError:
             # The connection died (or the provider silently stopped sending
             # events) without ever producing a completion/failure event of
@@ -344,9 +356,9 @@ class TTSStreamingSession:
     async def _run_consumer(self) -> None:
         async for event in self._provider.events():
             if isinstance(event, TTSFirstAudio):
-                pending = self._pending.get(event.response_id)
-                if pending is not None and pending.first_audio_at is None:
-                    pending.first_audio_at = time.monotonic()
+                # The marker is not audio. Measure the first validated,
+                # non-empty audio chunk, rather than a provider hint.
+                continue
             elif isinstance(event, TTSAudioChunk):
                 pending = self._pending.get(event.response_id)
                 if pending is None or pending.event.is_set():
@@ -391,6 +403,10 @@ class TTSStreamingSession:
                 pending.audio_chunk_fingerprint_by_index[event.audio_chunk_index] = fingerprint
                 pending.next_expected_audio_chunk_index = max(pending.next_expected_audio_chunk_index, event.audio_chunk_index + 1)
 
+                if not event.data:
+                    continue
+                if pending.first_audio_at is None:
+                    pending.first_audio_at = time.monotonic()
                 mark_name = self._media_session.next_mark_name()
                 self._last_mark_name_by_response[event.response_id] = mark_name
                 pending.chunks_sent += 1
@@ -436,14 +452,20 @@ class TTSStreamingSession:
         the response as failed, which then follows the ordinary chunks-
         sent-zero-vs-nonzero fallback policy."""
         while True:
-            await self._run_consumer()
+            try:
+                await self._run_consumer()
+            except Exception as exc:
+                log_event("tts_connection_read_failed", call_session_id=self._media_session.call_session_id,
+                          error_type=type(exc).__name__)
             if self._closed:
                 return
             if self._active_response_id is not None:
+                response_id = self._active_response_id
                 log_event(
                     "tts_connection_lost_mid_response", call_session_id=self._media_session.call_session_id,
-                    response_id=self._active_response_id,
+                    response_id=response_id,
                 )
+                self._resolve(response_id, failed=True, message="provider_connection_lost")
                 return
             if self._provider_factory is None:
                 return  # reconnect not configured for this session — pre-P7 behavior

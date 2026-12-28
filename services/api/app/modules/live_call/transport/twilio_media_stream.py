@@ -65,7 +65,7 @@ from app.modules.live_call.transport.schemas import (
     build_outbound_media_message,
     parse_twilio_event,
 )
-from app.modules.live_call.transport.session import RealtimeMediaSession, registry
+from app.modules.live_call.transport.session import DEFAULT_INITIAL_CONNECT_TIMEOUT_SECONDS, RealtimeMediaSession, registry
 from app.modules.live_call.transport.transitional_bridge import (
     TurnBuffer,
     process_transitional_turn,
@@ -85,6 +85,7 @@ _TERMINAL_CALL_STATUSES = {"completed", "failed", "no_answer", "busy", "abandone
 FRAME_WAIT_TIMEOUT_SECONDS = 1.0  # how often the processing loop wakes up to re-check grace/watchdog state even with no new audio
 GRACE_SECONDS = 4.0  # mirrors service.py's closing-grace window for <Record> mode
 GRACE_SAFETY_MARGIN_SECONDS = 1.5  # never finalize if media arrived more recently than this — see the grace loop's own comment
+STREAMING_TTS_CONNECT_TIMEOUT_SECONDS = 3.0
 MARK_ACK_TIMEOUT_SECONDS = 10.0  # generous upper bound on how long a closing statement's audio could take to actually finish playing
 
 
@@ -206,11 +207,12 @@ async def _connect_streaming_tts(
     from app.modules.live_call.transport.tts_bridge import TTSStreamingSession
 
     t0 = time.perf_counter()
+    tts_session = None
     try:
         if select_tts_provider(settings) == "cartesia":
             from app.live_providers.cartesia_streaming_tts import CartesiaStreamingTTS
 
-            api_key = settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", "")
+            api_key = settings.cartesia_api_key
             model = getattr(settings, "cartesia_model", "sonic-3.6")
             provider = CartesiaStreamingTTS(api_key=api_key, model=model)
             provider_factory = lambda: CartesiaStreamingTTS(api_key=api_key, model=model)
@@ -225,12 +227,17 @@ async def _connect_streaming_tts(
             provider=provider, media_session=session,
             provider_factory=provider_factory,
         )
-        await tts_session.start(
+        await asyncio.wait_for(tts_session.start(
             config=StreamingTTSConfig(target_language_code=language_code, voice_id=tts_speaker, pace=tts_pace),
             context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
-        )
+        ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
     except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
-        log_event("tts_stream_connect_failed", call_session_id=session.call_session_id, error=str(exc))
+        log_event("tts_stream_connect_failed", call_session_id=session.call_session_id, error_type=type(exc).__name__)
+        if tts_session is not None:
+            try:
+                await asyncio.wait_for(tts_session.close(), timeout=1.0)
+            except Exception:
+                pass
         return
     log_event(
         "tts_stream_connected", call_session_id=session.call_session_id,
@@ -257,7 +264,7 @@ async def _processing_loop(
         _persist_turn,
     )
 
-    await streaming_started.wait()
+    await asyncio.wait_for(streaming_started.wait(), timeout=DEFAULT_INITIAL_CONNECT_TIMEOUT_SECONDS)
 
     language_code = redis_state.get("language_code", FALLBACK_LANGUAGE)
     tts_speaker = redis_state.get("tts_speaker")
@@ -383,9 +390,11 @@ async def _run_batch_turn_loop(
                     grace_deadline = time.monotonic() + GRACE_SAFETY_MARGIN_SECONDS
                 else:
                     async with workspace_scoped_session(workspace_id) as db:
+                        end_reason = redis_state.get("pending_end_reason", "completed")
                         await _finalize_call(
-                            db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
-                            end_reason=redis_state.get("pending_end_reason", "completed"), had_exchange=True, language_code=language_code,
+                            db, workspace_id=workspace_id, call_session_id=call_session_id,
+                            call_status="failed" if end_reason == "audio_input_failed" else "completed",
+                            end_reason=end_reason, had_exchange=True, language_code=language_code,
                         )
                     session.close()
                     return
@@ -528,6 +537,23 @@ async def _watchdog(session: RealtimeMediaSession, *, idle_timeout_seconds: floa
             return
 
 
+def _media_tasks_failed(session: RealtimeMediaSession, tasks: dict[asyncio.Task, str], done: set[asyncio.Task]) -> bool:
+    failed = session.status == MediaSessionStatus.FAILED
+    for task in done:
+        if task.cancelled():
+            failed = failed or not session.is_closed
+            continue
+        exc = task.exception()
+        if exc is not None:
+            failed = True
+            log_event("media_task_failed", call_session_id=session.call_session_id,
+                      task=tasks[task], error_type=type(exc).__name__)
+        elif tasks[task] in {"send", "watchdog"} and not session.is_closed:
+            failed = True
+            log_event("media_task_stopped_unexpectedly", call_session_id=session.call_session_id, task=tasks[task])
+    return failed
+
+
 @router.websocket("/live-call/ws/twilio/media/{session_token}")
 async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str) -> None:
     settings = get_settings()
@@ -575,6 +601,7 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
 
     streaming_started = asyncio.Event()
     failed = False
+    tasks: dict[asyncio.Task, str] = {}
     try:
         receive_task = asyncio.create_task(_receive_loop(websocket, session, streaming_started, settings))
         processing_task = asyncio.create_task(
@@ -589,26 +616,29 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
         for task in (receive_task, processing_task, send_task, watchdog_task):
             session.register_task(task)
 
-        # The receive loop returning (stop event) or raising
-        # (WebSocketDisconnect) is what ends a normal call; the processing
-        # loop returning on its own means it already finalized the call
-        # (grace expired, or a TTS failure) — either way, one of these
-        # finishing is the signal to tear everything else down.
-        done, _pending = await asyncio.wait(
-            {receive_task, processing_task}, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in done:
-            exc = task.exception() if task.done() and not task.cancelled() else None
-            if isinstance(exc, WebSocketDisconnect):
-                failed = True
+        # Monitor *all* critical tasks. Previously a failed send loop was
+        # unobserved while customers heard silence, and processing exceptions
+        # were ignored unless they happened to be WebSocketDisconnect.
+        tasks = {receive_task: "receive", processing_task: "process", send_task: "send", watchdog_task: "watchdog"}
+        done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        failed = _media_tasks_failed(session, tasks, done)
     except WebSocketDisconnect:
         failed = True
     finally:
-        was_first_close = session.close(failed=failed)
+        failed = failed or session.status == MediaSessionStatus.FAILED
+        session.close(failed=failed)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if session.tts_streaming_session is not None:
-            await session.tts_streaming_session.close()
+            try:
+                await asyncio.wait_for(session.tts_streaming_session.close(), timeout=1.0)
+            except Exception as exc:
+                log_event("tts_stream_close_failed", call_session_id=call_session_id,
+                          error_type=type(exc).__name__)
         await registry.remove(call_session_id)
-        if was_first_close and failed:
+        if failed:
+            # Also finalize when a child task already called close(failed=True).
+            # _finalize_call guards existing terminal rows against duplicates.
             async with workspace_scoped_session(workspace_id) as db:
                 from app.modules.live_call.service import _finalize_call
 

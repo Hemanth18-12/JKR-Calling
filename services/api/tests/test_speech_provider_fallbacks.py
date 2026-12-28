@@ -9,7 +9,8 @@ import httpx
 import pytest
 
 from app.config import Settings
-from app.live_providers import cartesia_tts, sarvam_stt, sarvam_tts
+from app.live_providers import cartesia_tts, sarvam_stt, sarvam_tts, tts_recovery
+from app.live_providers.speech_diagnostics import pcm_to_wav
 from app.live_providers._speech_common import select_tts_provider
 from app.modules.live_call import service
 from app.modules.live_call.transport import transitional_bridge
@@ -46,7 +47,7 @@ async def test_whisper_fallback_uses_language_hint_and_never_invents_confidence(
     assert "private transcript" not in caplog.text
 
 
-async def test_sarvam_success_without_transcript_falls_back_but_silence_does_not(monkeypatch):
+async def test_sarvam_success_with_missing_or_empty_transcript_falls_back(monkeypatch):
     monkeypatch.setattr(sarvam_stt, "openai_speech_key", lambda: "test-openai")
     calls = []
 
@@ -62,8 +63,11 @@ async def test_sarvam_success_without_transcript_falls_back_but_silence_does_not
     assert (await stt.transcribe(audio_bytes=WAV, language_code="en-IN")).text == "fallback"
     primary = {"transcript": ""}
     calls.clear()
-    assert (await stt.transcribe(audio_bytes=WAV, language_code="en-IN")).text == ""
-    assert len(calls) == 1
+    # Current provider-recovery behavior: the audio-quality gate rejects
+    # silence before STT; a blank transcript for a submitted turn is not
+    # a successful recognition and should try the configured alternate.
+    assert (await stt.transcribe(audio_bytes=WAV, language_code="en-IN")).text == "fallback"
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("provider", [sarvam_tts, cartesia_tts])
@@ -84,11 +88,11 @@ async def test_tts_multilingual_cleanup_and_audio_validation(monkeypatch, provid
                 return httpx.Response(200, json={"audios": [base64.b64encode(b"bad WAV").decode()]}, request=req)
             if "cartesia" in url:
                 return httpx.Response(200, content=b"bad WAV", request=req)
-            return httpx.Response(200, content=WAV, request=req)
+            return httpx.Response(200, content=PCM, request=req)
 
     monkeypatch.setattr(provider, "get_shared_http_client", Client)
     cls = sarvam_tts.SarvamTTS if provider is sarvam_tts else cartesia_tts.CartesiaTTS
-    assert await cls(api_key="test").synthesize(text=" AI assistant ", language_code=language) == WAV
+    assert await cls(api_key="test").synthesize(text=" AI assistant ", language_code=language) == pcm_to_wav(PCM)
     assert calls[0].get("text", calls[0].get("transcript")) == expected
     assert calls[1]["input"] == expected
 
@@ -141,7 +145,7 @@ async def test_bad_audio_from_batch_bridge_returns_failure_not_exception(monkeyp
         async def synthesize(self, **kwargs):
             return b"bad WAV"
 
-    monkeypatch.setattr(transitional_bridge, "SarvamTTS", Client)
+    monkeypatch.setattr(tts_recovery, "SarvamTTS", Client)
     assert await transitional_bridge.synthesize_for_stream(
         "hello", language_code="en-IN", speaker=None,
         settings=Settings(tts_provider="sarvam", sarvam_tts_api_key="test"),
@@ -159,7 +163,7 @@ async def test_audio_cache_write_failure_degrades_to_say(monkeypatch):
     async def fail(*args, **kwargs):
         raise OSError("read-only audio cache")
 
-    monkeypatch.setattr(service, "SarvamTTS", Client)
+    monkeypatch.setattr(tts_recovery, "SarvamTTS", Client)
     monkeypatch.setattr(service, "cache_audio", fail)
     assert await service._speak(
         "hello", language_code="en-IN", redis=None,

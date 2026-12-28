@@ -170,12 +170,12 @@ class _CapturingSarvamTTS:
     def __init__(self, **kwargs):
         _CapturingSarvamTTS.captured_kwargs = kwargs
 
-    async def synthesize(self, *, text, language_code):
+    async def synthesize(self, *, text, language_code, allow_openai_fallback=True):
         return b"fake-wav-bytes"
 
 
 async def test_speak_passes_the_resolved_speaker_through_to_sarvam_tts(monkeypatch):
-    monkeypatch.setattr(service, "SarvamTTS", _CapturingSarvamTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _CapturingSarvamTTS)
     settings = Settings(sarvam_tts_api_key="fake-key")
 
     kind, _content = await service._speak("hello", language_code="te-IN", settings=settings, redis=_FakeRedis(), speaker="shubh")
@@ -185,7 +185,7 @@ async def test_speak_passes_the_resolved_speaker_through_to_sarvam_tts(monkeypat
 
 async def test_speak_omits_speaker_kwarg_entirely_when_none(monkeypatch):
     # None must mean "let SarvamTTS use its own default" — not "speaker=None".
-    monkeypatch.setattr(service, "SarvamTTS", _CapturingSarvamTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _CapturingSarvamTTS)
     settings = Settings(sarvam_tts_api_key="fake-key")
 
     await service._speak("hello", language_code="te-IN", settings=settings, redis=_FakeRedis(), speaker=None)
@@ -197,7 +197,7 @@ async def test_speak_passes_the_resolved_pace_through_to_sarvam_tts(monkeypatch)
     # cached in Redis state but never actually reached SarvamTTS — a
     # configured VoicePersona.speaking_speed had zero effect on this
     # transport. See docs/STAGE2_REAL_CALL_FIXES.md.
-    monkeypatch.setattr(service, "SarvamTTS", _CapturingSarvamTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _CapturingSarvamTTS)
     settings = Settings(sarvam_tts_api_key="fake-key")
 
     await service._speak("hello", language_code="te-IN", settings=settings, redis=_FakeRedis(), speaker="shubh", pace=1.4)
@@ -205,7 +205,7 @@ async def test_speak_passes_the_resolved_pace_through_to_sarvam_tts(monkeypatch)
 
 
 async def test_speak_defaults_pace_to_natural_speed_when_omitted(monkeypatch):
-    monkeypatch.setattr(service, "SarvamTTS", _CapturingSarvamTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _CapturingSarvamTTS)
     settings = Settings(sarvam_tts_api_key="fake-key")
 
     await service._speak("hello", language_code="te-IN", settings=settings, redis=_FakeRedis())

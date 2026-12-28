@@ -2,25 +2,35 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 from app.live_providers._speech_common import select_tts_provider
 from app.live_providers.cartesia_tts import CartesiaTTS, _fallback_synthesize_openai
 from app.live_providers.sarvam_tts import SarvamTTS
 from app.live_providers.speech_diagnostics import log_provider_failure
+from app.live_providers.speech_deadline import SpeechDeadline
 
 logger = logging.getLogger(__name__)
 
 
-async def try_speech_routes(routes: list[tuple[str, Callable[[], Awaitable[bytes | None]]]]) -> bytes:
-    for name, invoke in routes:
+async def try_speech_routes(
+    routes: list[tuple[str, Callable[[], Awaitable[bytes | None]]]], *,
+    deadline: SpeechDeadline | None = None,
+) -> bytes:
+    budget = deadline or SpeechDeadline()
+    for index, (name, invoke) in enumerate(routes):
+        started = time.monotonic()
         try:
-            audio = await invoke()
+            audio = await budget.run(invoke, has_alternate=index < len(routes) - 1)
             if audio:
-                logger.info("Speech route succeeded: %s", name)
+                logger.info("Speech route succeeded: %s elapsed_ms=%d", name,
+                            int((time.monotonic() - started) * 1000))
                 return audio
         except Exception as exc:
             log_provider_failure(logger, name, exc)
+        logger.info("Speech route unavailable: %s elapsed_ms=%d", name,
+                    int((time.monotonic() - started) * 1000))
     raise RuntimeError("All configured speech synthesis routes failed")
 
 

@@ -58,7 +58,7 @@ class _FakeTTS:
     def __init__(self, *, api_key: str, **kwargs):
         pass
 
-    async def synthesize(self, *, text: str, language_code: str) -> bytes:
+    async def synthesize(self, *, text: str, language_code: str, allow_openai_fallback: bool = True) -> bytes:
         import io
         import wave
 
@@ -262,7 +262,7 @@ async def _delete_redis_key(redis_state_token: str) -> None:
 
 def test_hybrid_mode_coalesces_thinking_pause_into_one_engine_invocation(monkeypatch):
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTTTwoFragments)
-    monkeypatch.setattr("app.modules.live_call.transport.transitional_bridge.SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
     monkeypatch.setenv("STT_MODE", "streaming")
@@ -334,7 +334,7 @@ def test_provider_mode_default_is_unaffected_by_p4(monkeypatch):
     """TURN_DETECTION_MODE unset -> "provider" -> byte-behavior-identical
     to pre-P4: a single final commits immediately, same as P3."""
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTTSingleFinal)
-    monkeypatch.setattr("app.modules.live_call.transport.transitional_bridge.SarvamTTS", _FakeTTS)
+    monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
     monkeypatch.setenv("STT_MODE", "streaming")
