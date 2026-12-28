@@ -1,0 +1,265 @@
+"""Notification regression tests; no live provider, database or customer traffic."""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from jkr_db import appointment_notifications as notifications
+from jkr_db import pipeline, tools_engine
+from jkr_db.models.tools import Appointment, FollowUpTask
+
+_SID = "HX" + "1" * 32
+
+
+@pytest.fixture
+def appointment():
+    return Appointment(
+        id=uuid.uuid4(), workspace_id=uuid.uuid4(), contact_id=uuid.uuid4(),
+        call_session_id=uuid.uuid4(), status="scheduled",
+        scheduled_for=datetime(2027, 1, 3, 20, 30, tzinfo=UTC),
+        duration_minutes=45, location="Clinic\nReception",
+    )
+
+
+@pytest.fixture
+def workspace(appointment):
+    return SimpleNamespace(id=appointment.workspace_id, timezone="Asia/Kolkata",
+                           name="Example Practice", default_language="en-IN")
+
+
+@pytest.fixture
+def twilio(monkeypatch):
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "fake-test-only")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "fake-test-only")
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "+15005550006")
+    monkeypatch.setenv("TWILIO_FROM_NUMBER", "+15005550006")
+    monkeypatch.delenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID", raising=False)
+    monkeypatch.delenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", raising=False)
+    monkeypatch.delenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE", raising=False)
+    monkeypatch.delenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_HI", raising=False)
+    client = AsyncMock()
+    client.post = AsyncMock()
+    manager = AsyncMock()
+    manager.__aenter__.return_value = client
+    factory = MagicMock(return_value=manager)
+    monkeypatch.setattr(tools_engine.httpx, "AsyncClient", factory)
+    return client.post
+
+
+def _result(value):
+    response = MagicMock()
+    response.scalar_one_or_none.return_value = value
+    return response
+
+
+def _response(http_status, **body):
+    return httpx.Response(http_status, json=body)
+
+
+def test_template_sees_workspace_local_date_and_time(monkeypatch, appointment, workspace):
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", _SID)
+    msg = notifications.build_appointment_confirmation(appointment, workspace)
+    assert msg["content_sid"] == _SID
+    assert msg["content_variables"] == {
+        "1": "Example Practice", "2": "04-01-2027", "3": "02:00 AM IST",
+        "4": "Clinic Reception",
+    }
+    assert "04-01-2027" in msg["body"] and "02:00 AM IST" in msg["body"]
+
+
+@pytest.mark.parametrize("language,word", [("te-IN", "అపాయింట్"), ("hi-IN", "अपॉइंटमेंट")])
+def test_configured_language_template(monkeypatch, appointment, workspace, language, word):
+    family = language[:2]
+    monkeypatch.setenv(f"TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_{family.upper()}", _SID)
+    msg = notifications.build_appointment_confirmation(appointment, workspace, language=language)
+    assert msg["template_language"] == family
+    assert word in msg["body"]
+
+
+def test_missing_local_template_falls_back_to_configured_english(monkeypatch, appointment, workspace):
+    monkeypatch.delenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE", raising=False)
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", _SID)
+    msg = notifications.build_appointment_confirmation(appointment, workspace, language="te-IN")
+    assert msg["template_language"] == "en"
+    assert msg["content_sid"] == _SID
+
+
+def test_cancelled_appointment_is_not_a_confirmation(appointment, workspace):
+    appointment.status = "cancelled"
+    with pytest.raises(ValueError, match="not confirmed"):
+        notifications.build_appointment_confirmation(appointment, workspace)
+
+
+@pytest.mark.asyncio
+async def test_twilio_content_template_not_body_and_pending_is_not_sent(twilio):
+    twilio.return_value = _response(201, sid="SMfake", status="queued")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Saved locally",
+        media_url="https://example.invalid/appointment.ics", content_sid=_SID,
+        content_variables={"1": "Test", "2": "04-01-2027"}, require_template=True,
+    )
+    assert result == ("submitted", "SMfake", None)
+    data = twilio.await_args.kwargs["data"]
+    assert data["From"] == "whatsapp:+15005550006"
+    assert data["To"] == "whatsapp:+919876543210"
+    assert data["ContentSid"] == _SID
+    assert json.loads(data["ContentVariables"]) == {"1": "Test", "2": "04-01-2027"}
+    assert "Body" not in data and "MediaUrl" not in data
+
+
+@pytest.mark.asyncio
+async def test_no_approved_template_no_provider_traffic(twilio):
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test", require_template=True,
+    )
+    assert result[0] == "failed" and "approved" in result[2]
+    twilio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_failure_does_not_send_sms_fallback(twilio):
+    twilio.return_value = _response(400, code=63016, message="provider body must not be surfaced")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test",
+    )
+    assert result[0] == "failed"
+    assert "approved template" in result[2]
+    assert twilio.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_claimed_success_without_sid_is_failed(twilio):
+    twilio.return_value = _response(201, status="sent")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test",
+    )
+    assert result[0] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_provider_undelivered_is_not_success(twilio):
+    twilio.return_value = _response(201, sid="SMfake", status="undelivered")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test",
+    )
+    assert result[0] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_simulation_never_contacts_twilio_even_if_credentials_configured(twilio):
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test", simulate=True,
+    )
+    assert result[0] == "mock_sent"
+    twilio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_credentials_are_failure_not_fake_success(monkeypatch, twilio):
+    monkeypatch.delenv("TWILIO_AUTH_TOKEN")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test",
+    )
+    assert result[0] == "failed"
+    twilio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_contact_opt_in_not_inferred_from_general_consent(monkeypatch, appointment, twilio):
+    db = AsyncMock()
+    contact = SimpleNamespace(phone_e164="+919876543210", is_suppressed=False, consent_status="granted")
+    db.execute.side_effect = [_result(contact), _result(None), _result(None)]
+    result = await tools_engine._run_send_message(
+        db, channel="whatsapp", workspace_id=appointment.workspace_id,
+        contact_id=appointment.contact_id, tool_input={"appointment_id": str(appointment.id)},
+    )
+    assert result["status"] == "failed" and "WhatsApp opt-in" in result["error"]
+    twilio.assert_not_awaited()
+    consent_stmt = str(db.execute.await_args.args[0])
+    assert "revoked_at IS NULL" in consent_stmt and "expires_at" in consent_stmt
+    assert "consent_events.source" in consent_stmt
+
+
+@pytest.mark.asyncio
+async def test_contact_suppression_checked_fresh(monkeypatch, appointment, twilio):
+    db = AsyncMock()
+    contact = SimpleNamespace(phone_e164="+919876543210", is_suppressed=False, consent_status="granted")
+    db.execute.side_effect = [_result(contact), _result(uuid.uuid4())]
+    result = await tools_engine._run_send_message(
+        db, channel="whatsapp", workspace_id=appointment.workspace_id,
+        contact_id=appointment.contact_id, tool_input={"appointment_id": str(appointment.id)},
+    )
+    assert result["status"] == "failed" and "suppression" in result["error"]
+    twilio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mock_call_tool_forces_simulation(monkeypatch, appointment):
+    db = AsyncMock()
+    db.execute.return_value = _result(SimpleNamespace(contact_id=appointment.contact_id, is_mock=True))
+    send = AsyncMock(return_value={"status": "mock_sent"})
+    monkeypatch.setattr(tools_engine, "_run_send_message", send)
+    await tools_engine._dispatch(
+        db, tool_name="send_whatsapp", workspace_id=appointment.workspace_id,
+        contact_id=appointment.contact_id, call_session_id=appointment.call_session_id,
+        tool_input={"body": "Test", "simulate": False},
+    )
+    assert send.await_args.kwargs["tool_input"]["simulate"] is True
+
+
+@pytest.mark.asyncio
+async def test_confirmation_uses_stable_id_and_agent_permission(monkeypatch, appointment):
+    execute = AsyncMock()
+    monkeypatch.setattr(tools_engine, "execute_tool", execute)
+    agent = uuid.uuid4()
+    db = AsyncMock()
+    for _ in range(2):
+        await notifications.send_appointment_confirmation(db, appointment=appointment, agent_version_id=agent)
+    first, second = execute.await_args_list
+    assert first.kwargs["idempotency_key"] == second.kwargs["idempotency_key"]
+    assert first.kwargs["agent_version_id"] == agent
+    assert first.kwargs["tool_name"] == "send_whatsapp"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,task_status", [("submitted", "pending"), ("mock_sent", "pending"), ("sent", "sent"), ("failed", "failed")])
+async def test_followup_uses_real_slot_and_accurate_status(monkeypatch, appointment, workspace, status, task_status):
+    db = AsyncMock()
+    db.execute.side_effect = [_result(appointment), _result(workspace)]
+    send = AsyncMock(return_value=SimpleNamespace(
+        status="failed" if status == "failed" else "succeeded",
+        output={"status": status, "provider_message_id": "SMfake"}, error=None,
+    ))
+    monkeypatch.setattr(pipeline, "send_appointment_confirmation", send)
+    task = FollowUpTask(id=uuid.uuid4(), workspace_id=workspace.id,
+                        contact_id=appointment.contact_id, call_session_id=appointment.call_session_id,
+                        channel="whatsapp", status="pending", payload={})
+    agent = uuid.uuid4()
+    await pipeline._dispatch_follow_up(db, workspace_id=workspace.id, follow_up_task=task,
+                                       category="appointment_booked", agent_version_id=agent, simulate=True)
+    assert task.status == task_status
+    assert task.payload["appointment_id"] == str(appointment.id)
+    assert "20270103T203000Z/20270103T211500Z" in task.payload["google_calendar_url"]
+    assert send.await_args.kwargs["agent_version_id"] == agent
+    assert send.await_args.kwargs["simulate"] is True
+
+
+@pytest.mark.asyncio
+async def test_followup_missing_booked_slot_never_sends(monkeypatch, appointment):
+    db = AsyncMock()
+    db.execute.return_value = _result(None)
+    send = AsyncMock()
+    monkeypatch.setattr(pipeline, "send_appointment_confirmation", send)
+    task = FollowUpTask(id=uuid.uuid4(), workspace_id=appointment.workspace_id,
+                        contact_id=appointment.contact_id, call_session_id=appointment.call_session_id,
+                        channel="whatsapp", status="pending", payload={})
+    await pipeline._dispatch_follow_up(db, workspace_id=appointment.workspace_id,
+                                       follow_up_task=task, category="appointment_booked")
+    assert task.status == "failed"
+    send.assert_not_awaited()
