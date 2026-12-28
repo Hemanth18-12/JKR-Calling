@@ -223,19 +223,9 @@ async def _speak(
     if not text:
         return ("say", "")
     try:
-        if select_tts_provider(settings) == "cartesia":
-            tts = CartesiaTTS(
-                api_key=settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", ""),
-                pace=pace,
-                model=getattr(settings, "cartesia_model", "sonic-3.6"),
-                **({"speaker": speaker} if speaker else {}),
-            )
-        else:
-            tts = SarvamTTS(
-                api_key=settings.sarvam_tts_api_key or settings.sarvam_api_key, pace=pace,
-                **({"speaker": speaker} if speaker else {}),
-            )
-        audio_bytes = await tts.synthesize(text=text, language_code=language_code)
+        from app.live_providers.tts_recovery import synthesize_with_recovery
+        audio_bytes = await synthesize_with_recovery(text=text, language_code=language_code,
+                                                     settings=settings, speaker=speaker, pace=pace)
         audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
     except Exception as exc:  # provider failure must not silently read Telugu/Hindi using an English voice
         logger.warning("Live TTS failed for %s (%s)", language_code, type(exc).__name__)
