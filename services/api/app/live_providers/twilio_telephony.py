@@ -4,6 +4,7 @@ and validating that inbound webhook requests actually came from Twilio.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -59,10 +60,20 @@ async def fetch_recording(*, account_sid: str, auth_token: str, recording_url: s
     and the plain RecordingUrl Twilio posts back needs a format suffix
     appended to fetch actual audio rather than the resource's JSON metadata."""
     url = recording_url if recording_url.endswith(".wav") else f"{recording_url}.wav"
-    async with httpx.AsyncClient(timeout=25.0, auth=(account_sid, auth_token), follow_redirects=True) as client:
-        response = await client.get(url)
-    response.raise_for_status()
-    return response.content
+    # The Record callback can arrive before the audio resource is ready.
+    async with httpx.AsyncClient(timeout=5.0, auth=(account_sid, auth_token), follow_redirects=True) as client:
+        for attempt in range(3):
+            try:
+                response = await client.get(url)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt == 2:
+                    raise
+            else:
+                if response.status_code not in {404, 409, 425, 429, 500, 502, 503, 504} or attempt == 2:
+                    response.raise_for_status()
+                    return response.content
+            await asyncio.sleep(0.2 * (attempt + 1))
+    raise RuntimeError("Recording download failed")
 
 
 def validate_twilio_signature(*, auth_token: str, url: str, params: dict[str, str], signature: str) -> bool:
