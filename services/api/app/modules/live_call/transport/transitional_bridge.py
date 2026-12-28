@@ -131,15 +131,9 @@ async def synthesize_for_stream(
     if not text:
         return None
     try:
-        if select_tts_provider(settings) == "cartesia":
-            tts = CartesiaTTS(
-                api_key=settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", ""),
-                model=getattr(settings, "cartesia_model", "sonic-3.6"),
-                **({"speaker": speaker} if speaker else {}),
-            )
-        else:
-            tts = SarvamTTS(api_key=settings.sarvam_tts_api_key or settings.sarvam_api_key, **({"speaker": speaker} if speaker else {}))
-        wav_bytes = await tts.synthesize(text=text, language_code=language_code)
+        from app.live_providers.tts_recovery import synthesize_with_recovery
+        wav_bytes = await synthesize_with_recovery(text=text, language_code=language_code,
+                                                  settings=settings, speaker=speaker)
         pcm16_bytes, sample_rate, _channels = wav_bytes_to_pcm16(wav_bytes)
         if not pcm16_bytes:
             return None
