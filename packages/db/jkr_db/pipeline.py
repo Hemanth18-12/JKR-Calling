@@ -300,14 +300,17 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
         "quality": quality,
     }
 
-    storage_rec_key = f"recordings/{workspace_id}/{call_id}.wav"
+    storage_rec_key = None
     try:
-        call_dur = max(call_session.duration_seconds or 15, 3)
-        audio_wav = generate_synthesized_call_audio(duration_seconds=call_dur)
-        storage_rec_key = upload_call_recording(workspace_id, call_id, audio_wav, format="wav")
-        upload_call_transcript(workspace_id, call_id, transcript_payload)
+        import asyncio
+        # Never publish synthetic tones as a recording of a real call.
+        if call_session.is_mock:
+            call_dur = max(call_session.duration_seconds or 15, 3)
+            audio_wav = await asyncio.to_thread(generate_synthesized_call_audio, duration_seconds=call_dur)
+            storage_rec_key = await asyncio.to_thread(upload_call_recording, workspace_id, call_id, audio_wav, format="wav")
+        await asyncio.to_thread(upload_call_transcript, workspace_id, call_id, transcript_payload)
     except Exception as exc:
-        logger.warning("MinIO recording/transcript persistence error for call %s: %s", call_id, exc)
+        logger.warning("Optional object-storage persistence failed (%s)", type(exc).__name__)
 
     existing_transcript = await db.execute(select(CallTranscript).where(CallTranscript.call_session_id == call_id))
     if existing_transcript.scalar_one_or_none() is None:
@@ -322,7 +325,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
         )
 
     existing_rec = await db.execute(select(CallRecording).where(CallRecording.call_session_id == call_id))
-    if existing_rec.scalar_one_or_none() is None:
+    if storage_rec_key and existing_rec.scalar_one_or_none() is None:
         db.add(
             CallRecording(
                 workspace_id=workspace_id,
