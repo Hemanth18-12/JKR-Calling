@@ -12,6 +12,11 @@ a real phone call.
   remain; the final route can use the remaining budget. External call
   cancellation propagates, and calls are not raced against one another,
   avoiding intentionally duplicated billable requests.
+- Streaming STT opening/reconnect waits are bounded to 2.5 seconds per
+  handshake and six seconds per outage, including retry backoff. Missing
+  STT credentials immediately follow the configured batch/stop policy.
+  The call-start configuration guard prevents dialing when no recognized
+  speech route is configured; configuration presence is not provider health.
 - A streaming TTS connection that takes over three seconds to establish
   falls back to batch. A reply with no audio after three seconds of
   waiting after flush fails over rather than waiting the entire existing

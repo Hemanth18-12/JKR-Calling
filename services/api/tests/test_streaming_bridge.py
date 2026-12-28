@@ -143,7 +143,7 @@ async def test_run_streaming_turn_loop_gives_up_and_closes_session_on_fail_polic
     session.transition_to(MediaSessionStatus.CONNECTED)
     session.transition_to(MediaSessionStatus.STREAMING)
 
-    settings = Settings(stt_stream_failure_policy="fail")
+    settings = Settings(stt_stream_failure_policy="fail", sarvam_api_key="synthetic-test-key")
     fell_back = await streaming_bridge.run_streaming_turn_loop(
         session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
         redis_state={"recent_turns": []}, settings=settings, redis=None, redis_state_token="tok",
@@ -164,7 +164,7 @@ async def test_run_streaming_turn_loop_falls_back_to_batch_on_batch_next_turn_po
     session.transition_to(MediaSessionStatus.CONNECTED)
     session.transition_to(MediaSessionStatus.STREAMING)
 
-    settings = Settings(stt_stream_failure_policy="batch_next_turn")
+    settings = Settings(stt_stream_failure_policy="batch_next_turn", sarvam_api_key="synthetic-test-key")
     fell_back = await streaming_bridge.run_streaming_turn_loop(
         session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
         redis_state={"recent_turns": []}, settings=settings, redis=None, redis_state_token="tok",
@@ -173,3 +173,82 @@ async def test_run_streaming_turn_loop_falls_back_to_batch_on_batch_next_turn_po
     assert fell_back is True
     # session itself is left open — the caller (_processing_loop) continues on the batch path
     assert session.is_closed is False
+
+
+async def test_missing_streaming_key_immediate_fallback(monkeypatch):
+    from unittest.mock import Mock
+    constructor = Mock(side_effect=AssertionError("should not attempt a connection"))
+    monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", constructor)
+    events = []
+    async def persist(**kwargs):
+        events.append(kwargs)
+    monkeypatch.setattr(streaming_bridge, "_persist_stt_lifecycle_event", persist)
+    session = _session()
+    settings = Settings(_env_file=None, stt_stream_failure_policy="batch_next_turn", sarvam_api_key="", sarvam_tts_api_key="")
+    assert await streaming_bridge.run_streaming_turn_loop(
+        session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
+        redis_state={}, settings=settings, redis=None, redis_state_token="tok", language_code="te-IN", tts_speaker=None,
+    ) is True
+    constructor.assert_not_called()
+    assert events[-1]["payload"]["reason"] == "missing_streaming_credentials"
+
+
+async def test_streaming_constructor_exception_respects_failure_policy(monkeypatch):
+    from unittest.mock import Mock
+    monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", Mock(side_effect=ValueError("synthetic invalid provider config")))
+    monkeypatch.setattr(streaming_bridge, "_RECONNECT_BACKOFF_SECONDS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(streaming_bridge, "_persist_stt_lifecycle_event", _noop_persist_stt_lifecycle_event)
+    session = _session()
+    settings = Settings(_env_file=None, stt_stream_failure_policy="batch_next_turn", sarvam_api_key="synthetic-test-key")
+    assert await streaming_bridge.run_streaming_turn_loop(
+        session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
+        redis_state={}, settings=settings, redis=None, redis_state_token="tok", language_code="hi-IN", tts_speaker=None,
+    ) is True
+
+
+async def test_slow_streaming_connects_have_bounded_outage_budget(monkeypatch):
+    import asyncio
+    class Slow:
+        def __init__(self, **kwargs):
+            pass
+        async def connect(self):
+            await asyncio.sleep(10)
+    monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", Slow)
+    monkeypatch.setattr(streaming_bridge, "STT_CONNECT_ATTEMPT_SECONDS", .03)
+    monkeypatch.setattr(streaming_bridge, "STT_CONNECT_OUTAGE_SECONDS", .08)
+    monkeypatch.setattr(streaming_bridge, "_RECONNECT_BACKOFF_SECONDS", (.01, .01, .01))
+    events = []
+    async def persist(**kwargs):
+        events.append(kwargs)
+    monkeypatch.setattr(streaming_bridge, "_persist_stt_lifecycle_event", persist)
+    settings = Settings(_env_file=None, stt_stream_failure_policy="batch_next_turn", sarvam_api_key="synthetic-test-key")
+    start = time.monotonic()
+    assert await asyncio.wait_for(streaming_bridge.run_streaming_turn_loop(
+        _session(), workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
+        redis_state={}, settings=settings, redis=None, redis_state_token="tok", language_code="en-IN", tts_speaker=None,
+    ), timeout=1) is True
+    assert time.monotonic() - start < 1
+    assert events[-1]["payload"]["reason"] == "connect_budget_exhausted"
+
+
+async def test_streaming_connect_cancellation_propagates(monkeypatch):
+    import asyncio
+    import pytest
+    connecting = asyncio.Event()
+    class Slow:
+        def __init__(self, **kwargs):
+            pass
+        async def connect(self):
+            connecting.set()
+            await asyncio.sleep(10)
+    monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", Slow)
+    monkeypatch.setattr(streaming_bridge, "_persist_stt_lifecycle_event", _noop_persist_stt_lifecycle_event)
+    settings = Settings(_env_file=None, stt_stream_failure_policy="batch_next_turn", sarvam_api_key="synthetic-test-key")
+    task = asyncio.create_task(streaming_bridge.run_streaming_turn_loop(
+        _session(), workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(), agent_id=None,
+        redis_state={}, settings=settings, redis=None, redis_state_token="tok", language_code="en-IN", tts_speaker=None,
+    ))
+    await asyncio.wait_for(connecting.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

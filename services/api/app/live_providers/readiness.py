@@ -1,0 +1,114 @@
+"""Configuration-only live voice readiness. Never contacts a provider.
+
+A configured route is *not* a healthy or authenticated provider. This
+module also supplies the pre-dial guard so impossible speech setups are
+rejected before a recipient's number is dialed.
+"""
+from __future__ import annotations
+
+import ipaddress
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from app.config import Settings
+from app.live_providers._speech_common import select_tts_provider
+
+
+@dataclass(frozen=True)
+class VoiceReadiness:
+    transport: str
+    stt_mode: str
+    tts_mode: str
+    stt_routes: tuple[str, ...]
+    tts_routes: tuple[str, ...]
+    speech_blockers: tuple[str, ...]
+    call_blockers: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+    @property
+    def ready(self) -> bool:
+        return not (self.speech_blockers or self.call_blockers)
+
+
+def _present(value: str) -> bool:
+    return bool(value and value.strip())
+
+
+def _https_callback_configured(url: str) -> bool:
+    """Reject clearly unusable callbacks; never resolves or contacts a host."""
+    try:
+        parsed = urlsplit(url.strip())
+        host = parsed.hostname
+        _ = parsed.port  # reject malformed/out-of-range ports
+        if parsed.scheme != "https" or not host or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return False
+        if host == "localhost" or host.endswith(".localhost"):
+            return False
+        try:
+            return ipaddress.ip_address(host).is_global
+        except ValueError:
+            return "." in host  # The hostname still needs a real external reachability check.
+    except ValueError:
+        return False
+
+
+def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadiness:
+    sarvam = _present(settings.sarvam_api_key) or _present(settings.sarvam_tts_api_key)
+    cartesia = _present(settings.cartesia_api_key)
+    openai = _present(settings.openai_api_key)
+    tts_primary = select_tts_provider(settings)
+    tts_routes = [route for route in (tts_primary, "sarvam" if tts_primary == "cartesia" else "cartesia")
+                  if (route == "sarvam" and sarvam) or (route == "cartesia" and cartesia)]
+    if openai:
+        tts_routes.append("openai")
+    speech_blockers: list[str] = []
+    call_blockers: list[str] = []
+    warnings: list[str] = []
+    if settings.effective_stt_mode == "streaming":
+        stt_routes = ["sarvam_streaming"] if sarvam else []
+        if settings.stt_stream_failure_policy == "batch_next_turn":
+            if sarvam:
+                stt_routes.append("sarvam_batch")
+            if openai:
+                stt_routes.append("openai_whisper")
+            if not sarvam and openai:
+                warnings.append("SARVAM_API_KEY is missing; streaming STT will immediately fall back to batch Whisper.")
+        elif not sarvam:
+            speech_blockers.append("Streaming STT requires SARVAM_API_KEY or SARVAM_TTS_API_KEY with its current failure policy.")
+    else:
+        stt_routes = (["sarvam_batch"] if sarvam else []) + (["openai_whisper"] if openai else [])
+    if not stt_routes and not speech_blockers:
+        speech_blockers.append("No speech recognition route: configure SARVAM_API_KEY or OPENAI_API_KEY.")
+
+    if not tts_routes:
+        if settings.twilio_voice_transport == "record" and language_code.lower().startswith("en"):
+            warnings.append("English Record mode can only use Twilio Say; natural provider speech is not configured.")
+        else:
+            speech_blockers.append("No speech synthesis route: configure SARVAM_TTS_API_KEY, SARVAM_API_KEY, CARTESIA_API_KEY or OPENAI_API_KEY.")
+    if settings.effective_tts_mode == "streaming" and not (sarvam or cartesia) and openai:
+        warnings.append("No native streaming TTS credential; batch OpenAI TTS is the available route.")
+    if not openai:
+        warnings.append("OPENAI_API_KEY is missing; general-purpose LLM responses may fall back to deterministic templates.")
+    if settings.twilio_voice_transport == "record":
+        warnings.append("Record mode adds endpointing and HTTP round trips; real-call latency target is unverified.")
+
+    if not settings.enable_live_calls:
+        call_blockers.append("ENABLE_LIVE_CALLS is disabled.")
+    if not settings.authorized_test_numbers_list:
+        call_blockers.append("AUTHORIZED_TEST_NUMBERS is empty.")
+    elif "*" in settings.authorized_test_numbers_list:
+        warnings.append("AUTHORIZED_TEST_NUMBERS contains a wildcard; use only consenting verified destination numbers for tests.")
+    for attribute, variable in (("twilio_account_sid", "TWILIO_ACCOUNT_SID"),
+                                ("twilio_auth_token", "TWILIO_AUTH_TOKEN"),
+                                ("twilio_from_number", "TWILIO_FROM_NUMBER")):
+        if not _present(getattr(settings, attribute)):
+            call_blockers.append(f"Missing {variable}.")
+    if not _https_callback_configured(settings.effective_public_webhook_base_url):
+        call_blockers.append("Configure an externally reachable HTTPS PUBLIC_WEBHOOK_BASE_URL (or API_BASE_URL).")
+    if settings.twilio_voice_transport not in {"record", "media_stream"}:
+        call_blockers.append("Unsupported TWILIO_VOICE_TRANSPORT; use record or media_stream.")
+    return VoiceReadiness(transport=settings.twilio_voice_transport,
+                          stt_mode=settings.effective_stt_mode, tts_mode=settings.effective_tts_mode,
+                          stt_routes=tuple(stt_routes), tts_routes=tuple(tts_routes),
+                          speech_blockers=tuple(speech_blockers), call_blockers=tuple(call_blockers),
+                          warnings=tuple(warnings))
