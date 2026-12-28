@@ -1,0 +1,102 @@
+"""One confirmation payload per persisted appointment, shared by booking paths."""
+from __future__ import annotations
+
+import os
+import uuid
+from datetime import UTC
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from jkr_db.models.tenancy import Workspace
+from jkr_db.models.tools import Appointment
+
+
+def _single_line(value: str) -> str:
+    # WhatsApp template variables must not contain newlines.
+    return " ".join(value.split())
+
+
+def build_appointment_confirmation(
+    appointment: Appointment, workspace: Workspace, *, language: str | None = None,
+) -> dict:
+    if appointment.status not in {"scheduled", "confirmed"} or not appointment.scheduled_for:
+        raise ValueError("Appointment is not confirmed")
+    scheduled = appointment.scheduled_for
+    if scheduled.tzinfo is None:
+        scheduled = scheduled.replace(tzinfo=UTC)
+    local_time = scheduled.astimezone(ZoneInfo(workspace.timezone))
+    language = (language or workspace.default_language or "en").lower().split("-")[0]
+    # Local-language templates are optional. Explicit English fallback is allowed
+    # only when an approved English template has actually been configured.
+    template_language = language if language in {"te", "hi"} else "en"
+    sid = os.getenv(f"TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_{template_language.upper()}", "").strip()
+    if not sid:
+        template_language = "en"
+        sid = (os.getenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN") or
+               os.getenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID") or "").strip()
+    name = _single_line(workspace.name)
+    date = local_time.strftime("%d-%m-%Y")
+    time = local_time.strftime("%I:%M %p %Z")
+    location = _single_line(appointment.location or {
+        "en": "Please confirm with our team",
+        "te": "దయచేసి మా బృందంతో నిర్ధారించుకోండి",
+        "hi": "कृपया हमारी टीम से पुष्टि करें",
+    }[template_language])
+    body = {
+        "te": f"{name} నుండి మీ అపాయింట్‌మెంట్ నిర్ధారించబడింది. తేదీ: {date}. సమయం: {time}. స్థలం: {location}. ధన్యవాదాలు.",
+        "hi": f"{name} की ओर से आपकी अपॉइंटमेंट की पुष्टि हो गई है। तारीख: {date}। समय: {time}। स्थान: {location}। धन्यवाद।",
+        "en": f"Your appointment with {name} is confirmed. Date: {date}. Time: {time}. Location: {location}. Thank you.",
+    }[template_language]
+    return {
+        "body": body,
+        "content_sid": sid,
+        "content_variables": {"1": name, "2": date, "3": time, "4": location},
+        "template_language": template_language,
+    }
+
+
+def appointment_calendar_links(appointment: Appointment, workspace: Workspace) -> dict:
+    """Calendar links for the operator's follow-up task, not extra messages."""
+    from jkr_db.calendar_invite import generate_google_calendar_url, signed_calendar_download_url
+
+    base = (os.getenv("API_BASE_URL") or os.getenv("NEXT_PUBLIC_API_URL") or "").rstrip("/")
+    secret = os.getenv("SESSION_SECRET")
+    links = {"google_calendar_url": generate_google_calendar_url(
+        summary=f"Appointment with {workspace.name}",
+        description="Confirmed appointment",
+        start_time=appointment.scheduled_for,
+        duration_minutes=appointment.duration_minutes or 30,
+        location=appointment.location or "",
+    )}
+    if base and secret:
+        links["ics_download_url"] = signed_calendar_download_url(
+            appointment_id=appointment.id, workspace_id=workspace.id,
+            api_base_url=base, secret=secret,
+        )
+    return links
+
+
+async def get_appointment_workspace(db: AsyncSession, workspace_id: uuid.UUID) -> Workspace:
+    workspace = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
+    if workspace is None:
+        raise ValueError("Appointment workspace not found")
+    return workspace
+
+
+async def send_appointment_confirmation(
+    db: AsyncSession, *, appointment: Appointment,
+    agent_version_id: uuid.UUID | None = None, simulate: bool = False,
+):
+    """Run the normal enabled-tool/consent path. Stable ID also covers replay."""
+    from jkr_db.tools_engine import execute_tool
+
+    # No fabricated customer destination or slot supplied by an LLM.
+    return await execute_tool(
+        db, workspace_id=appointment.workspace_id, tool_name="send_whatsapp",
+        tool_input={"appointment_id": str(appointment.id), "simulate": simulate},
+        idempotency_key=f"appointment-confirmation:{appointment.workspace_id}:{appointment.id}",
+        call_session_id=appointment.call_session_id, contact_id=appointment.contact_id,
+        agent_version_id=agent_version_id,
+    )
