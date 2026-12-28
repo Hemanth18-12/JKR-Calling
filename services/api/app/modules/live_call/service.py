@@ -235,8 +235,9 @@ async def _speak(
             )
         audio_bytes = await tts.synthesize(text=text, language_code=language_code)
         audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
-    except Exception:  # noqa: BLE001 — deliberately broad, see docstring (covers TTSNotConfiguredError too)
-        return ("say", text)
+    except Exception as exc:  # provider failure must not silently read Telugu/Hindi using an English voice
+        logger.warning("Live TTS failed for %s (%s)", language_code, type(exc).__name__)
+        return ("say", text if language_code.lower().startswith("en") else "Sorry, the voice system is having a technical problem.")
     return ("play", _audio_url(settings, audio_id))
 
 
@@ -523,7 +524,7 @@ def _twiml_speak_and_record(kind: str, content: str, *, action_url: str) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="30" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="trim-silence" playBeep="true"/>'
+        f'trim="do-not-trim" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">We did not catch a response. Thank you, goodbye.</Say><Hangup/></Response>'
     )
 
@@ -783,6 +784,8 @@ async def _finalize_call(
     conversation_state = call_session.state or {}
     category, lead_score = classify_provisional_outcome(conversation_state)
     objective_status = conversation_state.get("objective_status", "in_progress" if had_exchange else "abandoned")
+    if end_reason == "audio_input_failed" and category == "unreachable":
+        category, lead_score, objective_status = "needs_human", "not_qualified", "needs_human"
 
     existing_outcome = (await db.execute(select(CallOutcome).where(CallOutcome.call_session_id == call_session_id))).scalar_one_or_none()
     if existing_outcome is None:
