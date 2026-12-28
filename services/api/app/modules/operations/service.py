@@ -123,20 +123,33 @@ async def create_appointment(
     import logging, os
     logger = logging.getLogger(__name__)
 
+    from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
+    if scheduled_for.tzinfo is None or scheduled_for <= datetime.now(UTC):
+        raise HTTPException(400, "A future appointment date/time with timezone is required")
+    if not 1 <= duration_minutes <= 480:
+        raise HTTPException(400, "Appointment duration must be between 1 and 480 minutes")
     contact = None
     if contact_id is not None:
         res = await db.execute(select(Contact).where(Contact.id == contact_id, Contact.workspace_id == workspace_id))
         contact = res.scalar_one_or_none()
+        if contact is None:
+            raise HTTPException(404, "Contact not found in this workspace")
     elif phone:
+        try:
+            phone = normalize_e164(phone)
+        except InvalidPhoneNumberError:
+            raise HTTPException(400, "A valid phone number is required") from None
         res = await db.execute(select(Contact).where(Contact.workspace_id == workspace_id, Contact.phone_e164 == phone))
         contact = res.scalar_one_or_none()
 
     if contact is None:
+        if not phone:
+            raise HTTPException(400, "Choose a contact or provide a valid phone number")
         contact = Contact(
             workspace_id=workspace_id,
             full_name=customer_name or "New Customer",
-            phone_e164=phone or "+919876500000",
-            consent_status="granted",
+            phone_e164=phone,
+            consent_status="none",
         )
         db.add(contact)
         await db.flush()
@@ -227,43 +240,33 @@ async def create_appointment(
     except Exception as exc:
         logger.warning("Google Calendar 1-tap link generation failed: %s", exc)
 
-    # --- Trigger WhatsApp Confirmation Notification ---
+    # Same audited permission, recorded-opt-in and template checks as AI
+    # bookings. Creating an appointment is not proof of WhatsApp consent.
+    from jkr_db.appointment_notifications import appointment_calendar_links, get_appointment_workspace, send_appointment_confirmation
+    from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError
+    workspace = await get_appointment_workspace(db, workspace_id)
+    follow_up = FollowUpTask(
+        workspace_id=workspace_id, contact_id=contact_id,
+        channel="whatsapp", status="pending",
+        payload={"outcome_category": "appointment_booked", "appointment_id": str(appointment.id),
+                 **appointment_calendar_links(appointment, workspace)},
+    )
+    db.add(follow_up)
+    await db.flush()
     try:
-        from jkr_db.models.tenancy import Workspace
-        from jkr_db.models.tools import Message
-        from jkr_db.tools_engine import _run_send_message
-        ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
-        workspace = ws_res.scalar_one_or_none()
-        company_name = workspace.name if workspace else "Our Team"
-        tz_str = workspace.timezone if workspace else "Asia/Kolkata"
-        formatted_date = scheduled_for.strftime("%B %d, %Y")
-        formatted_time = scheduled_for.strftime("%I:%M %p")
-        whatsapp_body = (
-            f"Your appointment has been confirmed.\n"
-            f"Date: {formatted_date}\n"
-            f"Time: {formatted_time}\n"
-            f"Timezone: {tz_str}\n"
-            f"We look forward to speaking with you.\n"
-            f"{company_name}"
-        )
-        existing_msg = await db.execute(
-            select(Message).where(
-                Message.workspace_id == workspace_id,
-                Message.contact_id == contact_id,
-                Message.channel == "whatsapp",
-                Message.body == whatsapp_body,
-            ).limit(1)
-        )
-        if existing_msg.scalar_one_or_none() is None:
-            await _run_send_message(
-                db,
-                channel="whatsapp",
-                workspace_id=workspace_id,
-                contact_id=contact_id,
-                tool_input={"body": whatsapp_body},
-            )
-    except Exception as exc:
-        logger.warning("WhatsApp appointment confirmation dispatch failed: %s", exc)
+        execution = await send_appointment_confirmation(db, appointment=appointment)
+        out = execution.output or {}
+        delivery = out.get("status")
+        if execution.status == "succeeded" and delivery in {"sent", "submitted", "mock_sent"}:
+            follow_up.status = "sent" if delivery == "sent" else "pending"
+            follow_up.payload = {**follow_up.payload, "delivery_status": delivery,
+                                 "provider_message_id": out.get("provider_message_id")}
+        else:
+            follow_up.status = "failed"
+            follow_up.payload = {**follow_up.payload, "error": out.get("error") or execution.error or "Message not submitted"}
+    except (ToolNotDefinedError, ToolNotEnabledError) as exc:
+        follow_up.status = "failed"
+        follow_up.payload = {**follow_up.payload, "error": str(exc)}
 
     contact_name = contact.full_name if contact else (customer_name or "Customer")
     return {
@@ -360,4 +363,5 @@ async def get_appointment_ics(db: AsyncSession, *, appointment_id: uuid.UUID, wo
     )
     filename = f"appointment-{str(apt.id)[:8]}.ics"
     return ics_content, filename
+
 
