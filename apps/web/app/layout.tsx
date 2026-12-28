@@ -1,7 +1,7 @@
 import "@jkr/ui/styles.css";
 import "./globals.css";
 
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import {
   Outfit,
   Plus_Jakarta_Sans,
@@ -11,6 +11,7 @@ import {
 } from "next/font/google";
 
 import { Providers } from "./providers";
+import { PwaProvider } from "@/components/pwa-provider";
 
 const outfit = Outfit({
   subsets: ["latin"],
@@ -49,6 +50,19 @@ export const metadata: Metadata = {
   description:
     "Multilingual AI revenue agent platform for India. Makes and receives calls in Telugu, Hindi, and English. Qualifies leads, books appointments, and proves it worked.",
   keywords: ["AI calling", "multilingual", "Telugu", "Hindi", "India", "lead qualification"],
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: [{ url: "/icons/jkr-192.png", sizes: "192x192", type: "image/png" }],
+    apple: [{ url: "/icons/jkr-apple-180.png", sizes: "180x180", type: "image/png" }],
+  },
+  appleWebApp: { capable: true, title: "JKR Calling", statusBarStyle: "black-translucent" },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#06080d",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -67,7 +81,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         />
       </head>
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
-        <Providers>{children}</Providers>
+        <Providers><PwaProvider>{children}</PwaProvider></Providers>
       </body>
     </html>
   );

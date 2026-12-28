@@ -36,6 +36,7 @@ import { FaqChatbox } from "./faq-chatbox";
 import { GuidedTourProvider, GuidedTourPlayer, StartTourButton } from "./guided-tour";
 import { PendingInvitationsBanner } from "./pending-invitations-banner";
 import { ThemeToggle } from "./theme-toggle";
+import { InstallAppButton } from "./pwa-provider";
 
 interface NavItem {
   label: string;
@@ -180,7 +181,7 @@ export function AppShell({
 
   return (
     <GuidedTourProvider>
-      <div className="relative flex min-h-screen bg-background overflow-x-hidden">
+      <div className="jkr-app-shell relative flex min-h-screen bg-background overflow-x-hidden">
         {/* Sleek Dark Obsidian Ambient Lighting Backdrop */}
         <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none" aria-hidden="true">
           {/* Electric Indigo & Violet Ambient Nebula (Top-Right) */}
@@ -293,6 +294,7 @@ export function AppShell({
           {/* Persistent Sidebar Coin Runway & User Footer */}
           {!collapsed ? (
             <div className="border-t border-border p-2.5 space-y-2">
+              <InstallAppButton className="w-full" />
               <Link
                 href="/app/billing"
                 className="flex items-center justify-between rounded-lg border border-border/80 bg-surface-raised px-2.5 py-1.5 text-xs transition-colors hover:border-primary/40"
@@ -341,7 +343,7 @@ export function AppShell({
                 animate={{ x: 0 }}
                 exit={{ x: "-100%" }}
                 transition={{ type: "spring", damping: 25, stiffness: 250 }}
-                className="relative w-72 max-w-[80vw] bg-surface border-r border-border h-full flex flex-col z-10"
+                className="jkr-mobile-drawer relative w-72 max-w-[80vw] bg-surface border-r border-border h-full flex flex-col z-10"
               >
                 <div className="flex h-14 items-center justify-between border-b border-border px-4">
                   <Link href="/app/dashboard" className="flex items-center gap-2">
@@ -387,7 +389,8 @@ export function AppShell({
                   ))}
                 </nav>
 
-                <div className="border-t border-border p-3">
+                <div className="border-t border-border p-3 space-y-2">
+                  <InstallAppButton className="w-full" />
                   <Button variant="outline" size="sm" onClick={handleLogout} className="w-full text-xs">
                     Log out
                   </Button>
@@ -400,13 +403,13 @@ export function AppShell({
         {/* Main Content Area */}
         <div className="relative flex flex-1 flex-col min-w-0">
           {/* Top Header */}
-          <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-surface/80 px-3 sm:px-6 backdrop-blur-xl shadow-2xs">
+          <header className="jkr-mobile-header sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-surface/80 px-3 sm:px-6 backdrop-blur-xl shadow-2xs">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               {/* Mobile Menu Button */}
               <button
                 type="button"
                 onClick={() => setMobileDrawerOpen(true)}
-                className="md:hidden flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground hover:text-foreground"
+                className="md:hidden flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border bg-surface text-muted-foreground hover:text-foreground"
                 aria-label="Open navigation menu"
               >
                 <Menu className="h-4 w-4" />
@@ -443,7 +446,7 @@ export function AppShell({
               {/* Workspace Selector */}
               {workspaces.length > 0 ? (
                 <select
-                  className="rounded-lg border border-border/80 bg-surface px-2.5 py-1 text-xs text-foreground transition-colors hover:border-primary/40 focus:outline-none focus:ring-1 focus:ring-primary/40 font-medium"
+                  className="min-w-0 max-w-[34vw] rounded-lg border border-border/80 bg-surface px-2.5 py-1 text-xs text-foreground transition-colors hover:border-primary/40 focus:outline-none focus:ring-1 focus:ring-primary/40 font-medium"
                   value={activeWorkspace?.id ?? ""}
                   onChange={(e) => handleSwitchWorkspace(e.target.value)}
                 >
@@ -504,7 +507,7 @@ export function AppShell({
           <PendingInvitationsBanner />
 
           {/* Page Content with padding bottom reserve for mobile tab bar */}
-          <main className="relative z-10 flex-1 overflow-y-auto pb-20 md:pb-8">
+          <main className="jkr-app-main relative z-10 flex-1 overflow-y-auto pb-20 md:pb-8">
             <motion.div
               key={pathname}
               initial={{ opacity: 0, y: 4 }}
@@ -526,7 +529,7 @@ export function AppShell({
         {/* Mobile Bottom Tab Bar */}
         <nav
           aria-label="Mobile Navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 border-t border-border/80 backdrop-blur-md px-2 py-1.5 flex items-center justify-around"
+          className="jkr-mobile-nav md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface/95 border-t border-border/80 backdrop-blur-md px-2 py-1.5 flex items-center justify-around"
         >
           {MOBILE_NAV_TABS.map((tab) => {
             const active = pathname === tab.href || (tab.href !== "/app/dashboard" && pathname?.startsWith(`${tab.href}/`));
@@ -535,7 +538,8 @@ export function AppShell({
               <Link
                 key={tab.href}
                 href={tab.href as never}
-                className={`flex flex-col items-center gap-1 py-1 px-2.5 rounded-lg text-[10px] font-medium transition-colors ${
+                aria-current={active ? "page" : undefined}
+                className={`flex min-h-11 min-w-0 flex-1 flex-col items-center justify-center gap-1 px-1 rounded-lg text-[10px] font-medium transition-colors ${
                   active ? "text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
                 }`}
               >

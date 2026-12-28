@@ -199,6 +199,12 @@ export function FaqChatbox() {
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // On phones the panel is docked above the tab bar. Do not capture touch
+    // gestures or drag a control that is deliberately fixed to the safe area.
+    if (window.matchMedia("(max-width: 767px)").matches) {
+      dragRef.current.hasDragged = false;
+      return;
+    }
     // Only drag with left click or touch
     if (e.button !== 0) return;
     setIsDragging(true);
@@ -267,10 +273,10 @@ export function FaqChatbox() {
       style={{
         position: "fixed",
         right: `${position.x}px`,
-        bottom: `${position.y}px`,
+        bottom: `max(${position.y}px, var(--jkr-faq-min-bottom, 16px))`,
         zIndex: 9999,
       }}
-      className="select-none font-sans"
+      className="jkr-faq-position select-none font-sans"
     >
       {!isOpen ? (
         /* Collapsed Floating Launcher Button */
@@ -306,7 +312,7 @@ export function FaqChatbox() {
       ) : (
         /* Expanded Draggable Chatbox Window */
         <div
-          className="flex h-[520px] w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-surface/95 shadow-2xl backdrop-blur-2xl transition-all duration-200"
+          className="flex jkr-faq-panel h-[520px] w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-surface/95 shadow-2xl backdrop-blur-2xl transition-all duration-200"
           style={{ boxShadow: "0 20px 50px rgba(0, 0, 0, 0.7), 0 0 24px rgba(255, 212, 0, 0.15)" }}
         >
           {/* Drag Handle & Header */}
