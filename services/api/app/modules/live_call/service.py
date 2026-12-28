@@ -353,7 +353,9 @@ async def start_live_test_call(
         calling_reason = f"following up on your inquiry with {biz_name} to assist you"
 
     resolved_cust_name = (customer_name or "").strip()
-    conversation_state = new_conversation_state(objective=version.primary_objective, language=language_code)
+    conversation_state = new_conversation_state(
+        objective=version.primary_objective, language=agent.primary_language or language_code,
+    )
     conversation_state["live_real_call"] = True
     conversation_state["business_identity"] = biz_name
     conversation_state["customer_name"] = resolved_cust_name or "Customer"
