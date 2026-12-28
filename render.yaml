@@ -6,7 +6,7 @@ services:
     plan: free
     rootDir: services/api
     buildCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && (command -v uv >/dev/null 2>&1 || pip install uv) && uv sync --package jkr-api --package jkr-voice-worker --no-dev"
-    startCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && (uv run alembic -c ../../packages/db/alembic.ini upgrade head || true) && (uv run --package jkr-db python -m jkr_db.seed || true) && uv run --package jkr-api uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    startCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && uv run alembic -c ../../packages/db/alembic.ini upgrade head && uv run --package jkr-api uvicorn app.main:app --host 0.0.0.0 --port $PORT"
 
     envVars:
       - key: PYTHON_VERSION
@@ -52,8 +52,10 @@ services:
         sync: false
       - key: SARVAM_TTS_API_KEY
         sync: false
-      - key: DOGRAH_API_URL
-        value: "http://localhost:8002"
+      - key: TTS_PROVIDER
+        value: sarvam
+      - key: CARTESIA_API_KEY
+        sync: false
       - key: BREVO_API_KEY
         sync: false
       - key: BREVO_SENDER_EMAIL

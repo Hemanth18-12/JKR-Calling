@@ -14,6 +14,8 @@ Telugu-English), matching this product's actual use case.
 """
 
 import logging
+
+from app.live_providers.speech_diagnostics import log_provider_failure
 from dataclasses import dataclass
 
 from app.live_providers._shared_http import get_shared_http_client
@@ -59,6 +61,8 @@ async def _fallback_transcribe_whisper(
         if not isinstance(transcript_text, str):
             raise ValueError("Invalid Whisper transcript")
         transcript_text = transcript_text.strip()
+        if not transcript_text:
+            raise ValueError("Whisper returned an empty transcript")
         logger.info("OpenAI Whisper fallback transcription succeeded")
         return SttTranscript(
             text=transcript_text,
@@ -67,7 +71,7 @@ async def _fallback_transcribe_whisper(
             raw_response=res_data,
         )
     except Exception as exc:
-        logger.warning("OpenAI Whisper fallback transcription failed (%s)", type(exc).__name__)
+        log_provider_failure(logger, "openai_stt", exc)
         return None
 
 
@@ -79,7 +83,7 @@ class SarvamSTT:
         self._model = model
 
     async def transcribe(
-        self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix"
+        self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix", allow_openai_fallback: bool = True
     ) -> SttTranscript:
         if self._api_key:
             try:
@@ -105,8 +109,10 @@ class SarvamSTT:
                     raw_response=data,
                 )
             except Exception as exc:
-                logger.warning("Sarvam STT failed (%s), attempting OpenAI Whisper fallback...", type(exc).__name__)
+                log_provider_failure(logger, "sarvam_stt", exc)
 
+        if not allow_openai_fallback:
+            raise RuntimeError("Sarvam primary transcription failed")
         # Fallback to OpenAI Whisper
         fallback = await _fallback_transcribe_whisper(
             audio_bytes=audio_bytes, language_code=language_code, filename=filename

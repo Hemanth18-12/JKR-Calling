@@ -163,7 +163,7 @@ async def health() -> dict:
         "status": "ok",
         "env": settings.app_env,
         "git_commit": os.getenv("RENDER_GIT_COMMIT"),
-        "voice_pipeline_revision": "audio-recovery-v1",
+        "voice_pipeline_revision": "provider-recovery-v2",
         "voice_transport": settings.twilio_voice_transport,
         "configured_tts_provider": settings.tts_provider,
         "email_provider": provider,

@@ -223,19 +223,9 @@ async def _speak(
     if not text:
         return ("say", "")
     try:
-        if select_tts_provider(settings) == "cartesia":
-            tts = CartesiaTTS(
-                api_key=settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", ""),
-                pace=pace,
-                model=getattr(settings, "cartesia_model", "sonic-3.6"),
-                **({"speaker": speaker} if speaker else {}),
-            )
-        else:
-            tts = SarvamTTS(
-                api_key=settings.sarvam_tts_api_key or settings.sarvam_api_key, pace=pace,
-                **({"speaker": speaker} if speaker else {}),
-            )
-        audio_bytes = await tts.synthesize(text=text, language_code=language_code)
+        from app.live_providers.tts_recovery import synthesize_with_recovery
+        audio_bytes = await synthesize_with_recovery(text=text, language_code=language_code,
+                                                     settings=settings, speaker=speaker, pace=pace)
         audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
     except Exception as exc:  # provider failure must not silently read Telugu/Hindi using an English voice
         logger.warning("Live TTS failed for %s (%s)", language_code, type(exc).__name__)
@@ -432,6 +422,14 @@ async def start_live_test_call(
         greeting_kind, greeting_content = await _speak(
             greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
         )
+        if not greeting_content or (greeting_kind != "play" and not language_code.lower().startswith("en")):
+            async with workspace_scoped_session(workspace_id) as write_db:
+                failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+                if failed_session is not None:
+                    failed_session.status = "failed"
+                    failed_session.end_reason = "error"
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.")
     state = {
         "workspace_id": str(workspace_id),
         "call_session_id": str(call_session_id),

@@ -1,0 +1,30 @@
+name: Speech recovery regression
+on:
+  pull_request:
+    paths:
+      - 'services/api/**'
+      - 'packages/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/speech-recovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  speech-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Install API and workspace dependencies
+        run: uv sync --package jkr-api --dev
+      - name: Run isolated audio and provider regressions
+        run: uv run --package jkr-api --no-sync python -m pytest services/api/tests/test_live_audio_quality.py services/api/tests/test_speech_provider_recovery.py services/api/tests/test_speech_http_contract.py -q
+      - name: Verify post-call imports
+        run: uv run --package jkr-api --no-sync python -c "import minio; import jkr_db.pipeline"
+      - name: Compile changed Python packages
+        run: uv run --package jkr-api --no-sync python -m compileall -q services/api/app packages/db/jkr_db packages/conversation/jkr_conversation

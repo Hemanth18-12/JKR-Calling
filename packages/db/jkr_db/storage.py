@@ -15,8 +15,10 @@ import wave
 from datetime import timedelta
 from typing import Any
 
-import minio
-from minio.error import S3Error
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import minio
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +31,15 @@ _client: minio.Minio | None = None
 
 def get_minio_client() -> minio.Minio:
     """Return a singleton MinIO / S3 client configured from environment."""
+    import minio  # Optional storage failure must not prevent importing post-call logic.
     global _client
     if _client is not None:
         return _client
 
-    raw_endpoint = os.environ.get("S3_ENDPOINT_URL", "http://127.0.0.1:9000")
+    raw_endpoint = os.environ.get("S3_ENDPOINT_URL", "")
+    if not raw_endpoint and os.environ.get("APP_ENV", "").lower() == "production":
+        raise RuntimeError("Object storage is not configured")
+    raw_endpoint = raw_endpoint or "http://127.0.0.1:9000"
     # Clean endpoint for minio client (remove http:// or https://)
     secure = raw_endpoint.startswith("https://")
     endpoint = raw_endpoint.replace("http://", "").replace("https://", "").rstrip("/")
