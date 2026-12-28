@@ -61,6 +61,8 @@ async def _fallback_transcribe_whisper(
         if not isinstance(transcript_text, str):
             raise ValueError("Invalid Whisper transcript")
         transcript_text = transcript_text.strip()
+        if not transcript_text:
+            raise ValueError("Whisper returned an empty transcript")
         logger.info("OpenAI Whisper fallback transcription succeeded")
         return SttTranscript(
             text=transcript_text,
@@ -81,7 +83,7 @@ class SarvamSTT:
         self._model = model
 
     async def transcribe(
-        self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix"
+        self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix", allow_openai_fallback: bool = True
     ) -> SttTranscript:
         if self._api_key:
             try:
@@ -109,6 +111,8 @@ class SarvamSTT:
             except Exception as exc:
                 log_provider_failure(logger, "sarvam_stt", exc)
 
+        if not allow_openai_fallback:
+            raise RuntimeError("Sarvam primary transcription failed")
         # Fallback to OpenAI Whisper
         fallback = await _fallback_transcribe_whisper(
             audio_bytes=audio_bytes, language_code=language_code, filename=filename
