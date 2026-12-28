@@ -174,27 +174,27 @@ def _audio_url(settings: Settings, audio_id: str) -> str:
     return f"{base}/api/v1/live-call/audio/{audio_id}.wav"
 
 
-from pathlib import Path
-
-_AUDIO_DIR = Path(__file__).resolve().parents[5] / "scratch" / "audio_cache"
-_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-
-
 async def cache_audio(redis: Any, *, audio_bytes: bytes) -> str:
     audio_id = uuid.uuid4().hex
-    file_path = _AUDIO_DIR / f"{audio_id}.wav"
-    file_path.write_bytes(audio_bytes)
+    # Redis is configured decode_responses=True; store ASCII base64 with TTL.
+    # Shared across API instances, unlike a local file on Render.
+    await redis.set(_audio_redis_key(audio_id), base64.b64encode(audio_bytes).decode("ascii"), ex=AUDIO_TTL_SECONDS)
     return audio_id
 
 
 async def get_cached_audio(redis: Any, *, audio_id: str) -> bytes | None:
-    file_path = _AUDIO_DIR / f"{audio_id}.wav"
-    if file_path.exists():
-        try:
-            return file_path.read_bytes()
-        except Exception as exc:
-            logger.warning("Error reading cached audio file: %s", exc)
-    return None
+    try:
+        if uuid.UUID(hex=audio_id).hex != audio_id:
+            return None
+    except (ValueError, AttributeError):
+        return None
+    encoded = await redis.get(_audio_redis_key(audio_id))
+    if encoded is None:
+        return None
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 async def _speak(
@@ -425,9 +425,13 @@ async def start_live_test_call(
 
     # Publish call state before the provider can invoke the answer webhook.
     # Pre-synthesize before dialing: an immediate answer must never race Redis.
-    greeting_kind, greeting_content = await _speak(
-        greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
-    )
+    if settings.twilio_voice_transport == "media_stream":
+        # The streaming transport synthesizes its own greeting; do not pay twice.
+        greeting_kind, greeting_content = None, None
+    else:
+        greeting_kind, greeting_content = await _speak(
+            greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
+        )
     state = {
         "workspace_id": str(workspace_id),
         "call_session_id": str(call_session_id),
