@@ -244,6 +244,10 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
             lead_score = "warm"
             reasons = ["Appointment requested but no confirmed booking exists"]
 
+    if call_session.end_reason == "audio_input_failed" and category == "unreachable":
+        category, lead_score, objective_status = "needs_human", "not_qualified", "needs_human"
+        reasons = ["Audio capture or recognition failed; customer intent could not be determined"]
+
     await _upsert_outcome(db, workspace_id=workspace_id, call_id=call_id, category=category, lead_score=lead_score, reasons=reasons, objective_status=objective_status)
 
     # --- summary_processor ---------------------------------------------------
@@ -259,7 +263,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
     await _upsert_quality(db, workspace_id=workspace_id, call_id=call_id, quality=quality)
 
     # --- follow_up_planner ---------------------------------------------------
-    if call_session.contact_id is not None:
+    if call_session.contact_id is not None and not (call_session.end_reason == "audio_input_failed" and category == "needs_human"):
         channel = OUTCOME_FOLLOWUP_CHANNEL.get(category, "human_callback")
         follow_up_task = FollowUpTask(
             workspace_id=workspace_id, contact_id=call_session.contact_id, call_session_id=call_id,
