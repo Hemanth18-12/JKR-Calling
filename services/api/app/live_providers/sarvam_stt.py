@@ -96,6 +96,8 @@ class SarvamSTT:
                 transcript = data["transcript"]
                 if not isinstance(transcript, str):
                     raise ValueError("Invalid Sarvam transcript")
+                if not transcript.strip():
+                    raise ValueError("Sarvam returned an empty transcript")
                 return SttTranscript(
                     text=transcript.strip(),
                     detected_language_code=data.get("language_code"),
