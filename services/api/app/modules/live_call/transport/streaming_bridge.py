@@ -94,6 +94,11 @@ FRAME_WAIT_TIMEOUT_SECONDS = 1.0  # provider mode / grace-check cadence — matc
 # synchronously inside on_signal(), not via on_timer_tick().
 TURN_TIMER_POLL_SECONDS = 0.1
 MAX_RECONNECT_ATTEMPTS = 3
+# A provider socket's native 10s opening timeout can otherwise be paid on
+# every retry. Bound the complete outage recovery, including backoff, and
+# preserve the separate cap on reconnects per call.
+STT_CONNECT_ATTEMPT_SECONDS = 2.5
+STT_CONNECT_OUTAGE_SECONDS = 6.0
 _RECONNECT_BACKOFF_SECONDS = (0.5, 1.5, 3.0)
 # P7 — found unbounded during the pipeline audit (docs/P7_REALTIME_PIPELINE_AUDIT.md):
 # this queue carries STT events (partial/final transcripts, session
@@ -976,22 +981,48 @@ async def run_streaming_turn_loop(
     vad = EnergyVAD() if settings.local_vad_enabled and turn_policy.mode != "provider" else None
     reconnect_attempts = 0
     config = StreamingSTTConfig(language_code=language_code)
+    api_key = settings.sarvam_api_key or settings.sarvam_tts_api_key
+    if not api_key.strip():
+        # The constructor rejects an absent key. Honor the configured
+        # fallback instead of letting that exception escape the call loop.
+        return await _give_up_on_streaming(
+            session, settings=settings, workspace_id=workspace_id, call_session_id=call_session_id,
+            reason="missing_streaming_credentials",
+        )
+
+    outage_deadline = time.monotonic() + STT_CONNECT_OUTAGE_SECONDS
+
+    async def retry_or_give_up() -> bool | None:
+        """None means another attempt; otherwise propagate fallback/stop."""
+        remaining = outage_deadline - time.monotonic()
+        if session.is_closed:
+            return False
+        if reconnect_attempts > MAX_RECONNECT_ATTEMPTS or remaining <= 0:
+            return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id,
+                                                call_session_id=call_session_id,
+                                                reason="connect_budget_exhausted" if remaining <= 0 else "reconnect_attempts_exhausted")
+        await asyncio.sleep(min(remaining, _RECONNECT_BACKOFF_SECONDS[min(reconnect_attempts - 1, len(_RECONNECT_BACKOFF_SECONDS) - 1)]))
+        return None
 
     while not session.is_closed:
+        remaining = outage_deadline - time.monotonic()
+        if remaining <= 0:
+            return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id,
+                                                call_session_id=call_session_id, reason="connect_budget_exhausted")
         turn_state.generation_id += 1
-        api_key = settings.sarvam_api_key or settings.sarvam_tts_api_key
-        stt = SarvamStreamingSTT(api_key=api_key, config=config)
         try:
-            await stt.connect()
-        except Exception as exc:  # noqa: BLE001 — connect failures come from the network/provider, never re-raised past this boundary
+            stt = SarvamStreamingSTT(api_key=api_key, config=config)
+            async with asyncio.timeout(min(remaining, STT_CONNECT_ATTEMPT_SECONDS)):
+                await stt.connect()
+        except Exception as exc:  # Provider failures are handled by the configured fallback.
             log_event(
                 "stt_stream_connect_failed", call_session_id=call_session_id, generation_id=turn_state.generation_id,
-                error=str(exc),
+                error_type=type(exc).__name__,
             )
             reconnect_attempts += 1
-            if reconnect_attempts > MAX_RECONNECT_ATTEMPTS:
-                return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id, call_session_id=call_session_id)
-            await asyncio.sleep(_RECONNECT_BACKOFF_SECONDS[min(reconnect_attempts - 1, len(_RECONNECT_BACKOFF_SECONDS) - 1)])
+            outcome = await retry_or_give_up()
+            if outcome is not None:
+                return outcome
             continue
 
         log_event("stt_stream_connected", call_session_id=call_session_id, generation_id=turn_state.generation_id)
@@ -1007,14 +1038,17 @@ async def run_streaming_turn_loop(
         if ended_cleanly or session.is_closed:
             return False
 
+        # A previously established connection may drop later in a call; give
+        # that outage its own small deadline but retain the per-call retry cap.
+        outage_deadline = time.monotonic() + STT_CONNECT_OUTAGE_SECONDS
         reconnect_attempts += 1
         log_event(
             "stt_stream_reconnecting", call_session_id=call_session_id, attempt=reconnect_attempts,
             max_attempts=MAX_RECONNECT_ATTEMPTS,
         )
-        if reconnect_attempts > MAX_RECONNECT_ATTEMPTS:
-            return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id, call_session_id=call_session_id)
-        await asyncio.sleep(_RECONNECT_BACKOFF_SECONDS[min(reconnect_attempts - 1, len(_RECONNECT_BACKOFF_SECONDS) - 1)])
+        outcome = await retry_or_give_up()
+        if outcome is not None:
+            return outcome
 
     return False
 
@@ -1043,15 +1077,16 @@ async def _persist_stt_lifecycle_event(
 
 
 async def _give_up_on_streaming(
-    session: RealtimeMediaSession, *, settings: Settings, workspace_id: uuid.UUID, call_session_id: uuid.UUID
+    session: RealtimeMediaSession, *, settings: Settings, workspace_id: uuid.UUID, call_session_id: uuid.UUID,
+    reason: str = "reconnect_attempts_exhausted",
 ) -> bool:
     log_event(
-        "stt_stream_failed", call_session_id=call_session_id, reason="reconnect_attempts_exhausted",
+        "stt_stream_failed", call_session_id=call_session_id, reason=reason,
         failure_policy=settings.stt_stream_failure_policy,
     )
     await _persist_stt_lifecycle_event(
         workspace_id=workspace_id, call_session_id=call_session_id, event_type="stt_stream_gave_up",
-        payload={"reason": "reconnect_attempts_exhausted", "failure_policy": settings.stt_stream_failure_policy},
+        payload={"reason": reason, "failure_policy": settings.stt_stream_failure_policy},
     )
     if settings.stt_stream_failure_policy == "batch_next_turn":
         return True

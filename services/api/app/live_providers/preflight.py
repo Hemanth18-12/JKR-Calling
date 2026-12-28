@@ -1,7 +1,9 @@
-"""Opt-in, billable synthetic speech diagnostic; never dials a phone."""
+"""Configuration-only or explicitly billable synthetic speech diagnostic; never dials a phone."""
 import argparse
 import asyncio
 import logging
+import json
+from dataclasses import asdict
 import time
 import unicodedata
 from difflib import SequenceMatcher
@@ -11,6 +13,7 @@ from app.live_providers.cartesia_tts import CartesiaTTS, _fallback_synthesize_op
 from app.live_providers.sarvam_tts import SarvamTTS
 from app.live_providers.sarvam_stt import SarvamSTT, _fallback_transcribe_whisper
 from app.live_providers._speech_common import require_wav
+from app.live_providers.readiness import assess_voice_readiness
 
 SAMPLES = {"te-IN": "నమస్కారం. ఇది పరీక్ష.", "hi-IN": "नमस्कार। यह एक परीक्षण है।", "en-IN": "Hello. This is a test."}
 
@@ -71,13 +74,21 @@ async def check_language(settings, lang, sample):
     return recognized
 
 
-async def main():
+async def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--language", choices=[*SAMPLES, "all"], default="all")
-    parser.add_argument("--allow-billable", action="store_true", required=True)
-    args = parser.parse_args()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--allow-billable", action="store_true", help="Invoke configured speech providers on synthetic samples.")
+    mode.add_argument("--check-config", action="store_true", help="Inspect credential presence and route configuration only; no network calls.")
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
+    if args.check_config:
+        reports = {lang: assess_voice_readiness(settings, lang) for lang in SAMPLES if args.language in ("all", lang)}
+        print(json.dumps({"kind": "configuration_only", "credentials_verified": False,
+                          "languages": {lang: {**asdict(report), "configured": report.ready}
+                                        for lang, report in reports.items()}}, indent=2))
+        return 0 if all(report.ready for report in reports.values()) else 1
     results = []
     for lang, sample in SAMPLES.items():
         if args.language in ("all", lang):

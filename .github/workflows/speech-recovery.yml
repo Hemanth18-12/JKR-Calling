@@ -26,6 +26,7 @@ jobs:
         run: >-
           uv run --package jkr-api --no-sync python -m pytest -q
           services/api/tests/test_voice_latency_recovery.py
+          services/api/tests/test_voice_readiness_config.py
           services/api/tests/test_speech_http_contract.py
           services/api/tests/test_speech_provider_recovery.py
           services/api/tests/test_speech_provider_fallbacks.py

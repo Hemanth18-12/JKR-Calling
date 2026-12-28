@@ -65,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.live_providers._speech_common import select_tts_provider
+from app.live_providers.readiness import assess_voice_readiness
 from app.live_providers.cartesia_tts import CartesiaTTS
 from app.live_providers.sarvam_stt import SarvamSTT
 from app.live_providers.sarvam_tts import SarvamTTS
@@ -327,6 +328,13 @@ async def start_live_test_call(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
     language_code = _sarvam_language_code(agent.primary_language)
+    readiness = assess_voice_readiness(settings, language_code)
+    blockers = readiness.speech_blockers + readiness.call_blockers
+    if blockers:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Live call configuration incomplete; no phone call was placed. " + " ".join(blockers),
+        )
 
     biz_name = (agent.business_identity or "").strip()
     if not biz_name or any(p in biz_name.lower() for p in ["hackathon", "test biz", "original name"]):
