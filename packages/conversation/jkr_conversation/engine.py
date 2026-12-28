@@ -58,6 +58,7 @@ _END_REASON_BY_PLANNER_REASON = {
     "do_not_call_requested": "do_not_call",
     "wrong_number": "wrong_number",
     "all_fields_collected": "objective_completed",
+    "appointment_slot_confirmed": "objective_completed",
     "max_turns_reached": "max_turns_reached",
     "max_duration_reached": "max_duration_reached",
 }
@@ -447,7 +448,10 @@ async def process_turn(
         new_state["next_best_action"] = "defer_question"
     elif decision.action == "COMPLETE_OBJECTIVE":
         new_state["awaiting_field"] = None
-        new_state["objective_status"] = "completed"
+        if new_state.get("live_real_call") and new_state.get("objective") == "book_appointment" and decision.reason not in {"appointment_slot_confirmed", "already_completed"}:
+            new_state["objective_status"] = "needs_human"
+        else:
+            new_state["objective_status"] = "completed"
         if not new_state.get("live_real_call") or decision.reason == "appointment_slot_confirmed":
             new_state["appointment_readiness"] = "APPOINTMENT_CONFIRMED"
         new_state["next_best_action"] = "close_conversation"
