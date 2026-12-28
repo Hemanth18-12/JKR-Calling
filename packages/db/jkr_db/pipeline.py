@@ -150,6 +150,15 @@ async def _dispatch_follow_up(
         follow_up_task.status = "completed"
 
 
+def _should_dispatch_follow_up(call_session: CallSession, category: str) -> bool:
+    """Test Lab must not create production follow-ups or suppress real contacts."""
+    return (
+        not call_session.is_mock
+        and call_session.contact_id is not None
+        and not (call_session.end_reason == "audio_input_failed" and category == "needs_human")
+    )
+
+
 async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, call_id: uuid.UUID, encryption_key: str) -> dict:
     session_result = await db.execute(
         select(CallSession).where(CallSession.id == call_id, CallSession.workspace_id == workspace_id).with_for_update()
@@ -228,7 +237,7 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
     await _upsert_quality(db, workspace_id=workspace_id, call_id=call_id, quality=quality)
 
     # --- follow_up_planner ---------------------------------------------------
-    if call_session.contact_id is not None and not (call_session.end_reason == "audio_input_failed" and category == "needs_human"):
+    if _should_dispatch_follow_up(call_session, category):
         channel = OUTCOME_FOLLOWUP_CHANNEL.get(category, "human_callback")
         # The locked call row serializes concurrent post-call retries.
         # Reuse an existing automatic task (including failed/pending tasks);
@@ -492,4 +501,3 @@ async def _upsert_quality(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
     else:
         for key, value in quality.items():
             setattr(row, key, value)
-

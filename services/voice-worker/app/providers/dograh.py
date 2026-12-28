@@ -229,45 +229,71 @@ class DograhWorkflowSession:
             goodbyes = end_node.get("data", {}).get("goodbye_message", {})
             agent_reply = goodbyes.get(self.language, "సరే అండి, మీ సమయానికి చాలా ధన్యవాదాలు! ఉంటానండి.")
         elif is_booking_intent and self.current_node_id == "agent-conversation":
-            # 7-Step Script Step 6: Book appointment tool + WhatsApp tool
-            preferred_date = "tomorrow" if ("tomorrow" in user_lower or "repu" in user_lower or "రేపు" in user_lower or "कल" in user_lower) else "upcoming slot"
-            preferred_time = "11:00 AM" if "11" in user_lower else ("10:00 AM" if "10" in user_lower else "11:00 AM")
-            
-            # Execute book_appointment tool via Dograh HTTP endpoint
-            book_tool_res = await self._invoke_http_tool(
-                tool_name="book_appointment",
-                payload={
-                    "call_session_id": str(self.call_id),
-                    "contact_name": self.context.get("contact_name") or "Customer",
-                    "phone_number": self.context.get("phone_number") or "+919876543210",
-                    "preferred_date": preferred_date,
-                    "preferred_time": preferred_time,
-                    "service_type": "Dental Consultation",
-                },
+            # Never invent a missing date/time or a recipient. Ask for
+            # the missing slot detail instead, and never claim an external
+            # message was sent. The post-call pipeline owns real confirmation.
+            day_match = re.search(r"\b\d{4}-\d{2}-\d{2}\b", customer_text)
+            preferred_date = (
+                "tomorrow" if any(word in user_lower for word in ("tomorrow", "repu", "రేపు", "कल"))
+                else day_match.group(0) if day_match else None
             )
-            tools_executed.append({"tool": "book_appointment", "result": book_tool_res})
+            time_match = re.search(r"(?<!\d)(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])", user_lower)
+            preferred_time = None
+            if time_match:
+                preferred_time = f"{time_match.group(1)}:{time_match.group(2) or '00'} {time_match.group(3).replace('.', '').upper()}"
+            elif any(word in user_lower for word in ("ఉదయం", "सुबह", "morning")):
+                hour_match = re.search(r"(?<!\d)(1[0-2]|[1-9])(?!\d)", user_lower)
+                if hour_match:
+                    preferred_time = f"{hour_match.group(1)}:00 AM"
 
-            # Execute send_whatsapp tool
-            wa_tool_res = await self._invoke_http_tool(
-                tool_name="send_whatsapp",
-                payload={
-                    "call_session_id": str(self.call_id),
-                    "phone_number": self.context.get("phone_number") or "+919876543210",
-                    "message_text": f"Aaha Dental Care: Your appointment for {preferred_date} at {preferred_time} is confirmed! Address: Road No 12, Banjara Hills.",
-                },
-            )
-            tools_executed.append({"tool": "send_whatsapp", "result": wa_tool_res})
-
-            state["objective_status"] = "completed"
-
-            if user_has_telugu or ("te" in self.language and not user_has_hindi):
-                agent_reply = f"చాలా సంతోషం అండి! {preferred_date} నాడు ఉదయం {preferred_time} గంటలకు మీ అపాయింట్‌మెంట్ కన్ఫర్మ్ చేశాము. పూర్తి వివరాలు మీ వాట్సాప్‌కి పంపాము. ధన్యవాదాలు అండి!"
-            elif user_has_hindi or "hi" in self.language:
-                agent_reply = f"बहुत बढ़िया! आपकी अपॉइंटमेंट {preferred_date} को {preferred_time} के लिए कन्फर्म कर दी गई है। विवरण आपके व्हाट्सएप पर भेज दिए गए हैं। धन्यवाद!"
+            telugu = user_has_telugu or ("te" in self.language and not user_has_hindi)
+            hindi = user_has_hindi or "hi" in self.language
+            if not preferred_date or not preferred_time:
+                state["objective_status"] = "in_progress"
+                if telugu:
+                    agent_reply = "దయచేసి అపాయింట్‌మెంట్ కోసం తేదీ మరియు ఉదయం లేదా సాయంత్రం సమయం చెప్పండి."
+                elif hindi:
+                    agent_reply = "कृपया अपॉइंटमेंट की तारीख और सही समय बताइए।"
+                else:
+                    agent_reply = "Please confirm the date and exact time, including AM or PM."
             else:
-                agent_reply = f"Wonderful! Your appointment is confirmed for {preferred_date} at {preferred_time}. We have sent confirmation details to your WhatsApp number. Have a great day!"
-
-            self.current_node_id = "end-call"
+                book_tool_res = await self._invoke_http_tool(
+                    tool_name="book_appointment",
+                    payload={"preferred_date": preferred_date, "preferred_time": preferred_time, "service_type": "Consultation"},
+                )
+                tools_executed.append({"tool": "book_appointment", "result": book_tool_res})
+                output = book_tool_res.get("output") or {}
+                state.setdefault("tool_results", {})["book_appointment"] = output
+                simulated = book_tool_res.get("status") == "simulated"
+                booked = book_tool_res.get("success") is True and bool(
+                    output.get("appointment_id") and output.get("scheduled_for")
+                )
+                if simulated:
+                    state["objective_status"] = "completed"
+                    if telugu:
+                        agent_reply = "టెస్ట్ అపాయింట్‌మెంట్ నమోదు అయింది. ఇది సిమ్యులేషన్ మాత్రమే; నిజమైన బుకింగ్ లేదా వాట్సాప్ సందేశం పంపబడలేదు."
+                    elif hindi:
+                        agent_reply = "टेस्ट अपॉइंटमेंट दर्ज हुई। यह केवल सिमुलेशन है; असली बुकिंग या व्हाट्सएप संदेश नहीं भेजा गया।"
+                    else:
+                        agent_reply = "Test appointment simulated. No real booking or WhatsApp message was sent."
+                    self.current_node_id = "end-call"
+                elif booked:
+                    state["objective_status"] = "completed"
+                    if telugu:
+                        agent_reply = "మీ అపాయింట్‌మెంట్ నిర్ధారించబడింది. సమ్మతి ఉంటే నిర్ధారణ సందేశం కాల్ తర్వాత పంపబడుతుంది."
+                    elif hindi:
+                        agent_reply = "आपकी अपॉइंटमेंट की पुष्टि हो गई है। सहमति होने पर कॉल के बाद संदेश भेजा जाएगा।"
+                    else:
+                        agent_reply = "Your appointment has been confirmed. A confirmation message is handled after the call, subject to your consent."
+                    self.current_node_id = "end-call"
+                else:
+                    state["objective_status"] = "in_progress"
+                    if telugu:
+                        agent_reply = "క్షమించండి, అపాయింట్‌మెంట్ నిర్ధారించలేకపోయాను. మరో సమయం ప్రయత్నిద్దామా?"
+                    elif hindi:
+                        agent_reply = "माफ़ कीजिए, आपकी अपॉइंटमेंट की पुष्टि नहीं हो पाई। कोई और समय चुनें?"
+                    else:
+                        agent_reply = "I couldn't confirm that appointment. Would you like to try another time?"
         else:
             # Step 3, 4, 5: Dynamic LLM conversational assistance & out-of-scope question answering
             from jkr_conversation.llm_client import get_default_client
@@ -355,45 +381,52 @@ COMMUNICATION & BRIDGING RULES:
         return agent_reply, tools_executed, trace
 
     async def _invoke_http_tool(self, *, tool_name: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Invokes a tool endpoint configured in the Dograh workflow definition."""
-        tool_def = self.tools.get(tool_name)
-        if not tool_def:
-            logger.warning(f"Tool {tool_name} not found in Dograh workflow definition")
-            return {"error": f"Tool {tool_name} not defined in workflow"}
+        """Use explicit simulation or the authenticated API. Never bypass a failed callback."""
+        if tool_name not in self.tools or tool_name not in {"book_appointment", "send_whatsapp", "call_transfer"}:
+            return {"success": False, "status": "failed", "error": "Unknown tool"}
+        if self.context.get("is_mock") is True:
+            # Text Test Lab must not touch real appointments, customer
+            # messages, or telephony; simulate the tool result locally.
+            return {
+                "success": True,
+                "status": "simulated",
+                "output": {"mock": True, "note": "No external action performed", **{
+                    key: payload[key] for key in ("preferred_date", "preferred_time") if key in payload
+                }},
+            }
 
-        endpoint = tool_def.get("endpoint", "")
-        # Resolve endpoint URL relative to current API host
-        if "http://api:8000" in endpoint:
-            endpoint = endpoint.replace("http://api:8000", self.api_base_url.rstrip("/"))
-        elif endpoint.startswith("/"):
-            endpoint = f"{self.api_base_url.rstrip('/')}{endpoint}"
+        from app.config import get_settings
+        settings = get_settings()
+        token = settings.internal_service_token
+        workspace_id = self.context.get("workspace_id")
+        try:
+            workspace_id = str(uuid.UUID(str(workspace_id)))
+        except (ValueError, TypeError):
+            return {"success": False, "status": "failed", "error": "Missing call workspace"}
 
-        logger.info(f"Dograh invoking HTTP tool '{tool_name}' at {endpoint}")
+        if not token or (settings.app_env.lower() not in {"local", "test", "development"} and
+                         (token.startswith("change_me_") or len(token) < 32)):
+            return {"success": False, "status": "failed", "error": "Internal service token not configured"}
+
+        # Do not send credentials to arbitrary endpoints from workflow JSON.
+        # All three supported tool routes live on the explicitly configured API.
+        endpoint = f"{self.api_base_url.rstrip('/')}/api/v1/internal/tools/{tool_name}"
+        request = {**payload, "workspace_id": workspace_id, "call_session_id": str(self.call_id)}
+        phone = self.context.get("customer_phone") or self.context.get("phone_number")
+        if phone:
+            request["phone_number"] = phone
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
-                res = await client.post(endpoint, json=payload)
-                if res.status_code == 200:
-                    return res.json()
-                logger.warning(f"Tool invocation {tool_name} returned status {res.status_code}: {res.text}")
-                return {"status_code": res.status_code, "response": res.text}
-        except Exception as exc:
-            logger.info(f"HTTP endpoint connection failed ({exc}); falling back to in-process internal tool dispatch")
-            try:
-                import importlib.util
-                router_path = Path(__file__).resolve().parents[4] / "services" / "api" / "app" / "modules" / "tools" / "internal_router.py"
-                spec = importlib.util.spec_from_file_location("internal_router_mod", str(router_path))
-                if spec and spec.loader:
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    if tool_name == "book_appointment":
-                        req = mod.DograhBookAppointmentRequest(**payload)
-                        return await mod.internal_book_appointment(req)
-                    elif tool_name == "send_whatsapp":
-                        req = mod.DograhSendWhatsAppRequest(**payload)
-                        return await mod.internal_send_whatsapp(req)
-            except Exception as in_exc:
-                logger.error(f"In-process tool execution error: {in_exc}")
-            return {"error": str(exc), "status": "failed"}
+                response = await client.post(endpoint, json=request, headers={"X-Internal-Token": token})
+                if response.status_code == 200:
+                    result = response.json()
+                    if isinstance(result, dict):
+                        return result
+                logger.warning("Dograh tool '%s' failed (HTTP %s)", tool_name, response.status_code)
+                return {"success": False, "status": "failed", "status_code": response.status_code}
+        except (httpx.HTTPError, ValueError):
+            logger.warning("Dograh tool '%s' request failed", tool_name)
+            return {"success": False, "status": "failed", "error": "Internal tool request failed"}
 
 
 class DograhWorkflowEngine:

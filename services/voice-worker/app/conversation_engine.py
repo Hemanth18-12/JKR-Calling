@@ -12,6 +12,7 @@ tool execution), never business conversation reasoning itself.
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -231,43 +232,27 @@ async def start_session(
     voice_result = await db.execute(select(VoicePersona).where(VoicePersona.agent_version_id == version.id))
     voice = voice_result.scalar_one_or_none()
 
+    # Test Lab is a simulation, not a contact-import flow. Do not attach
+    # arbitrarily selected workspace contacts or manufacture phone numbers.
     contact = None
-    if contact_id:
-        contact_res = await db.execute(select(Contact).where(Contact.id == contact_id, Contact.workspace_id == workspace_id))
-        contact = contact_res.scalar_one_or_none()
-    elif phone_e164:
-        clean_phone = phone_e164.strip()
-        contact_res = await db.execute(
-            select(Contact).where(Contact.phone_e164 == clean_phone, Contact.workspace_id == workspace_id)
-        )
-        contact = contact_res.scalar_one_or_none()
-        if contact is None:
-            contact = Contact(
-                workspace_id=workspace_id,
-                phone_e164=clean_phone,
-                full_name=contact_name or "Test Customer",
-                lead_source="test_lab",
-            )
-            db.add(contact)
-            await db.flush()
-    if contact is None:
-        contact_res = await db.execute(
-            select(Contact).where(Contact.workspace_id == workspace_id).order_by(Contact.created_at.desc()).limit(1)
-        )
-        contact = contact_res.scalar_one_or_none()
-        if contact is None:
-            contact = Contact(
-                workspace_id=workspace_id,
-                phone_e164=phone_e164 or "+916301567773",
-                full_name=contact_name or "Test Customer",
-                lead_source="test_lab",
-            )
-            db.add(contact)
-            await db.flush()
+    phone_e164 = (phone_e164 or "").strip() or None
+    if phone_e164 and not re.fullmatch(r"\+[1-9]\d{7,14}", phone_e164):
+        raise ValueError("Test phone must use E.164 format")
+    if contact_id is not None or phone_e164 is not None:
+        query = select(Contact).where(Contact.workspace_id == workspace_id)
+        if contact_id is not None:
+            query = query.where(Contact.id == contact_id)
+        else:
+            query = query.where(Contact.phone_e164 == phone_e164)
+        contact = (await db.execute(query)).scalar_one_or_none()
+        if contact_id is not None and contact is None:
+            raise ValueError("Contact not found in this workspace")
+        if contact is not None and phone_e164 and phone_e164 != contact.phone_e164:
+            raise ValueError("Test phone does not match the selected contact")
 
-    resolved_contact_id = contact.id if contact else contact_id
+    resolved_contact_id = contact.id if contact else None
     resolved_name = contact_name or (contact.full_name if contact else "Test Customer")
-    resolved_phone = contact.phone_e164 if contact else (phone_e164 or "+916301567773")
+    resolved_phone = contact.phone_e164 if contact else phone_e164
 
     language = voice.language if voice else agent.primary_language
     conversation_state = new_conversation_state(objective=version.primary_objective, language=language)
@@ -280,6 +265,8 @@ async def start_session(
         clean_biz = "Aaha Dental Care"
     conversation_state["customer_name"] = resolved_name
     conversation_state["customer_phone"] = resolved_phone
+    conversation_state["workspace_id"] = str(workspace_id)
+    conversation_state["is_mock"] = True
     conversation_state["business_identity"] = clean_biz
     conversation_state["service_name"] = "appointment and consultation"
     conversation_state["calling_reason"] = (

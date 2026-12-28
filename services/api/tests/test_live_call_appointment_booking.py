@@ -20,13 +20,17 @@ from datetime import UTC, datetime
 import pytest
 import pytest_asyncio
 
-from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
 
-load_dotenv()
-os.environ.setdefault(
-    "DATABASE_URL",
-    "postgresql+asyncpg://neondb_owner:npg_sbRlIBVy2U5o@ep-orange-wildflower-b3lhp0xw.c-4.ap-southeast-1.aws.neon.tech/neondb?ssl=require",
-)
+# These tests insert/delete rows and must never inherit the application
+# database or a checked-in hosted database URL. Opt in with an explicitly
+# provisioned disposable local PostgreSQL instance.
+test_url = os.environ.get("JKR_TEST_DATABASE_URL")
+if not test_url:
+    pytest.skip("Set JKR_TEST_DATABASE_URL to a disposable local PostgreSQL database", allow_module_level=True)
+if make_url(test_url).host not in {"localhost", "127.0.0.1", "::1"}:
+    pytest.skip("Live appointment integration tests accept only local disposable PostgreSQL", allow_module_level=True)
+os.environ["DATABASE_URL"] = test_url
 
 from app.modules.live_call import service  # noqa: E402
 from jkr_conversation.schemas import ToolCallRequest  # noqa: E402
