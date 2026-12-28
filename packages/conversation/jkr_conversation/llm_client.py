@@ -74,7 +74,8 @@ class OpenAILLMClient:
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
+            parsed = json.loads(content)
+            return parsed if isinstance(parsed, dict) else None
         except Exception as exc:  # noqa: BLE001 — see docstring, must never raise into a live call
             logger.warning("OpenAI complete_json failed: %s", exc)
             return None

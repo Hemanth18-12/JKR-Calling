@@ -187,3 +187,19 @@ async def test_non_data_lines_are_ignored(monkeypatch):
 
     text_deltas = [e for e in events if isinstance(e, TextDelta)]
     assert [d.text for d in text_deltas] == ["hi"]
+
+
+async def test_truncated_stream_is_a_failure_not_a_complete_reply(monkeypatch):
+    fake_client = _FakeAsyncClient(lines=_HAPPY_PATH_LINES[:3])
+    monkeypatch.setattr("jkr_conversation.streaming_llm.get_shared_http_client", lambda: fake_client)
+    events = await _collect(fake_client)
+    assert events[-1].failure_class == LLMFailureClass.STREAM_INTERRUPTED
+    assert not any(isinstance(event, LLMResponseCompleted) for event in events)
+
+
+async def test_provider_error_inside_stream_is_a_failure(monkeypatch):
+    fake_client = _FakeAsyncClient(lines=['data: {"error":{"message":"provider unavailable"}}', "data: [DONE]"])
+    monkeypatch.setattr("jkr_conversation.streaming_llm.get_shared_http_client", lambda: fake_client)
+    events = await _collect(fake_client)
+    assert len(events) == 1
+    assert events[-1].failure_class == LLMFailureClass.PROVIDER_INTERNAL

@@ -61,3 +61,11 @@ def test_effective_barge_in_enabled_stays_false_when_flag_itself_is_off():
         tts_mode="streaming", turn_detection_mode="hybrid",
     )
     assert settings.effective_barge_in_enabled is False
+
+
+def test_live_calls_require_explicit_opt_in(monkeypatch):
+    monkeypatch.delenv("ENABLE_LIVE_CALLS", raising=False)
+    monkeypatch.delenv("AUTHORIZED_TEST_NUMBERS", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.enable_live_calls is False
+    assert not settings.is_authorized_test_number("+919876543210")

@@ -135,7 +135,7 @@ async def verify_firebase_id_token(
                 "verify_aud": True,
                 "verify_iss": True,
                 "verify_exp": True,
-                "require": ["exp", "iat", "aud", "iss", "sub"],
+                "require": ["exp", "iat", "aud", "iss", "sub", "auth_time"],
             },
         )
     except jwt.ExpiredSignatureError as exc:
@@ -147,13 +147,20 @@ async def verify_firebase_id_token(
     except Exception as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"Token verification failed: {exc}") from exc
 
+    auth_time = payload.get("auth_time")
+    uid = payload.get("sub")
+    if type(auth_time) is not int or auth_time > time.time() or auth_time < 0:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase authentication time.")
+    if not isinstance(uid, str) or not uid or len(uid) > 128:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase user identity.")
     # Validate email
-    email = payload.get("email", "").strip().lower()
+    email_claim = payload.get("email")
+    email = email_claim.strip().lower() if isinstance(email_claim, str) else ""
     if not email:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Google account does not provide an email address.")
 
     email_verified = payload.get("email_verified", False)
-    if not email_verified:
+    if email_verified is not True:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Your Google account email has not been verified by Google. Please verify it before signing in.",
