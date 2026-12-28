@@ -14,6 +14,8 @@ Telugu-English), matching this product's actual use case.
 """
 
 import logging
+
+from app.live_providers.speech_diagnostics import log_provider_failure
 from dataclasses import dataclass
 
 from app.live_providers._shared_http import get_shared_http_client
@@ -67,7 +69,7 @@ async def _fallback_transcribe_whisper(
             raw_response=res_data,
         )
     except Exception as exc:
-        logger.warning("OpenAI Whisper fallback transcription failed (%s)", type(exc).__name__)
+        log_provider_failure(logger, "openai_stt", exc)
         return None
 
 
@@ -105,7 +107,7 @@ class SarvamSTT:
                     raw_response=data,
                 )
             except Exception as exc:
-                logger.warning("Sarvam STT failed (%s), attempting OpenAI Whisper fallback...", type(exc).__name__)
+                log_provider_failure(logger, "sarvam_stt", exc)
 
         # Fallback to OpenAI Whisper
         fallback = await _fallback_transcribe_whisper(
