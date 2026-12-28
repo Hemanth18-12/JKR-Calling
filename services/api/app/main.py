@@ -162,6 +162,10 @@ async def health() -> dict:
     return {
         "status": "ok",
         "env": settings.app_env,
+        "git_commit": os.getenv("RENDER_GIT_COMMIT"),
+        "voice_pipeline_revision": "audio-recovery-v1",
+        "voice_transport": settings.twilio_voice_transport,
+        "configured_tts_provider": settings.tts_provider,
         "email_provider": provider,
         "brevo_sender": os.getenv("BREVO_SENDER_EMAIL", "default"),
         "event_loop_lag_ms": event_loop_lag_monitor.current_lag_ms,

@@ -55,7 +55,7 @@ class FormattedResponse:
 
 def clean_spoken_text(text: str, *, language: str = "en-IN") -> str:
     """Remove punctuation-only fragments and ellipses without damaging decimal values."""
-    text = re.sub(r"(?<!\d)(?:\.{2,}|…+)(?!\d)", " ", text)
+    text = re.sub(r"\.{2,}|…+", " ", text)
     text = re.sub(r"(?<!\w)(?:\.\s+){1,}\.(?!\w)", " ", text)
     text = re.sub(r"\b(?:dot[\s,]+){1,}dot\b", " ", text, flags=re.I)
     text = re.sub(r"(?<!\S)[.*_#`|]+(?!\S)", " ", text)

@@ -116,7 +116,7 @@ def _sarvam_language_code(primary_language: str | None) -> str:
     return "en-IN"
 
 
-def _resolve_tts_speaker(voice: VoicePersona | None) -> str | None:
+def _resolve_tts_speaker(voice: VoicePersona | None, *, provider: str | None = None) -> str | None:
     """None means "use SarvamTTS's own default (priya)" — the safe choice
     for every agent that isn't explicitly configured for provider=
     sarvam_tts, since VoicePersona.voice_id otherwise holds a provider-
@@ -125,7 +125,9 @@ def _resolve_tts_speaker(voice: VoicePersona | None) -> str | None:
     name. Only pass voice_id through when the persona was actually set up
     for Sarvam — see docs/REALTIME_VOICE_MIGRATION_AUDIT.md."""
     if voice is not None and voice.provider in (ProviderName.SARVAM_TTS, ProviderName.CARTESIA) and voice.voice_id:
-        return voice.voice_id
+        expected = ProviderName.CARTESIA if provider == "cartesia" else ProviderName.SARVAM_TTS if provider == "sarvam" else voice.provider
+        if voice.provider == expected:
+            return voice.voice_id
     return None
 
 
@@ -172,27 +174,27 @@ def _audio_url(settings: Settings, audio_id: str) -> str:
     return f"{base}/api/v1/live-call/audio/{audio_id}.wav"
 
 
-from pathlib import Path
-
-_AUDIO_DIR = Path(__file__).resolve().parents[5] / "scratch" / "audio_cache"
-_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-
-
 async def cache_audio(redis: Any, *, audio_bytes: bytes) -> str:
     audio_id = uuid.uuid4().hex
-    file_path = _AUDIO_DIR / f"{audio_id}.wav"
-    file_path.write_bytes(audio_bytes)
+    # Redis is configured decode_responses=True; store ASCII base64 with TTL.
+    # Shared across API instances, unlike a local file on Render.
+    await redis.set(_audio_redis_key(audio_id), base64.b64encode(audio_bytes).decode("ascii"), ex=AUDIO_TTL_SECONDS)
     return audio_id
 
 
 async def get_cached_audio(redis: Any, *, audio_id: str) -> bytes | None:
-    file_path = _AUDIO_DIR / f"{audio_id}.wav"
-    if file_path.exists():
-        try:
-            return file_path.read_bytes()
-        except Exception as exc:
-            logger.warning("Error reading cached audio file: %s", exc)
-    return None
+    try:
+        if uuid.UUID(hex=audio_id).hex != audio_id:
+            return None
+    except (ValueError, AttributeError):
+        return None
+    encoded = await redis.get(_audio_redis_key(audio_id))
+    if encoded is None:
+        return None
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 async def _speak(
@@ -235,8 +237,9 @@ async def _speak(
             )
         audio_bytes = await tts.synthesize(text=text, language_code=language_code)
         audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
-    except Exception:  # noqa: BLE001 — deliberately broad, see docstring (covers TTSNotConfiguredError too)
-        return ("say", text)
+    except Exception as exc:  # provider failure must not silently read Telugu/Hindi using an English voice
+        logger.warning("Live TTS failed for %s (%s)", language_code, type(exc).__name__)
+        return ("say", text if language_code.lower().startswith("en") else "Sorry, the voice system is having a technical problem.")
     return ("play", _audio_url(settings, audio_id))
 
 
@@ -310,7 +313,7 @@ async def start_live_test_call(
 
     voice_result = await db.execute(select(VoicePersona).where(VoicePersona.agent_version_id == version.id))
     voice = voice_result.scalar_one_or_none()
-    tts_speaker = _resolve_tts_speaker(voice)
+    tts_speaker = _resolve_tts_speaker(voice, provider=select_tts_provider(settings))
     tts_pace = _resolve_tts_pace(voice)
 
     missing_twilio = []
@@ -408,114 +411,27 @@ async def start_live_test_call(
         )
         write_db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="call_started", payload={"live_real_call": True}))
 
-    raw_greeting = (version.greeting_text or "").strip()
-    if resolved_cust_name and resolved_cust_name.lower() not in ("customer", "none"):
-        greeting_body = (
-            raw_greeting
-            .replace("{{customer_name}}", resolved_cust_name)
-            .replace("{customer_name}", resolved_cust_name)
-            .replace("{{name}}", resolved_cust_name)
-            .replace("{name}", resolved_cust_name)
-            .replace("{business}", biz_name)
-            .replace("{business_identity}", biz_name)
-            .replace("{company}", biz_name)
-            .replace("{service}", service_name)
-            .replace("{service_name}", service_name)
-            .replace("India 's hackathon", biz_name)
-            .replace("India's hackathon", biz_name)
-            .replace("AI assistantని", "AI అసిస్టెంట్‌ని")
-            .strip()
-        )
-    else:
-        greeting_body = (
-            raw_greeting
-            .replace("{{customer_name}} ", "")
-            .replace("{customer_name} ", "")
-            .replace("{{name}} ", "")
-            .replace("{name} ", "")
-            .replace("{{customer_name}}", "")
-            .replace("{customer_name}", "")
-            .replace("{{name}}", "")
-            .replace("{name}", "")
-            .replace("{business}", biz_name)
-            .replace("{business_identity}", biz_name)
-            .replace("{company}", biz_name)
-            .replace("{service}", service_name)
-            .replace("{service_name}", service_name)
-            .replace("India 's hackathon", biz_name)
-            .replace("India's hackathon", biz_name)
-            .replace("AI assistantని", "AI అసిస్టెంట్‌ని")
-            .strip()
-        )
-
-    disclosure = (
-        (version.ai_disclosure_text or "")
-        .replace("{business}", biz_name)
-        .replace("{business_identity}", biz_name)
-        .replace("{company}", biz_name)
-        .replace("{service}", service_name)
-        .replace("{service_name}", service_name)
-        .replace("India 's hackathon", biz_name)
-        .replace("India's hackathon", biz_name)
-        .replace("AI assistantని", "AI అసిస్టెంట్‌ని")
-        .strip()
-    )
-    greeting = sales_opening(biz_name, product, language_code) if sales else (greeting_body if (disclosure and disclosure in greeting_body) else (disclosure + " " + greeting_body).strip())
-    from jkr_conversation.formatter import clean_spoken_text
-    greeting = clean_spoken_text(greeting, language=language_code)
-
+    # Live calls use a single opening; do not concatenate two stored scripts.
+    from app.modules.live_call.audio_quality import support_opening
     from app.modules.agents.safety import detect_abusive_content
-    offending_term = detect_abusive_content(greeting)
-    if offending_term:
-        logger.error(f"Inappropriate text '{offending_term}' detected in greeting! Stripping and falling back to clean greeting.")
-        clean_disclosure = disclosure if not detect_abusive_content(disclosure) else f"Hello, I am an AI assistant calling on behalf of {agent.business_identity}."
-        greeting = clean_disclosure
+    from jkr_conversation.formatter import clean_spoken_text
+    greeting = sales_opening(biz_name, product, language_code) if sales else support_opening(biz_name, language_code)
+    if detect_abusive_content(greeting):
+        greeting = support_opening("our company", language_code)
+    greeting = clean_spoken_text(greeting, language=language_code)
 
     token = uuid.uuid4().hex
     webhook_url, status_callback_url, _recording_url, _closing_grace_url = _webhook_urls(settings, token)
 
-    # Synthesize the greeting concurrently with placing the call, rather
-    # than only after the customer has already picked up (the old behavior
-    # — handle_voice_webhook called _speak() itself, so the customer sat in
-    # silence through a full TTS round-trip AFTER answering). Twilio's own
-    # ring time is several seconds of otherwise-wasted lead time; neither
-    # task depends on the other's result, so they run in parallel here, not
-    # back-to-back.
-    async def _place_call() -> str:
-        if settings.dograh_api_url:
-            try:
-                from app.live_providers.dograh_telephony import DograhTelephonyClient
-                dograh_client = DograhTelephonyClient(api_url=settings.dograh_api_url, api_key=settings.dograh_api_key)
-                logger.info("Placing call via Dograh telephony at %s", settings.dograh_api_url)
-                return await dograh_client.create_call(
-                    to=to_e164,
-                    from_number=settings.twilio_from_number,
-                    workflow_id="kelly_assistant",
-                    initial_context={
-                        "call_session_id": str(call_session_id),
-                        "customer_name": contact.full_name,
-                        "language": language_code,
-                        "business_identity": biz_name,
-                    },
-                )
-            except Exception as d_exc:
-                logger.warning("Dograh call initiation failed (%s), falling back to direct Twilio", d_exc)
-        return await telephony.create_call(to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url)
-
-    try:
-        (greeting_kind, greeting_content), call_sid = await asyncio.gather(
-            _speak(greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace),
-            _place_call(),
+    # Publish call state before the provider can invoke the answer webhook.
+    # Pre-synthesize before dialing: an immediate answer must never race Redis.
+    if settings.twilio_voice_transport == "media_stream":
+        # The streaming transport synthesizes its own greeting; do not pay twice.
+        greeting_kind, greeting_content = None, None
+    else:
+        greeting_kind, greeting_content = await _speak(
+            greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
         )
-    except Exception as exc:  # noqa: BLE001 — surface error text as-is
-        async with workspace_scoped_session(workspace_id) as write_db:
-            result = await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))
-            failed_session = result.scalar_one_or_none()
-            if failed_session is not None:
-                failed_session.status = "failed"
-                failed_session.end_reason = "error"
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Twilio call creation failed: {exc}") from exc
-
     state = {
         "workspace_id": str(workspace_id),
         "call_session_id": str(call_session_id),
@@ -543,12 +459,26 @@ async def start_live_test_call(
     state["objective"] = version.primary_objective
     await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
 
+    try:
+        # Use the same Twilio transport that owns our signed callbacks and state.
+        # A separate Dograh workflow cannot be assumed to use JKR's agent engine.
+        async with workspace_scoped_session(workspace_id) as write_db:
+            dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+            if dialing_session is not None:
+                dialing_session.status = "dialing"
+        call_sid = await telephony.create_call(to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url)
+    except Exception as exc:
+        await redis.delete(_redis_key(token))
+        async with workspace_scoped_session(workspace_id) as write_db:
+            failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+            if failed_session is not None and failed_session.status in {"queued", "dialing"}:
+                failed_session.status = "failed"
+                failed_session.end_reason = "error"
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Twilio call creation failed") from exc
     async with workspace_scoped_session(workspace_id) as write_db:
-        result = await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        dialing_session = result.scalar_one_or_none()
+        dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
         if dialing_session is not None:
-            dialing_session.status = "dialing"
-            dialing_session.state = {**conversation_state, "live_real_call": True, "provider_call_sid": call_sid}
+            dialing_session.state = {**(dialing_session.state or {}), "provider_call_sid": call_sid}
 
     return {"call_id": call_session_id, "call_sid": call_sid, "status": "dialing"}
 
@@ -577,7 +507,7 @@ def _twiml_speak_and_record(kind: str, content: str, *, action_url: str) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="30" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="trim-silence" playBeep="true"/>'
+        f'trim="do-not-trim" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">We did not catch a response. Thank you, goodbye.</Say><Hangup/></Response>'
     )
 
@@ -663,87 +593,29 @@ def _tool_failure_reply(language_code: str) -> str:
     return _TOOL_FAILURE_REPLY.get(language_code, _TOOL_FAILURE_REPLY["en-IN"])
 
 
-HALLUCINATORY_TRANSCRIPTS = {
-    "you", "you.", "you?", "i", "i.", "i?",
-    "thank you", "thank you.", "thanks", "thanks.",
-    ".", "..", "...", "?", "!",
-    "bye", "bye.", "goodbye", "goodbye.",
-    "subtitles", "subtitles by", "watching",
-    "so", "the", "oh", "um", "uh", "ah"
-}
-
-
 def is_hallucinatory_transcript(text: str) -> bool:
-    cleaned = (text or "").strip().lower()
-    if not cleaned:
-        return True
-    if cleaned in HALLUCINATORY_TRANSCRIPTS:
-        return True
-    stripped = cleaned.strip(".?!, ")
-    if stripped in {"you", "i", "thank you", "thanks", "so", "the", "oh", "um", "uh", "ah", ""}:
-        return True
-    return False
+    from app.modules.live_call.audio_quality import unusable_transcript
+    return unusable_transcript(text)
 
 
 def analyze_audio_vad(audio_bytes: bytes) -> tuple[bool, float]:
-    """Returns (has_speech, rms_energy). If audio is below silence threshold, returns (False, rms)."""
-    try:
-        import io
-        import math
-        import struct
-        import wave
-
-        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
-            sampwidth = wf.getsampwidth()
-            n_frames = wf.getnframes()
-            frames = wf.readframes(n_frames)
-
-            if sampwidth == 2:
-                num_samples = len(frames) // 2
-                if num_samples == 0:
-                    return False, 0.0
-                samples = struct.unpack(f"<{num_samples}h", frames)
-                sum_sq = sum(s * s for s in samples)
-                rms = math.sqrt(sum_sq / num_samples)
-                return (rms >= 180.0), rms
-            elif sampwidth == 1:
-                num_samples = len(frames)
-                if num_samples == 0:
-                    return False, 0.0
-                samples = [b - 128 for b in frames]
-                sum_sq = sum(s * s for s in samples)
-                rms = math.sqrt(sum_sq / num_samples)
-                return (rms >= 50.0), rms
-            else:
-                return True, 1000.0
-    except Exception:
-        return True, 999.0
+    """Only near-digital silence is discarded before STT; quiet speech is not."""
+    from app.modules.live_call.audio_quality import prepare_recording
+    _, peak_rms = prepare_recording(audio_bytes)
+    return peak_rms >= 8.0, peak_rms
 
 
 def ensure_16k_wav(audio_bytes: bytes) -> bytes:
-    """Upsamples 8kHz telephony WAV audio to 16kHz for higher Sarvam STT accuracy."""
-    try:
-        import io
-        import wave
+    from app.modules.live_call.audio_quality import prepare_recording
+    return prepare_recording(audio_bytes)[0]
 
-        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
-            framerate = wf.getframerate()
-            n_channels = wf.getnchannels()
-            sampwidth = wf.getsampwidth()
-            if framerate == 8000 and sampwidth == 2:
-                frames = wf.readframes(wf.getnframes())
-                # For 16-bit PCM, each sample is 2 bytes. Double each sample to 2x sample rate:
-                upsampled = b"".join(frames[i : i + 2] * 2 for i in range(0, len(frames), 2))
-                out_buf = io.BytesIO()
-                with wave.open(out_buf, "wb") as out_wf:
-                    out_wf.setnchannels(n_channels)
-                    out_wf.setsampwidth(sampwidth)
-                    out_wf.setframerate(16000)
-                    out_wf.writeframes(upsampled)
-                return out_buf.getvalue()
-    except Exception:
-        pass
-    return audio_bytes
+
+def _audio_problem_message(language_code: str, *, closing: bool) -> str:
+    if language_code.lower().startswith("te"):
+        return "క్షమించండి, ధ్వని వ్యవస్థలో సమస్య ఉంది. తర్వాత మళ్లీ ప్రయత్నించండి." if closing else "క్షమించండి, మీ మాటను గుర్తించలేకపోయాను. మరోసారి చెప్పండి."
+    if language_code.lower().startswith("hi"):
+        return "क्षमा कीजिए, आवाज़ की तकनीकी समस्या है। बाद में फिर कोशिश करें।" if closing else "क्षमा कीजिए, आपकी बात समझ नहीं पाई। कृपया फिर कहें।"
+    return "Sorry, there is an audio problem. Please try again later." if closing else "Sorry, I could not recognize your speech. Could you say that again?"
 
 
 def _silence_reprompt(language_code: str, attempt: int) -> str:
@@ -864,6 +736,8 @@ async def _finalize_call(
 
     turns_result = await db.execute(select(CallTurn).where(CallTurn.call_session_id == call_session_id).order_by(CallTurn.sequence_index))
     turns = list(turns_result.scalars().all())
+    # Repeated agent prompts do not constitute a customer exchange.
+    had_exchange = any(t.speaker == "customer" and t.text.strip() for t in turns)
     full_text = "\n".join(f"[{t.speaker}] {t.text}" for t in turns)
 
     now = datetime.now(UTC)
@@ -895,6 +769,8 @@ async def _finalize_call(
     conversation_state = call_session.state or {}
     category, lead_score = classify_provisional_outcome(conversation_state)
     objective_status = conversation_state.get("objective_status", "in_progress" if had_exchange else "abandoned")
+    if end_reason == "audio_input_failed" and category == "unreachable":
+        category, lead_score, objective_status = "needs_human", "not_qualified", "needs_human"
 
     existing_outcome = (await db.execute(select(CallOutcome).where(CallOutcome.call_session_id == call_session_id))).scalar_one_or_none()
     if existing_outcome is None:
@@ -1032,56 +908,42 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
     language_code = state.get("language_code", FALLBACK_LANGUAGE)
 
     twilio_recording_url = form.get("RecordingUrl") or ""
-    recording_duration = int(form.get("RecordingDuration") or "0")
-
     speech_result = ""
     stt_metadata: dict = {}
     fetch_recording_ms: int | None = None
     stt_transcribe_ms: int | None = None
-    if twilio_recording_url and recording_duration > 0:
+    audio_status = "recording_missing"
+    if twilio_recording_url:
         try:
+            audio_status = "recording_fetch_failed"
             t0 = time.perf_counter()
             audio_bytes = await fetch_recording(
                 account_sid=settings.twilio_account_sid, auth_token=settings.twilio_auth_token, recording_url=twilio_recording_url
             )
             fetch_recording_ms = int((time.perf_counter() - t0) * 1000)
-
-            # 1. Voice activity energy check (VAD)
-            has_speech_vad, audio_rms = analyze_audio_vad(audio_bytes)
-            if not has_speech_vad:
-                logger.info(
-                    "VAD detected silence on call %s (rms=%.1f, duration=%ds). Treating as silence.",
-                    call_session_id, audio_rms, recording_duration,
-                )
-                speech_result = ""
+            audio_status = "audio_invalid"
+            from app.modules.live_call.audio_quality import prepare_recording
+            stt_audio, audio_rms = prepare_recording(audio_bytes)
+            stt_metadata["stt_audio_rms"] = audio_rms
+            if audio_rms < 8.0:
+                audio_status = "silence"
             else:
-                # 2. Ensure optimal 16kHz audio sample rate for Sarvam STT
-                stt_audio = ensure_16k_wav(audio_bytes)
+                audio_status = "stt_failed"
                 stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
                 t0 = time.perf_counter()
                 transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
                 stt_transcribe_ms = int((time.perf_counter() - t0) * 1000)
                 raw_text = transcript.text.strip()
-
-                # 3. Filter STT hallucinations on silence / noise
-                if is_hallucinatory_transcript(raw_text):
-                    logger.info(
-                        "Filtered STT hallucination artifact '%s' for call %s (treated as silence)",
-                        raw_text, call_session_id,
-                    )
-                    speech_result = ""
-                else:
+                if not is_hallucinatory_transcript(raw_text):
                     speech_result = raw_text
-
-                stt_metadata = {
+                audio_status = "recognized" if speech_result else "unrecognized"
+                stt_metadata.update({
                     "stt_detected_language_code": transcript.detected_language_code,
                     "stt_language_probability": transcript.language_probability,
                     "stt_requested_language_code": language_code,
-                    "stt_audio_rms": audio_rms,
-                }
-        except Exception as exc:  # noqa: BLE001 — log error, fall back to re-prompt or graceful closing
-            logger.exception("Error during Twilio recording fetch or STT transcription for call %s: %s", call_session_id, exc)
-            speech_result = ""
+                })
+        except Exception as exc:  # failure is distinct from a silent customer
+            logger.warning("Audio input failed for call %s at %s (%s)", call_session_id, audio_status, type(exc).__name__)
 
     async with workspace_scoped_session(workspace_id) as db:
         if fetch_recording_ms is not None:
@@ -1089,7 +951,10 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if stt_transcribe_ms is not None:
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_transcribe", duration_ms=stt_transcribe_ms, provider="sarvam")
 
+        db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic", payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms")}))
         if not speech_result:
+            technical_failure = audio_status != "silence"
+            state["audio_failure_seen"] = state.get("audio_failure_seen", False) or technical_failure
             silence_count = state.get("silence_count", 0) + 1
             state["silence_count"] = silence_count
             if silence_count <= 2:
@@ -1097,7 +962,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                     "No speech detected for call %s (attempt %d/2). Re-prompting user in %s.",
                     call_session_id, silence_count, language_code,
                 )
-                reprompt = _silence_reprompt(language_code, silence_count)
+                reprompt = _audio_problem_message(language_code, closing=False) if technical_failure else _silence_reprompt(language_code, silence_count)
                 state["recent_turns"].append({"speaker": "agent", "text": reprompt})
                 state["agent_turns"] += 1
                 await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=reprompt)
@@ -1107,16 +972,17 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                     reprompt, language_code=language_code, settings=settings, redis=redis,
                     speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0),
                 )
-                await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+                await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
                 await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
                 return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
             # Silence exceeded 2 retries -> finalize call gracefully
-            closing = _silence_closing(language_code)
+            failed_audio = state.get("audio_failure_seen", False)
+            closing = _audio_problem_message(language_code, closing=True) if failed_audio else _silence_closing(language_code)
             await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=closing)
             await _finalize_call(
                 db, workspace_id=workspace_id, call_session_id=call_session_id,
-                call_status="abandoned", end_reason="timeout", had_exchange=state["agent_turns"] > 1,
+                call_status="failed" if failed_audio else "abandoned", end_reason="audio_input_failed" if failed_audio else "timeout", had_exchange=state["agent_turns"] > 1,
                 language_code=language_code, settings=settings,
             )
             await redis.delete(_redis_key(token))
@@ -1125,6 +991,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
 
         # Reset silence counter on valid speech
         state["silence_count"] = 0
+        state["audio_failure_seen"] = False
 
         await _persist_turn(
             db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="customer",
@@ -1200,14 +1067,14 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
             t0 = time.perf_counter()
             kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
-            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
             return _twiml_speak_then_grace_listen(kind, content, action_url=closing_grace_url)
 
         await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
         t0 = time.perf_counter()
         kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
-        await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam")
+        await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
         await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
         return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
@@ -1237,11 +1104,10 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
     language_code = state.get("language_code", FALLBACK_LANGUAGE)
 
     twilio_recording_url = form.get("RecordingUrl") or ""
-    recording_duration = int(form.get("RecordingDuration") or "0")
 
     speech_result = ""
     stt_metadata: dict = {}
-    if twilio_recording_url and recording_duration > 0:
+    if twilio_recording_url:
         try:
             audio_bytes = await fetch_recording(
                 account_sid=settings.twilio_account_sid, auth_token=settings.twilio_auth_token, recording_url=twilio_recording_url
@@ -1373,8 +1239,8 @@ async def handle_status_webhook(*, token: str, form: dict[str, str], signature: 
         provider_duration = int(provider_dur_raw) if provider_dur_raw and provider_dur_raw.isdigit() else None
         async with workspace_scoped_session(workspace_id) as db:
             await _finalize_call(
-                db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
-                end_reason=state.get("pending_end_reason", "completed"), had_exchange=state["agent_turns"] > 1,
+                db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="failed" if state.get("audio_failure_seen") else "completed",
+                end_reason="audio_input_failed" if state.get("audio_failure_seen") else state.get("pending_end_reason", "completed"), had_exchange=state["agent_turns"] > 1,
                 language_code=state.get("language_code", FALLBACK_LANGUAGE), settings=settings,
                 provider_duration=provider_duration,
             )
