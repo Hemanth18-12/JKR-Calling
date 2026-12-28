@@ -28,22 +28,34 @@ _VALID_CONFIRMATION_RESPONSES = {"confirm", "reject", "correction"}
 def _mock_extract(*, customer_utterance: str, state: dict) -> ExtractionResult:
     from jkr_conversation import objections
     detected_objs = objections.detect_objections(customer_utterance)
+    detected_question = rag.looks_like_a_question(customer_utterance) or any(
+        cat in (objections.CAT_PRICE, objections.CAT_NEED_VALUE, objections.CAT_HOW_IT_WORKS, objections.CAT_APPOINTMENT_DOUBTS)
+        for cat in detected_objs
+    )
     is_objection = bool(detected_objs)
+    # The keyword detector deliberately includes neutral pricing inquiries.
+    # Only actual resistance should interrupt qualification after answering.
+    price_resistance = (
+        "expensive", "too much", "too high", "budget", "afford", "discount",
+        "cheaper", "lower price", "reduce", "bargain", "concession",
+        "overpriced", "not worth", "costly", "ఖరీదు", "ఎక్కువ", "డిస్కౌంట్",
+        "kharidu", "cost ekkuva", "chala cost", "महंगा", "महँगा",
+        "डिस्काउंट", "mehenga", "mahanga", "kam karo",
+    )
+    if detected_question and not any(term in customer_utterance.lower() for term in price_resistance):
+        detected_objs = [cat for cat in detected_objs if cat != objections.CAT_PRICE]
 
     awaiting_field = state.get("awaiting_field")
     extracted_fields: dict[str, str] = {}
     field_confidence: dict[str, float] = {}
-    if awaiting_field and not is_objection:
+    if awaiting_field and not is_objection and "?" not in customer_utterance:
         extracted_fields[awaiting_field] = customer_utterance
         field_confidence[awaiting_field] = 0.6 if len(customer_utterance.strip()) > 2 else 0.4
 
-    detected_question = rag.looks_like_a_question(customer_utterance) or (
-        is_objection and any(cat in (objections.CAT_PRICE, objections.CAT_NEED_VALUE, objections.CAT_HOW_IT_WORKS, objections.CAT_APPOINTMENT_DOUBTS) for cat in detected_objs)
-    )
     is_general_q = any(k in customer_utterance.lower() for k in ["hackathon", "what is mean", "who are you", "what are you", "weather", "meaning"])
     question_type = "general_knowledge" if is_general_q else "business_knowledge"
 
-    intent = "question" if detected_question else ("objection" if is_objection else "answer")
+    intent = "objection" if detected_objs else ("question" if detected_question else "answer")
 
     return ExtractionResult(
         turn_intent=intent,

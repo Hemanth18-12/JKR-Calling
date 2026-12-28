@@ -45,6 +45,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
+from app.live_providers._speech_common import select_tts_provider
 from app.live_providers.cartesia_tts import CartesiaTTS
 from app.live_providers.sarvam_stt import SarvamSTT
 from app.live_providers.sarvam_tts import SarvamTTS
@@ -126,7 +127,7 @@ async def synthesize_for_stream(
     silence indefinitely") — a documented P2 limitation, not a silent gap;
     see docs/TWILIO_MEDIA_STREAMS.md's Known Limitations section."""
     try:
-        if getattr(settings, "cartesia_api_key", "") or (getattr(settings, "tts_provider", "") == "cartesia" and not getattr(settings, "sarvam_tts_api_key", "")):
+        if select_tts_provider(settings) == "cartesia":
             tts = CartesiaTTS(
                 api_key=settings.cartesia_api_key or os.environ.get("CARTESIA_API_KEY", ""),
                 model=getattr(settings, "cartesia_model", "sonic-3.6"),
@@ -135,10 +136,12 @@ async def synthesize_for_stream(
         else:
             tts = SarvamTTS(api_key=settings.sarvam_tts_api_key or settings.sarvam_api_key, **({"speaker": speaker} if speaker else {}))
         wav_bytes = await tts.synthesize(text=text, language_code=language_code)
+        pcm16_bytes, sample_rate, _channels = wav_bytes_to_pcm16(wav_bytes)
+        if not pcm16_bytes:
+            return None
+        return pcm16_bytes, sample_rate
     except Exception:  # noqa: BLE001 — see docstring; caller handles None explicitly
         return None
-    pcm16_bytes, sample_rate, _channels = wav_bytes_to_pcm16(wav_bytes)
-    return pcm16_bytes, sample_rate
 
 
 @dataclass(frozen=True)

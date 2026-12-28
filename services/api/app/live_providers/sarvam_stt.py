@@ -14,10 +14,10 @@ Telugu-English), matching this product's actual use case.
 """
 
 import logging
-import os
 from dataclasses import dataclass
 
 from app.live_providers._shared_http import get_shared_http_client
+from app.live_providers._speech_common import openai_speech_key
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +37,15 @@ class SttTranscript:
 async def _fallback_transcribe_whisper(
     *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav"
 ) -> SttTranscript | None:
-    openai_api_key = os.getenv("OPENAI_API_KEY")
+    openai_api_key = openai_speech_key()
     if not openai_api_key:
         return None
-    client = get_shared_http_client()
     data = {"model": "whisper-1"}
+    language = language_code.lower().split("-")[0]
+    if language in {"te", "hi", "en"}:
+        data["language"] = language
     try:
+        client = get_shared_http_client()
         response = await client.post(
             "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {openai_api_key}"},
@@ -52,22 +55,25 @@ async def _fallback_transcribe_whisper(
         )
         response.raise_for_status()
         res_data = response.json()
-        transcript_text = (res_data.get("text") or "").strip()
-        logger.info("OpenAI Whisper fallback successfully transcribed audio: '%s'", transcript_text)
+        transcript_text = res_data["text"]
+        if not isinstance(transcript_text, str):
+            raise ValueError("Invalid Whisper transcript")
+        transcript_text = transcript_text.strip()
+        logger.info("OpenAI Whisper fallback transcription succeeded")
         return SttTranscript(
             text=transcript_text,
-            detected_language_code=language_code,
-            language_probability=1.0,
+            detected_language_code=None,
+            language_probability=None,
             raw_response=res_data,
         )
     except Exception as exc:
-        logger.exception("OpenAI Whisper fallback transcription failed: %s", exc)
+        logger.warning("OpenAI Whisper fallback transcription failed (%s)", type(exc).__name__)
         return None
 
 
 class SarvamSTT:
     def __init__(self, *, api_key: str, model: str = "saaras:v4"):
-        if not api_key and not os.getenv("OPENAI_API_KEY"):
+        if not api_key and not openai_speech_key():
             raise NotConfiguredError("Neither SARVAM_API_KEY nor OPENAI_API_KEY is set")
         self._api_key = api_key
         self._model = model
@@ -76,8 +82,8 @@ class SarvamSTT:
         self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix"
     ) -> SttTranscript:
         if self._api_key:
-            client = get_shared_http_client()
             try:
+                client = get_shared_http_client()
                 response = await client.post(
                     "https://api.sarvam.ai/speech-to-text",
                     headers={"api-subscription-key": self._api_key},
@@ -87,14 +93,17 @@ class SarvamSTT:
                 )
                 response.raise_for_status()
                 data = response.json()
+                transcript = data["transcript"]
+                if not isinstance(transcript, str):
+                    raise ValueError("Invalid Sarvam transcript")
                 return SttTranscript(
-                    text=(data.get("transcript") or "").strip(),
+                    text=transcript.strip(),
                     detected_language_code=data.get("language_code"),
                     language_probability=data.get("language_probability"),
                     raw_response=data,
                 )
             except Exception as exc:
-                logger.warning("Sarvam STT failed (%s), attempting OpenAI Whisper fallback...", exc)
+                logger.warning("Sarvam STT failed (%s), attempting OpenAI Whisper fallback...", type(exc).__name__)
 
         # Fallback to OpenAI Whisper
         fallback = await _fallback_transcribe_whisper(

@@ -136,3 +136,26 @@ async def test_real_mode_falls_back_on_malformed_json_shape():
     # treats it as empty rather than raising.
     assert result.extracted_fields == {}
     assert result.is_mock is False  # the call succeeded and returned parseable (if odd) JSON
+
+
+async def test_mock_pricing_question_does_not_count_as_an_objection_or_booking_answer():
+    state = new_conversation_state(objective="book_appointment", language="en-IN")
+    result = await extractor.extract(customer_utterance="root canal cost enta?", state=state, llm_client=None)
+    assert result.detected_question is True
+    assert result.turn_intent == "question"
+    assert result.objection is None
+    assert result.extracted_fields == {}
+
+
+async def test_mock_price_resistance_still_counts_as_an_objection():
+    state = new_conversation_state(objective="book_appointment", language="en-IN")
+    result = await extractor.extract(customer_utterance="That cost is too high for my budget", state=state, llm_client=None)
+    assert result.objection == "price"
+    assert result.extracted_fields == {}
+
+
+async def test_mock_question_does_not_fill_awaited_booking_field():
+    state = new_conversation_state(objective="book_appointment", language="en-IN")
+    result = await extractor.extract(customer_utterance="What time do you close today?", state=state, llm_client=None)
+    assert result.detected_question is True
+    assert result.extracted_fields == {}
