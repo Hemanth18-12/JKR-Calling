@@ -40,7 +40,7 @@ if "ssl=" in raw_url and "psycopg" in raw_url:
     raw_url = raw_url.replace("ssl=", "sslmode=")
 
 MIGRATIONS_DATABASE_URL_SYNC = raw_url
-config.set_main_option("sqlalchemy.url", MIGRATIONS_DATABASE_URL_SYNC)
+config.set_main_option("sqlalchemy.url", MIGRATIONS_DATABASE_URL_SYNC.replace("%", "%%"))
 
 
 
