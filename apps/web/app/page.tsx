@@ -2,6 +2,7 @@ import { Badge, buttonVariants } from "@jkr/ui";
 import { ArrowRight, Bot, Check, CheckCircle2, ChevronRight, Globe2, Headphones, Megaphone, PhoneCall, ShieldCheck, Sparkles, Zap } from "lucide-react";
 import Link from "next/link";
 import { LandingInteractive } from "@/components/landing/landing-interactive";
+import { InstallAppButton } from "@/components/pwa-provider";
 
 const FEATURES = [
   {
@@ -157,6 +158,7 @@ export default function LandingPage() {
             <Link href="/security" className={buttonVariants({ size: "lg", variant: "outline" })}>
               See our safety model
             </Link>
+            <InstallAppButton />
           </div>
 
           {/* Real Metrics Strip */}

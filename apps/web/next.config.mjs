@@ -8,6 +8,15 @@ const nextConfig = {
   experimental: {
     typedRoutes: true,
   },
+  async headers() {
+    return [{
+      source: "/jkr-sw.js",
+      headers: [
+        { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        { key: "Service-Worker-Allowed", value: "/" },
+      ],
+    }];
+  },
   async rewrites() {
     const apiUrl =
       process.env.API_BASE_URL ||

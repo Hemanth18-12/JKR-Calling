@@ -112,3 +112,48 @@ h1, h2, h3, .font-display {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Keep installed mobile controls clear of device cut-outs and the home indicator. */
+.jkr-app-shell {
+  min-height: 100dvh;
+}
+.jkr-faq-panel {
+  max-height: calc(100dvh - 48px);
+}
+@media (max-width: 767px) {
+  /* Public pages, including the standalone sign-in screen, have no app shell. */
+  body:not(:has(.jkr-app-shell)) {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  }
+  .jkr-app-shell {
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  }
+  .jkr-mobile-header {
+    height: calc(3.5rem + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .jkr-mobile-drawer {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .jkr-mobile-nav {
+    padding-bottom: calc(.375rem + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(.5rem + env(safe-area-inset-left, 0px));
+    padding-right: calc(.5rem + env(safe-area-inset-right, 0px));
+  }
+  .jkr-app-main {
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+  }
+  .jkr-faq-position {
+    --jkr-faq-min-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    bottom: var(--jkr-faq-min-bottom) !important;
+    max-width: calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  }
+  .jkr-faq-panel {
+    max-width: 100%;
+    max-height: calc(100dvh - 9rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
