@@ -1,6 +1,8 @@
 import { agentsApi } from "@jkr/sdk";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@jkr/ui";
 import { notFound } from "next/navigation";
+import Link from "next/link";
+import { BookOpen, Mic, Settings2, MessageSquare, ArrowRight } from "lucide-react";
 
 import { PublishButton } from "@/components/publish-button";
 import { AgentOverviewControls } from "@/components/agent-overview-controls";
@@ -16,6 +18,27 @@ export default async function AgentOverviewPage({ params }: { params: { agentId:
   return (
     <div className="max-w-4xl space-y-6">
       <AgentOverviewControls workspaceId={workspace.id} agent={agent} />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Prepare your assistant</CardTitle>
+          <CardDescription>Review the real business information and test conversations before publishing. {agent.published_version_id ? "A published version is available; edits may require publishing a new version." : "This assistant has no published version yet."}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          {[
+            { segment: "knowledge", title: "Business knowledge", note: "Products, prices, timings and policies", icon: BookOpen },
+            { segment: "persona", title: "Conversation style", note: "Greeting, objective and language", icon: Settings2 },
+            { segment: "voice", title: "Voice settings", note: "Review pronunciation and speaking speed", icon: Mic },
+            { segment: "test", title: "Test conversations", note: "Text simulation and authorized phone test", icon: MessageSquare },
+          ].map(({ segment, title, note, icon: Icon }) => (
+            <Link key={segment} href={`/app/agents/${agent.id}/${segment}` as never} className="flex items-center gap-3 rounded-xl border border-border bg-surface-raised/50 p-3 transition-colors hover:border-primary focus-visible:outline-primary">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><Icon className="h-4 w-4" /></span>
+              <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{title}</span><span className="block text-xs text-muted-foreground">{note}</span></span>
+              <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+            </Link>
+          ))}
+        </CardContent>
+      </Card>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Card>
