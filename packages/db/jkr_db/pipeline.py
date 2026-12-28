@@ -147,7 +147,8 @@ async def _dispatch_follow_up(db: AsyncSession, *, workspace_id: uuid.UUID, foll
                 follow_up_task.status = "failed"
                 follow_up_task.payload = {**follow_up_task.payload, "error": out.get("error")}
             else:
-                follow_up_task.status = out["status"]
+                follow_up_task.status = "sent" if out["status"] == "sent" else "pending"
+                follow_up_task.payload = {**follow_up_task.payload, "delivery_status": out["status"]}
                 if out.get("provider_message_id"):
                     follow_up_task.payload = {**follow_up_task.payload, "provider_message_id": out.get("provider_message_id")}
         except (ToolNotDefinedError, ToolNotEnabledError) as exc:
