@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.deps import AuthContext, require_permission, workspace_db_for
-from app.modules.live_call import service
+from app.modules.live_call import record_turns, service
 from app.modules.live_call.schemas import LiveTestCallCreate, LiveTestCallStarted
 
 router = APIRouter(prefix="/live-call", tags=["live-call"])
@@ -71,7 +71,7 @@ async def twilio_recording_webhook(
 ) -> Response:
     form = {k: str(v) for k, v in (await request.form()).items()}
     signature = request.headers.get("X-Twilio-Signature")
-    twiml = await service.handle_recording_webhook(token=token, form=form, signature=signature, settings=settings, redis=get_redis())
+    twiml = await record_turns.dispatch_recording_turn(token=token, form=form, signature=signature, settings=settings, redis=get_redis())
     return Response(content=twiml, media_type="application/xml")
 
 
@@ -83,7 +83,23 @@ async def twilio_closing_grace_webhook(
 ) -> Response:
     form = {k: str(v) for k, v in (await request.form()).items()}
     signature = request.headers.get("X-Twilio-Signature")
-    twiml = await service.handle_closing_grace_webhook(token=token, form=form, signature=signature, settings=settings, redis=get_redis())
+    twiml = await record_turns.dispatch_recording_turn(token=token, form=form, signature=signature, settings=settings, redis=get_redis(), grace=True)
+    return Response(content=twiml, media_type="application/xml")
+
+
+@router.post("/webhooks/twilio/reply/{token}/{turn_id}")
+async def twilio_recording_reply_webhook(
+    token: str,
+    turn_id: str,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    signature = request.headers.get("X-Twilio-Signature")
+    twiml = await record_turns.poll_recording_turn(
+        token=token, turn_id=turn_id, form=form, signature=signature,
+        settings=settings, redis=get_redis(),
+    )
     return Response(content=twiml, media_type="application/xml")
 
 

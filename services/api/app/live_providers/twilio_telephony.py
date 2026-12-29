@@ -8,6 +8,8 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import re
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -54,26 +56,51 @@ class TwilioClient:
         return response.json()["sid"]
 
 
+def _recording_audio_url(*, account_sid: str, recording_url: str) -> str:
+    """Only send Twilio credentials to the expected recording resource."""
+    parsed = urlsplit(recording_url)
+    host = parsed.hostname or ""
+    trusted_host = host == "api.twilio.com" or re.fullmatch(
+        r"api(?:\.[a-z0-9-]+){1,2}\.twilio\.com", host
+    )
+    expected_path = rf"/2010-04-01/Accounts/{re.escape(account_sid)}/Recordings/RE[0-9a-fA-F]{{32}}(?:\.wav)?"
+    if (
+        parsed.scheme != "https" or not trusted_host or parsed.port not in (None, 443)
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
+        or not re.fullmatch(expected_path, parsed.path)
+    ):
+        raise ValueError("Unexpected Twilio recording URL")
+    return recording_url if parsed.path.endswith(".wav") else f"{recording_url}.wav"
+
+
 async def fetch_recording(*, account_sid: str, auth_token: str, recording_url: str) -> bytes:
-    """Downloads a completed <Record> recording's audio bytes — Twilio's
-    recording resource requires the same Basic Auth as every other REST call,
-    and the plain RecordingUrl Twilio posts back needs a format suffix
-    appended to fetch actual audio rather than the resource's JSON metadata."""
-    url = recording_url if recording_url.endswith(".wav") else f"{recording_url}.wav"
-    # The Record callback can arrive before the audio resource is ready.
-    async with httpx.AsyncClient(timeout=5.0, auth=(account_sid, auth_token), follow_redirects=True) as client:
-        for attempt in range(3):
-            try:
-                response = await client.get(url)
-            except (httpx.TimeoutException, httpx.TransportError):
-                if attempt == 2:
-                    raise
-            else:
-                if response.status_code not in {404, 409, 425, 429, 500, 502, 503, 504} or attempt == 2:
-                    response.raise_for_status()
-                    return response.content
-            await asyncio.sleep(0.2 * (attempt + 1))
-    raise RuntimeError("Recording download failed")
+    """Get a recording even when Twilio's action callback precedes media availability.
+
+    A finite, shared deadline bounds all retries. Once Twilio's trusted API
+    redirects to a signed media URL, HTTPX removes Basic auth on cross-origin
+    redirects. Audio content is validated by the PCM preparation stage.
+    """
+    url = _recording_audio_url(account_sid=account_sid, recording_url=recording_url)
+    retryable = {404, 409, 425, 429, 500, 502, 503, 504}
+    delays = (0.25, 0.5, 1.0, 1.5, 2.0, 2.0)
+    async with asyncio.timeout(10.0):
+        async with httpx.AsyncClient(timeout=2.5, auth=(account_sid, auth_token), follow_redirects=True) as client:
+            for attempt in range(len(delays) + 1):
+                try:
+                    response = await client.get(url)
+                except (httpx.TimeoutException, httpx.TransportError):
+                    if attempt == len(delays):
+                        raise
+                else:
+                    if response.status_code not in retryable:
+                        response.raise_for_status()
+                        if response.content:
+                            return response.content
+                    elif attempt == len(delays):
+                        response.raise_for_status()
+                if attempt < len(delays):
+                    await asyncio.sleep(delays[attempt])
+    raise RuntimeError("Recording download returned no audio")
 
 
 def validate_twilio_signature(*, auth_token: str, url: str, params: dict[str, str], signature: str) -> bool:

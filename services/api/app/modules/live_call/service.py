@@ -101,7 +101,7 @@ FALLBACK_LANGUAGE = "en-IN"  # only used if Sarvam TTS errors and we fall back t
 # gap. This whole class of bug goes away once real streaming VAD (which
 # can tell "still thinking" apart from "done talking") replaces <Record> —
 # see docs/REALTIME_VOICE_MIGRATION_AUDIT.md.
-RECORD_SILENCE_TIMEOUT_SECONDS = 2
+RECORD_SILENCE_TIMEOUT_SECONDS = 4
 
 
 def _sarvam_language_code(primary_language: str | None) -> str:
@@ -154,6 +154,14 @@ def _resolve_tts_pace(voice: VoicePersona | None) -> float:
 
 def _redis_key(token: str) -> str:
     return f"{REDIS_KEY_PREFIX}{token}"
+
+
+def _ended_redis_key(token: str) -> str:
+    return f"{REDIS_KEY_PREFIX}{token}:provider_ended"
+
+
+async def _call_has_ended(redis: Any, token: str) -> bool:
+    return await redis.get(_ended_redis_key(token)) is not None or await redis.get(_redis_key(token)) is None
 
 
 def _audio_redis_key(audio_id: str) -> str:
@@ -513,7 +521,7 @@ def _twiml_speak_and_record(kind: str, content: str, *, action_url: str) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="30" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="do-not-trim" playBeep="true"/>'
+        f'trim="do-not-trim" finishOnKey="" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">We did not catch a response. Thank you, goodbye.</Say><Hangup/></Response>'
     )
 
@@ -540,7 +548,7 @@ def _twiml_speak_then_grace_listen(kind: str, content: str, *, action_url: str) 
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="6" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="trim-silence" playBeep="true"/>'
+        f'trim="trim-silence" finishOnKey="" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">Goodbye.</Say><Hangup/></Response>'
     )
 
@@ -744,6 +752,10 @@ async def _finalize_call(
     turns = list(turns_result.scalars().all())
     # Repeated agent prompts do not constitute a customer exchange.
     had_exchange = any(t.speaker == "customer" and t.text.strip() for t in turns)
+    if call_status == "completed" and not had_exchange:
+        # Twilio completed means the phone connection ended, not that the
+        # agent heard or understood the customer.
+        call_status, end_reason = "abandoned", "customer_hangup"
     full_text = "\n".join(f"[{t.speaker}] {t.text}" for t in turns)
 
     now = datetime.now(UTC)
@@ -951,7 +963,14 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         except Exception as exc:  # failure is distinct from a silent customer
             logger.warning("Audio input failed for call %s at %s (%s)", call_session_id, audio_status, type(exc).__name__)
 
+    # A caller may hang up while we wait for the media/transcription. Do
+    # not resurrect Redis state or run business tools for an ended session.
+    if await _call_has_ended(redis, token):
+        return _twiml_hangup_only()
     async with workspace_scoped_session(workspace_id) as db:
+        active_session = (await db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+        if active_session is None or active_session.status != "in_progress":
+            return _twiml_hangup_only()
         if fetch_recording_ms is not None:
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="twilio_recording_fetch", duration_ms=fetch_recording_ms, provider="twilio")
         if stt_transcribe_ms is not None:
@@ -972,7 +991,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                 state["recent_turns"].append({"speaker": "agent", "text": reprompt})
                 state["agent_turns"] += 1
                 await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=reprompt)
-                await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+                await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
                 t0 = time.perf_counter()
                 kind, content = await _speak(
                     reprompt, language_code=language_code, settings=settings, redis=redis,
@@ -1032,6 +1051,8 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         for stage, duration_ms in result.latency_ms.items():
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage=f"engine_{stage}", duration_ms=duration_ms, provider="jkr_conversation")
 
+        if await _call_has_ended(redis, token):
+            return _twiml_hangup_only()
         tool_failed = await _execute_tool_calls(
             db, workspace_id=workspace_id, call_session_id=call_session_id, call_session=call_session, result=result,
         )
@@ -1070,14 +1091,14 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             # captured nothing). handle_closing_grace_webhook does the real
             # finalize (on silence) or resumes the conversation (on speech).
             state["pending_end_reason"] = _end_reason_for(result)
-            await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+            await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
             t0 = time.perf_counter()
             kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="turn_total_backend", duration_ms=int((time.perf_counter() - turn_t0) * 1000))
             return _twiml_speak_then_grace_listen(kind, content, action_url=closing_grace_url)
 
-        await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
         t0 = time.perf_counter()
         kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
         await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="tts_synthesize", duration_ms=int((time.perf_counter() - t0) * 1000), provider=select_tts_provider(settings))
@@ -1136,10 +1157,15 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
                     "stt_requested_language_code": language_code,
                 }
         except Exception as exc:  # noqa: BLE001 — log error, never kill the call over a transcription hiccup
-            logger.exception("Error during closing grace recording fetch or STT for call %s: %s", call_session_id, exc)
+            logger.warning("Closing grace audio input failed for call %s (%s)", call_session_id, type(exc).__name__)
             speech_result = ""
 
+    if await _call_has_ended(redis, token):
+        return _twiml_hangup_only()
     async with workspace_scoped_session(workspace_id) as db:
+        active_session = (await db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+        if active_session is None or active_session.status != "in_progress":
+            return _twiml_hangup_only()
         if not speech_result:
             # Silence within the grace window — the closing already fully
             # played; now really end the call.
@@ -1189,6 +1215,8 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         for stage, duration_ms in result.latency_ms.items():
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage=f"engine_{stage}", duration_ms=duration_ms, provider="jkr_conversation")
 
+        if await _call_has_ended(redis, token):
+            return _twiml_hangup_only()
         tool_failed = await _execute_tool_calls(
             db, workspace_id=workspace_id, call_session_id=call_session_id, call_session=call_session, result=result,
         )
@@ -1205,11 +1233,11 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         force_close = result.call_should_end or result.planner_action == "HUMAN_HANDOFF"
         if force_close:
             state["pending_end_reason"] = _end_reason_for(result)
-            await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+            await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
             kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
             return _twiml_speak_then_grace_listen(kind, content, action_url=closing_grace_url)
 
-        await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
         kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
         return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
@@ -1240,6 +1268,10 @@ async def handle_status_webhook(*, token: str, form: dict[str, str], signature: 
     if call_status in {"in-progress", "ringing", "queued"}:
         return
 
+    # Stop a deferred recording worker without deleting the call-state
+    # snapshot until DB finalization succeeds (a status retry can recover).
+    if settings.twilio_voice_transport != "media_stream":
+        await redis.set(_ended_redis_key(token), "1", ex=REDIS_TTL_SECONDS)
     if call_status == "completed":
         provider_dur_raw = form.get("CallDuration")
         provider_duration = int(provider_dur_raw) if provider_dur_raw and provider_dur_raw.isdigit() else None
