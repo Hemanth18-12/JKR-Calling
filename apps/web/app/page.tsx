@@ -1,289 +1,112 @@
-import { Badge, buttonVariants } from "@jkr/ui";
-import { ArrowRight, Bot, Check, CheckCircle2, ChevronRight, Globe2, Headphones, Megaphone, PhoneCall, ShieldCheck, Sparkles, Zap } from "lucide-react";
+import { buttonVariants } from "@jkr/ui";
+import { ArrowRight, ArrowUpRight, CalendarCheck, Check, Globe2, Headphones, MessageCircle, PhoneCall, ShieldCheck, Zap } from "lucide-react";
 import Link from "next/link";
 import { LandingInteractive } from "@/components/landing/landing-interactive";
 import { InstallAppButton } from "@/components/pwa-provider";
 
 const FEATURES = [
-  {
-    icon: PhoneCall,
-    title: "Calls that sound human, disclose they are AI",
-    description:
-      "Natural Telugu, Hindi, and English conversation with real interruption handling: every call opens with a brief, honest disclosure.",
-    color: "text-primary",
-  },
-  {
-    icon: Globe2,
-    title: "Built for India, not translated for it",
-    description:
-      "Fluent Telugu-English and Hindi-English code-switching, authentic Indian names, rupee amounts, and calling-hours that respect local norms.",
-    color: "text-amber-400",
-  },
-  {
-    icon: ShieldCheck,
-    title: "Safety before scale",
-    description:
-      "Consent, suppression, and calling-window checks run before every dial. No real call is ever placed without explicit authorization.",
-    color: "text-emerald-400",
-  },
+  { icon: PhoneCall, title: "Customer calls", description: "Create agents for sales, service inquiries, follow-ups, and customer support." },
+  { icon: Globe2, title: "Speak their language", description: "Choose Telugu, Hindi, English, or conversational Telugu-English and Hindi-English." },
+  { icon: CalendarCheck, title: "Appointment workflows", description: "Check availability, confirm bookings, and configure follow-up messages." },
+  { icon: ShieldCheck, title: "Test before you dial", description: "Review conversations in a simulated test lab before placing an authorized phone call." },
 ];
 
-const PRICING_TIERS = [
-  {
-    name: "Starter Recharge",
-    price: "₹100",
-    coins: "300 Coins",
-    minutes: "5.0 Minutes of voice calls",
-    features: [
-      "Exact per-second billing (1 coin = 1 second)",
-      "Telugu, Hindi, and English bilingual AI",
-      "Real-time turn interruption handling",
-      "Instant UPI QR activation",
-    ],
-    popular: false,
-    cta: "Start Free",
-  },
-  {
-    name: "Growth Tier",
-    price: "₹250",
-    coins: "850 Coins",
-    minutes: "14.2 Minutes (+50 Bonus Coins)",
-    features: [
-      "Exact per-second billing with zero minute rounding",
-      "Priority telephony routing via Twilio & Dograh",
-      "Full conversation audio recordings & transcripts",
-      "Live supervisor whisper & barge-in console",
-    ],
-    popular: true,
-    cta: "Get Started",
-  },
-  {
-    name: "Enterprise Scale",
-    price: "₹400",
-    coins: "1,350 Coins",
-    minutes: "22.5 Minutes of talk time",
-    features: [
-      "Lowest cost per talk-second in India",
-      "Dedicated low-latency streaming pipeline",
-      "Multi-agent team support with custom personas",
-      "Webhooks & calendar tool integrations",
-    ],
-    popular: false,
-    cta: "Get Started",
-  },
+const PACKAGES = [
+  { name: "Starter", price: "₹100", coins: "300", time: "5 min", features: ["300 talk-time coins", "A simple way to try your workflow"] },
+  { name: "Growth", price: "₹250", coins: "850", time: "14 min 10 sec", features: ["800 base + 50 bonus coins", "For more frequent phone tests and calls"] },
+  { name: "Pro Value", price: "₹400", coins: "1,350", time: "22 min 30 sec", features: ["1,350 talk-time coins", "For a larger call budget"] },
 ];
-
-function BrandWaveform() {
-  const bars = [4, 8, 14, 20, 26, 20, 24, 16, 9, 22, 26, 18, 7, 24, 20, 12, 26, 18, 9, 15];
-  return (
-    <div className="flex items-end justify-center gap-[3px] h-12" aria-hidden="true">
-      {bars.map((h, i) => (
-        <span
-          key={i}
-          className="w-[3px] rounded-full bg-primary/80 animate-pulse"
-          style={{
-            height: `${h}px`,
-            animationDuration: `${0.7 + (i % 5) * 0.2}s`,
-            animationDelay: `${(i % 4) * 0.1}s`,
-          }}
-        />
-      ))}
-    </div>
-  );
-}
 
 export default function LandingPage() {
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-background font-sans text-foreground">
-      {/* Background grid */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(#ffffff06_1px,transparent_1px)] [background-size:24px_24px]" aria-hidden="true" />
-
-      {/* Navigation */}
-      <header className="relative z-10 mx-auto flex max-w-6xl items-center justify-between px-6 py-5 border-b border-border/40">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-black font-bold shadow-sm">
-            <Zap className="h-4 w-4 fill-black" />
-          </div>
-          <span className="font-display text-base font-bold tracking-tight text-foreground">JKR AI Calling</span>
+    <div className="min-h-screen overflow-x-hidden bg-background text-foreground">
+      <header className="sticky top-0 z-20 border-b border-border/70 bg-background/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6 sm:py-4">
+          <Link href="/" className="flex shrink-0 items-center gap-2 font-display font-bold tracking-tight">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground"><Zap className="h-5 w-5 fill-current" /></span>
+            <span>JKR<span className="hidden sm:inline"> Calling</span></span>
+          </Link>
+          <nav aria-label="Main navigation" className="flex items-center gap-1 sm:gap-3">
+            <a href="#pricing" className="hidden px-3 py-2 text-sm font-medium text-muted-foreground hover:text-foreground sm:inline-block">Pricing</a>
+            <Link href="/login" className={buttonVariants({ variant: "ghost", size: "sm" })}>Log in</Link>
+            <Link href="/signup" className={buttonVariants({ size: "sm" })}>Get started <ArrowRight className="ml-1 h-4 w-4" /></Link>
+          </nav>
         </div>
-        <nav className="flex items-center gap-2.5">
-          <Link href="/pricing" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-            Pricing
-          </Link>
-          <Link href="/login" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-            Log in
-          </Link>
-          <Link href="/signup" className={buttonVariants({ variant: "default", size: "sm" })}>
-            <span className="font-bold">Get started</span>
-            <ArrowRight className="h-3.5 w-3.5 ml-1" />
-          </Link>
-        </nav>
       </header>
-
-      {/* Hero Section */}
-      <main className="relative z-10">
-        <section className="mx-auto flex max-w-5xl flex-col items-center gap-7 px-6 pb-20 pt-16 text-center">
-          <Badge variant="outline" className="gap-2 px-3 py-1 text-xs border-primary/40 text-primary">
-            <span className="h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
-            India-first · Multilingual · Outcome-driven
-          </Badge>
-
-          {/* Waveform motif */}
-          <div className="w-full max-w-xs my-1">
-            <BrandWaveform />
-          </div>
-
-          <h1 className="font-display max-w-3xl text-4xl font-bold tracking-tight text-foreground sm:text-5xl lg:text-6xl leading-[1.1]">
-            An AI revenue agent that{" "}
-            <span className="text-primary font-black">
-              calls leads
-            </span>
-            , understands customers, and{" "}
-            <span className="underline decoration-primary decoration-4 underline-offset-4">
-              proves it worked
-            </span>
-            .
-          </h1>
-
-          <p className="max-w-2xl text-base leading-relaxed text-muted-foreground sm:text-lg">
-            Not a toy bot. JKR AI Calling qualifies leads, answers from your approved
-            knowledge, books appointments, and hands off to your team in Telugu, Hindi, English, or natural bilingual mixes.
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <Link href="/signup" className={buttonVariants({ size: "lg", variant: "default" })}>
-              <span className="font-bold">Start free in 2 minutes</span>
-              <ArrowRight className="h-4 w-4 ml-1.5" />
-            </Link>
-            <Link href="/security" className={buttonVariants({ size: "lg", variant: "outline" })}>
-              See our safety model
-            </Link>
-            <InstallAppButton />
-          </div>
-
-          {/* Real Metrics Strip */}
-          <div className="mt-6 grid grid-cols-3 gap-6 rounded-xl border border-border/80 bg-surface px-8 py-4 shadow-sm">
-            <div className="text-center">
-              <p className="font-display text-2xl font-bold tabular-nums text-foreground">3</p>
-              <p className="text-xs text-muted-foreground font-medium">Native Indic Languages</p>
-            </div>
-            <div className="text-center border-x border-border/40 px-6">
-              <p className="font-display text-2xl font-bold tabular-nums text-primary">10</p>
-              <p className="text-xs text-muted-foreground font-medium">Compliance Safety Checks</p>
-            </div>
-            <div className="text-center">
-              <p className="font-display text-2xl font-bold tabular-nums text-foreground">₹32</p>
-              <p className="text-xs text-muted-foreground font-medium">Avg. Cost Per Booking</p>
-            </div>
-          </div>
-        </section>
-
-        {/* Live Interactive Product Preview & Voice Player */}
-        <section className="pb-24">
-          <LandingInteractive />
-        </section>
-
-        {/* Value Proposition Cards */}
-        <section className="mx-auto max-w-6xl px-6 pb-24">
-          <div className="text-center mb-10">
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-              Engineered for genuine business trust
-            </h2>
-            <p className="text-sm text-muted-foreground mt-1 max-w-lg mx-auto">
-              Every turn is governed by strict tenant isolation, safety checks, and compliant disclosure.
-            </p>
-          </div>
-
-          <div className="grid gap-5 sm:grid-cols-3">
-            {FEATURES.map((f) => (
-              <div
-                key={f.title}
-                className="group rounded-xl border border-border/80 bg-surface p-6 shadow-sm transition-all duration-200 hover:border-primary/50"
-              >
-                <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-lg border border-border/80 bg-surface-raised">
-                  <f.icon className={`h-5 w-5 ${f.color}`} />
-                </div>
-                <h3 className="mb-2 font-display text-base font-semibold text-foreground">{f.title}</h3>
-                <p className="text-sm leading-relaxed text-muted-foreground">{f.description}</p>
+      <main>
+        <section className="relative isolate overflow-hidden border-b border-border/40">
+          <div className="pointer-events-none absolute -right-40 -top-40 -z-10 h-[36rem] w-[36rem] rounded-full bg-primary/10 blur-[100px]" aria-hidden="true" />
+          <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 pb-12 pt-12 sm:px-6 sm:pb-20 sm:pt-20 lg:grid-cols-[1fr_0.95fr]">
+            <div>
+              <div className="mb-5 flex items-center gap-2 text-sm font-medium text-primary"><span className="h-2 w-2 rounded-full bg-primary" /> AI voice for Indian businesses</div>
+              <h1 className="font-display max-w-[15ch] text-4xl font-bold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
+                Better customer conversations, <span className="text-primary">one call at a time.</span>
+              </h1>
+              <p className="mt-5 max-w-lg text-base leading-relaxed text-muted-foreground sm:text-lg">
+                Build a voice agent that understands your business. Talk to customers in their preferred language, answer questions, coordinate appointments, and keep track of every conversation.
+              </p>
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <Link href="/signup" className={buttonVariants({ size: "lg" })}>Create your agent <ArrowRight className="ml-2 h-4 w-4" /></Link>
+                <a href="#preview" className={buttonVariants({ size: "lg", variant: "outline" })}>See how it works</a>
+                <InstallAppButton />
               </div>
+              <div className="mt-8 flex flex-wrap gap-2 text-sm text-muted-foreground">
+                {["తెలుగు", "हिन्दी", "English", "Mixed language"].map(label => <span className="rounded-full border border-border px-3 py-1.5" key={label}>{label}</span>)}
+              </div>
+            </div>
+            <div id="preview" className="scroll-mt-24"><LandingInteractive /></div>
+          </div>
+        </section>
+
+        <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">One workspace for your calls</h2>
+              <p className="mt-2 max-w-xl text-sm text-muted-foreground sm:text-base">Manage agents, knowledge, customer conversations, and follow-ups in one place.</p></div>
+            <Link href="/security" className="flex items-center gap-1 text-sm font-medium text-primary">Safety and privacy <ArrowUpRight className="h-4 w-4" /></Link>
+          </div>
+          <div className="mt-7 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {FEATURES.map(({ icon: Icon, title, description }) => (
+              <article key={title} className="rounded-2xl border border-border bg-surface p-5 transition-colors hover:border-primary/40">
+                <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary"><Icon className="h-5 w-5" /></div>
+                <h3 className="font-display text-base font-semibold">{title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{description}</p>
+              </article>
             ))}
           </div>
         </section>
-
-        {/* Honest Pricing in Coins Section */}
-        <section className="mx-auto max-w-6xl px-6 pb-28 border-t border-border/40 pt-20">
-          <div className="text-center mb-12">
-            <Badge variant="outline" className="border-primary/40 text-primary mb-2 text-xs">
-              Transparent Pricing
-            </Badge>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-              Transparent coin packages. Zero hidden telephony fees.
-            </h2>
-            <p className="text-sm text-muted-foreground mt-1.5 max-w-xl mx-auto">
-              1 Coin = 1 Second of live AI conversation. Pay only for exact talk seconds without minute rounding.
-            </p>
+        <section className="border-y border-border/60 bg-surface/60">
+          <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-16">
+            <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">From setup to your first conversation</h2>
+            <div className="mt-7 grid gap-4 md:grid-cols-3">
+              {[
+                { icon: Headphones, title: "Configure an agent", body: "Add your business information, choose a voice and language, and publish an agent." },
+                { icon: MessageCircle, title: "Try a mock conversation", body: "Check common questions in Test Lab. Then use the separate authorized phone test when ready." },
+                { icon: CalendarCheck, title: "Review and follow up", body: "Inspect transcripts, listening checks, outcomes and backend timings. Connect supported booking and messaging providers." },
+              ].map(({ icon: Icon, title, body }) => <article key={title} className="rounded-2xl border border-border bg-background p-5">
+                <Icon className="mb-4 h-6 w-6 text-primary" /><h3 className="font-semibold">{title}</h3><p className="mt-2 text-sm leading-relaxed text-muted-foreground">{body}</p>
+              </article>)}
+            </div>
           </div>
-
-          <div className="grid gap-6 md:grid-cols-3">
-            {PRICING_TIERS.map((tier) => (
-              <div
-                key={tier.name}
-                className={`relative rounded-2xl border p-6 flex flex-col justify-between transition-all ${
-                  tier.popular
-                    ? "border-primary bg-surface shadow-md"
-                    : "border-border/80 bg-surface/70"
-                }`}
-              >
-                {tier.popular && (
-                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-primary px-3 py-0.5 text-[11px] font-bold text-black uppercase tracking-wider">
-                    Most Popular
-                  </div>
-                )}
-
-                <div>
-                  <h3 className="font-display text-base font-bold text-foreground">{tier.name}</h3>
-                  <div className="mt-3 flex items-baseline gap-1">
-                    <span className="font-display text-3xl font-extrabold text-foreground num-tabular">{tier.price}</span>
-                    <span className="text-xs text-muted-foreground">one-time</span>
-                  </div>
-                  <div className="mt-1 rounded-md bg-surface-raised px-2.5 py-1 text-xs font-semibold text-primary inline-block">
-                    {tier.coins} · <span className="text-foreground">{tier.minutes}</span>
-                  </div>
-
-                  <ul className="mt-6 space-y-2.5 text-xs text-muted-foreground">
-                    {tier.features.map((feat) => (
-                      <li key={feat} className="flex items-start gap-2">
-                        <Check className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
-                        <span>{feat}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div className="pt-6 mt-6 border-t border-border/40">
-                  <Link
-                    href="/signup"
-                    className={buttonVariants({
-                      variant: tier.popular ? "default" : "outline",
-                      className: "w-full font-bold text-xs h-10",
-                    })}
-                  >
-                    {tier.cta}
-                  </Link>
-                </div>
-              </div>
-            ))}
+        </section>
+        <section id="pricing" className="mx-auto max-w-6xl scroll-mt-24 px-4 py-14 sm:px-6 sm:py-20">
+          <h2 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">Recharge as you need</h2>
+          <p className="mt-2 max-w-xl text-sm text-muted-foreground">One coin corresponds to one billed call second. Review the current balance, rates, payment details and applicable provider charges in your workspace.</p>
+          <div className="mt-7 grid gap-4 md:grid-cols-3">
+            {PACKAGES.map(tier => <article key={tier.name} className={`flex flex-col rounded-2xl border bg-surface p-5 sm:p-6 ${tier.name === "Growth" ? "border-primary/70" : "border-border"}`}>
+              <h3 className="text-base font-semibold">{tier.name}</h3>
+              <div className="mt-3 flex items-baseline gap-2"><span className="font-display text-4xl font-bold tracking-tight">{tier.price}</span><span className="text-sm text-muted-foreground">recharge</span></div>
+              <p className="mt-2 text-sm font-semibold text-primary">{tier.coins} coins · {tier.time}</p>
+              <ul className="my-6 flex-1 space-y-3">{tier.features.map(feature => <li key={feature} className="flex gap-2 text-sm text-muted-foreground"><Check className="h-4 w-4 shrink-0 text-primary" />{feature}</li>)}</ul>
+              <Link href="/signup" className={buttonVariants({ variant: tier.name === "Growth" ? "default" : "outline", className: "w-full" })}>Get started</Link>
+            </article>)}
           </div>
         </section>
       </main>
-
-      {/* Footer */}
-      <footer className="relative z-10 border-t border-border/40 py-8 text-center bg-surface/40">
-        <p className="text-xs text-muted-foreground">
-          © {new Date().getFullYear()} JKR AI Calling.{" "}
-          <span className="text-foreground font-medium">No real call is ever placed without explicit authorization:</span> every
-          workspace defaults to mock providers.
-        </p>
+      <footer className="border-t border-border bg-surface/40">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-xs text-muted-foreground sm:px-6">
+          <span>© {new Date().getFullYear()} JKR Calling.</span>
+          <div className="flex items-center gap-4"><Link href="/security">Safety &amp; privacy</Link><Link href="/pricing">Pricing</Link></div>
+        </div>
       </footer>
     </div>
   );
