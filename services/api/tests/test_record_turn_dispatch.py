@@ -134,9 +134,9 @@ async def test_poll_expires_if_worker_disappeared(monkeypatch):
     assert json.loads(redis.data[service._redis_key(TOKEN)])["audio_failure_seen"]
 
 
-def test_record_gives_caller_time_to_start_and_ignores_dtmf():
+def test_record_gives_caller_time_to_start_and_uses_explicit_dtmf_terminator():
     assert service.RECORD_SILENCE_TIMEOUT_SECONDS >= 4
-    assert 'finishOnKey=""' in service._twiml_speak_and_record("say", "hello", action_url="https://voice.example.test/record")
+    assert 'finishOnKey="#"' in service._twiml_speak_and_record("say", "hello", action_url="https://voice.example.test/record")
 
 
 @pytest.mark.parametrize("url", [

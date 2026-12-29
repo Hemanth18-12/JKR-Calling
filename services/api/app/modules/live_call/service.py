@@ -521,7 +521,7 @@ def _twiml_speak_and_record(kind: str, content: str, *, action_url: str) -> str:
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="30" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="do-not-trim" finishOnKey="" playBeep="true"/>'
+        f'trim="do-not-trim" finishOnKey="#" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">We did not catch a response. Thank you, goodbye.</Say><Hangup/></Response>'
     )
 
@@ -548,7 +548,7 @@ def _twiml_speak_then_grace_listen(kind: str, content: str, *, action_url: str) 
         '<?xml version="1.0" encoding="UTF-8"?>'
         f"<Response>{_speak_element(kind, content)}"
         f'<Record action="{action_url}" method="POST" maxLength="6" timeout="{RECORD_SILENCE_TIMEOUT_SECONDS}" '
-        f'trim="trim-silence" finishOnKey="" playBeep="true"/>'
+        f'trim="trim-silence" finishOnKey="#" playBeep="true"/>'
         f'<Say language="{FALLBACK_LANGUAGE}">Goodbye.</Say><Hangup/></Response>'
     )
 

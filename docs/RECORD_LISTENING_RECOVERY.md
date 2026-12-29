@@ -4,7 +4,7 @@ Twilio's Record action is sent when capture finishes, but the associated media c
 
 This change keeps the fast path (up to two seconds of backend processing) and otherwise returns a one-second Pause and authenticated POST Redirect to a reply endpoint. The matching recording's result is reused on callback retries to avoid duplicate provider calls. The processing deadline is 28 seconds, after which the call reports a technical issue rather than looping indefinitely. Redis stores transient TwiML results, not recording audio. Worker restart during a pending turn is handled by the bounded timeout; this is not a durable background queue.
 
-Record capture has a four-second silence threshold and no DTMF terminator; that helps callers who pause before answering, but the same threshold applies to trailing silence. Record fetch retries with a ten-second total deadline after transient errors or unavailable media. A genuine speech exchange is required before labeling a connected call a completed conversation; provider hangup during speech preparation will stop additional business actions.
+Record capture has a four-second silence threshold and explicit # DTMF terminator instead of every digit; that helps callers who pause before answering, but the same threshold applies to trailing silence. Record fetch retries with a ten-second total deadline after transient errors or unavailable media. A genuine speech exchange is required before labeling a connected call a completed conversation; provider hangup during speech preparation will stop additional business actions.
 
 References:
 - https://www.twilio.com/docs/voice/twiml/record
