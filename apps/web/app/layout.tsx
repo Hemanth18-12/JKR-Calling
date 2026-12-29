@@ -2,45 +2,42 @@ import "@jkr/ui/styles.css";
 import "./globals.css";
 
 import type { Metadata, Viewport } from "next";
-import {
-  Outfit,
-  Plus_Jakarta_Sans,
-  Noto_Sans_Telugu,
-  Noto_Sans_Devanagari,
-  JetBrains_Mono,
-} from "next/font/google";
+import localFont from "next/font/local";
 
 import { Providers } from "./providers";
 import { PwaProvider } from "@/components/pwa-provider";
 
-const outfit = Outfit({
-  subsets: ["latin"],
+const outfit = localFont({
+  src: "../node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2",
+  weight: "100 900",
   variable: "--font-display",
   display: "swap",
 });
 
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
+const plusJakarta = localFont({
+  src: "../node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2",
+  weight: "200 800",
   variable: "--font-sans",
   display: "swap",
 });
 
-const notoTelugu = Noto_Sans_Telugu({
-  subsets: ["telugu"],
-  weight: ["400", "500", "600", "700"],
+const notoTelugu = localFont({
+  src: "../node_modules/@fontsource-variable/noto-sans-telugu/files/noto-sans-telugu-telugu-wght-normal.woff2",
+  weight: "100 900",
   variable: "--font-telugu",
   display: "swap",
 });
 
-const notoDevanagari = Noto_Sans_Devanagari({
-  subsets: ["devanagari"],
-  weight: ["400", "500", "600", "700"],
+const notoDevanagari = localFont({
+  src: "../node_modules/@fontsource-variable/noto-sans-devanagari/files/noto-sans-devanagari-devanagari-wght-normal.woff2",
+  weight: "100 900",
   variable: "--font-devanagari",
   display: "swap",
 });
 
-const jetBrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
+const jetBrainsMono = localFont({
+  src: "../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
   variable: "--font-mono",
   display: "swap",
 });
