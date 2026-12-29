@@ -80,7 +80,10 @@ async def get_or_create_wallet(db: AsyncSession, *, workspace_id: uuid.UUID) -> 
 
 
 async def grant_welcome_trial(db: AsyncSession, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
-    from sqlalchemy.dialects.postgresql import insert
+    if db.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
 
     wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
     grant = insert(CoinTransaction).values(
@@ -123,7 +126,9 @@ async def get_wallet_balance(db: AsyncSession, *, workspace_id: uuid.UUID) -> Co
 
 async def check_call_allowed(db: AsyncSession, *, workspace_id: uuid.UUID) -> tuple[bool, int, str]:
     wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
-    if wallet.reserved_call_id or wallet.balance_coins + wallet.trial_seconds_remaining <= 0:
+    if wallet.reserved_call_id:
+        return False, 0, "A call is already using this wallet."
+    if wallet.balance_coins + wallet.trial_seconds_remaining <= 0:
         return (
             False,
             wallet.balance_coins,

@@ -51,4 +51,3 @@ async def test_trial_once_and_concurrent_reservation():
     async with workspace_scoped_session(workspace) as db:
         await coins.deduct_call_coins(db, workspace_id=workspace, call_id=ids[1 - results.index(170)], duration_seconds=0)
         assert (await coins.get_wallet_balance(db, workspace_id=workspace)).available_seconds == 35
-
