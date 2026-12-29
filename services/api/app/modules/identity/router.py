@@ -203,14 +203,14 @@ async def verify_otp(
             full_name = meta.get("full_name") or "User"
             password_hash = meta.get("password_hash")
             if not password_hash:
-                from app.security import hash_password
-                password_hash = hash_password("Password1234!")
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Restart registration to set a password.")
             user = await service.create_user_with_hash(
                 db,
                 email=payload.email,
                 full_name=full_name,
                 password_hash=password_hash,
             )
+            await service.provision_initial_workspace(db, user, verified_new=True)
         else:
             # Login
             result = await db.execute(select(User).where(User.email == payload.email.lower()))

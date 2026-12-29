@@ -8,7 +8,7 @@ reason `safety_gate.py` does — see that module's docstring.
 Only `book_appointment`, `reschedule_appointment`, `cancel_appointment`,
 `create_human_callback`, `send_whatsapp`, and `send_sms` have real local side
 effects (they write to schema this codebase actually models —
-`appointments`/`human_handoffs`/`messages`). `check_calendar_slots`,
+`appointments`/`human_handoffs`/`messages`). `check_calendar_slots` reads the workspace calendar.
 `create_crm_lead`, `update_crm_stage`, and `send_email` are mock-only this
 pass: there's no real calendar/CRM/email integration built yet (that's a
 later pass's "integrations" work), so they return a synthetic response and
@@ -16,6 +16,7 @@ write nothing beyond the `tool_executions` audit row itself — never silently
 pretended to be real.
 """
 
+import asyncio
 import json
 import logging
 import os
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from jkr_db.appointment_slots import lock_calendar, slot_available
 from jkr_db.models.agents import AgentTool, ToolDefinition
 from jkr_db.models.calls import CallSession
 from jkr_db.models.contacts import ConsentEvent, Contact, ContactTag, SuppressionEntry
@@ -131,6 +133,14 @@ async def execute_tool(
     Studio Tools tab, not just the workspace-wide `ToolDefinition.is_enabled`
     — a version with no `AgentTool` row for this tool is treated as enabled,
     matching `seed_default_agent_tools`'s all-on default."""
+    if tool_name in {"book_appointment", "reschedule_appointment", "cancel_appointment"}:
+        await lock_calendar(db, workspace_id)
+    if tool_name == "send_whatsapp" and tool_input.get("appointment_id"):
+        appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=str(tool_input["appointment_id"]))
+        if appointment.contact_id != contact_id or appointment.call_session_id != call_session_id:
+            raise ToolInputError("Appointment must match the current recipient and call")
+        await db.refresh(appointment, with_for_update=True)
+        idempotency_key = f"appointment-confirmation:{workspace_id}:{appointment.id}"
     existing = await db.execute(
         select(ToolExecution).where(ToolExecution.workspace_id == workspace_id, ToolExecution.idempotency_key == idempotency_key)
     )
@@ -196,7 +206,12 @@ async def _dispatch(
     contact_id: uuid.UUID | None, tool_input: dict,
 ) -> dict:
     if tool_name in ("check_calendar_slots", "check_availability"):
-        return _run_check_calendar_slots(tool_input)
+        try:
+            slot = await _requested_slot(db, workspace_id, tool_input)
+        except ToolInputError:
+            return {"available": None, "available_slots": [], "status": "unverified"}
+        available = await slot_available(db, workspace_id, slot)
+        return {"available": available, "available_slots": [slot.isoformat()] if available else []}
     if tool_name == "book_appointment":
         return await _run_book_appointment(db, workspace_id=workspace_id, call_session_id=call_session_id, contact_id=contact_id, tool_input=tool_input)
     if tool_name == "reschedule_appointment":
@@ -228,11 +243,23 @@ async def _dispatch(
     return {"mock": True, "tool": tool_name, "note": "No external integration configured this pass — synthetic response.", "external_ref": f"mock-{uuid.uuid4()}"}
 
 
-def _run_check_calendar_slots(tool_input: dict | None = None) -> dict:
-    pref_date = (tool_input or {}).get("preferred_date") or (tool_input or {}).get("date")
-    base = parse_fuzzy_datetime(pref_date, None) if pref_date else (datetime.now(UTC) + timedelta(days=2))
-    slots = [(base + timedelta(days=i)).replace(hour=11, minute=0, second=0, microsecond=0).isoformat() for i in range(3)]
-    return {"available_slots": slots, "service": (tool_input or {}).get("service_type", "General Consultation")}
+async def _requested_slot(db: AsyncSession, workspace_id: uuid.UUID, data: dict) -> datetime:
+    from zoneinfo import ZoneInfoNotFoundError
+    from jkr_db.confirmed_slot import parse_confirmed_slot
+
+    zone = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id))
+    try:
+        if "scheduled_for" in data:
+            slot = datetime.fromisoformat(str(data["scheduled_for"]))
+            if slot.utcoffset() is None or slot <= datetime.now(UTC):
+                raise ValueError
+            return slot
+        return parse_confirmed_slot(
+            str(data.get("preferred_date") or ""), str(data.get("preferred_time") or ""),
+            timezone=zone or "Asia/Kolkata",
+        )
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ToolInputError("An exact future appointment date and time are required") from exc
 
 
 async def _get_workspace_contact(db: AsyncSession, *, workspace_id: uuid.UUID, contact_id: uuid.UUID) -> Contact:
@@ -264,20 +291,18 @@ async def _run_book_appointment(
         if call is None or call.contact_id != contact_id:
             raise ToolInputError("Appointment contact must match the current workspace call")
         mock_call = call.is_mock
-    exact = bool(tool_input.get("require_exact_slot"))
-    if exact:
-        from jkr_db.confirmed_slot import parse_confirmed_slot
-        from zoneinfo import ZoneInfoNotFoundError
-        workspace = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
-        try:
-            scheduled_for = parse_confirmed_slot(
-                str(tool_input.get("preferred_date") or ""), str(tool_input.get("preferred_time") or ""),
-                timezone=(workspace.timezone if workspace else None) or "Asia/Kolkata",
-            )
-        except (ValueError, ZoneInfoNotFoundError) as exc:
-            raise ToolInputError("An exact future appointment date and time are required") from exc
+    if (tool_input.get("require_exact_slot") or "scheduled_for" in tool_input
+            or ":" in str(tool_input.get("preferred_time", ""))
+            or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(tool_input.get("preferred_date")))):
+        scheduled_for = await _requested_slot(db, workspace_id, tool_input)
     else:
-        scheduled_for = parse_fuzzy_datetime(tool_input.get("preferred_date"), tool_input.get("preferred_time"))
+        # Legacy simulation accepts broad windows. Never shift a collision.
+        from zoneinfo import ZoneInfo
+        zone = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id))
+        scheduled_for = parse_fuzzy_datetime(
+            tool_input.get("preferred_date"), tool_input.get("preferred_time"),
+            now=datetime.now(ZoneInfo(zone or "Asia/Kolkata")),
+        )
     location = tool_input.get("location") or None
 
     # Idempotency check: if an appointment for this call session is already booked, return it
@@ -286,11 +311,13 @@ async def _run_book_appointment(
             select(Appointment).where(
                 Appointment.workspace_id == workspace_id,
                 Appointment.call_session_id == call_session_id,
-                Appointment.status == "scheduled",
+                Appointment.status.in_(("scheduled", "confirmed", "rescheduled")),
             ).limit(1)
         )
         existing_appt = existing_res.scalar_one_or_none()
         if existing_appt is not None:
+            if existing_appt.scheduled_for != scheduled_for:
+                raise ToolInputError("Call already has a different appointment")
             return {
                 "appointment_id": str(existing_appt.id),
                 "scheduled_for": existing_appt.scheduled_for.isoformat(),
@@ -299,18 +326,8 @@ async def _run_book_appointment(
                 "idempotent": True,
             }
 
-    # Slot conflict protection: avoid direct collision
-    conflict_check = await db.execute(
-        select(Appointment).where(
-            Appointment.workspace_id == workspace_id,
-            Appointment.scheduled_for == scheduled_for,
-            Appointment.status == "scheduled",
-        ).limit(1)
-    )
-    if conflict_check.scalar_one_or_none() is not None:
-        if exact:
-            raise ToolInputError("Requested appointment slot is unavailable")
-        scheduled_for = scheduled_for + timedelta(minutes=30)
+    if not await slot_available(db, workspace_id, scheduled_for):
+        raise ToolInputError("Requested appointment slot is unavailable")
 
     appointment = Appointment(
         workspace_id=workspace_id, contact_id=contact_id, call_session_id=call_session_id,
@@ -445,19 +462,14 @@ async def _run_book_appointment(
     # For calls, confirmation is dispatched only by post-call intelligence
     # after the call ends, not synchronously while the customer is waiting.
     # Standalone bookings still use the same audited, consent-checked tool.
-    whatsapp_info = None
+    whatsapp_info = {"status": "pending"}
     if call_session_id is None:
-        try:
-            from jkr_db.appointment_notifications import send_appointment_confirmation
-            execution = await send_appointment_confirmation(db, appointment=appointment)
-            whatsapp_info = execution.output or {"status": "failed", "error": execution.error}
-        except (ToolNotDefinedError, ToolNotEnabledError) as exc:
-            whatsapp_info = {"status": "failed", "error": str(exc)}
-    else:
-        whatsapp_info = {"status": "pending", "note": "Confirmation will be handled after the call"}
+        from jkr_db.appointment_notifications import queue_appointment_confirmation
+        whatsapp_info = await queue_appointment_confirmation(db, appointment=appointment)
 
     res = {
         "appointment_id": str(appointment.id),
+        "status": "scheduled",
         "scheduled_for": scheduled_for.isoformat(),
         "location": location,
         "contact_phone": contact.phone_e164,
@@ -487,17 +499,24 @@ async def _get_workspace_appointment(db: AsyncSession, *, workspace_id: uuid.UUI
 
 async def _run_reschedule_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, tool_input: dict) -> dict:
     appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
-    appointment.scheduled_for = parse_fuzzy_datetime(tool_input.get("preferred_date"), tool_input.get("preferred_time"))
+    if appointment.status not in {"scheduled", "confirmed", "rescheduled"}:
+        raise ToolInputError("Appointment is no longer active")
+    slot = await _requested_slot(db, workspace_id, tool_input)
+    if not await slot_available(db, workspace_id, slot, appointment.duration_minutes, exclude=appointment.id):
+        raise ToolInputError("Requested appointment slot is unavailable")
+    appointment.scheduled_for = slot
     appointment.status = "rescheduled"
     await db.flush()
-    return {"appointment_id": str(appointment.id), "scheduled_for": appointment.scheduled_for.isoformat()}
+    return {"appointment_id": str(appointment.id), "scheduled_for": appointment.scheduled_for.isoformat(), "status": appointment.status}
 
 
 async def _run_cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, tool_input: dict) -> dict:
     appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
+    if appointment.status not in {"scheduled", "confirmed", "rescheduled", "cancelled"}:
+        raise ToolInputError("Appointment is no longer active")
     appointment.status = "cancelled"
     await db.flush()
-    return {"appointment_id": str(appointment.id)}
+    return {"appointment_id": str(appointment.id), "status": "cancelled"}
 
 
 async def _run_create_human_callback(db: AsyncSession, *, workspace_id: uuid.UUID, call_session_id: uuid.UUID | None, tool_input: dict) -> dict:
@@ -516,7 +535,7 @@ async def _run_create_human_callback(db: AsyncSession, *, workspace_id: uuid.UUI
 async def _dispatch_twilio_message(
     *, channel: str, to_e164: str, body: str, media_url: str | None = None,
     content_sid: str | None = None, content_variables: dict | None = None,
-    require_template: bool = False, simulate: bool = False,
+    require_template: bool = False, simulate: bool = False, callback_url: str | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Submit to Twilio; queued/accepted is not evidence of delivery."""
     account_sid = os.getenv("TWILIO_ACCOUNT_SID", "")
@@ -529,7 +548,13 @@ async def _dispatch_twilio_message(
     if not (account_sid and auth_token):
         return ("failed", None, "Twilio credentials are not configured")
 
-    clean_to = _normalize_phone_number(to_e164)
+    from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
+    try:
+        clean_to = normalize_e164(to_e164)
+    except InvalidPhoneNumberError:
+        return ("failed", None, "Invalid recipient")
+    if clean_to != to_e164:
+        return ("failed", None, "Expected an E.164 recipient")
     if channel == "whatsapp":
         if not whatsapp_from:
             return ("failed", None, "TWILIO_WHATSAPP_FROM is not configured")
@@ -547,6 +572,8 @@ async def _dispatch_twilio_message(
         return ("failed", None, "TWILIO_FROM_NUMBER is not configured")
 
     post_data = {"From": from_param, "To": to_param}
+    if callback_url:
+        post_data["StatusCallback"] = callback_url
     if channel == "whatsapp" and content_sid:
         # Twilio Content API replaces Body and MediaUrl with ContentSid/ContentVariables.
         post_data["ContentSid"] = content_sid
@@ -558,7 +585,12 @@ async def _dispatch_twilio_message(
     url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
     try:
         async with httpx.AsyncClient(timeout=10.0, auth=(account_sid, auth_token)) as client:
-            response = await client.post(url, data=post_data)
+            # A rate-limit rejection is safe to retry. Timeouts are ambiguous.
+            for attempt in range(3):
+                response = await client.post(url, data=post_data)
+                if response.status_code != 429 or attempt == 2:
+                    break
+                await asyncio.sleep(0.25 * (2 ** attempt))
         logger.info("Twilio %s response status=%s", channel, response.status_code)
         try:
             data = response.json()
@@ -573,7 +605,9 @@ async def _dispatch_twilio_message(
                 return ("failed", None, "Twilio did not return a message ID")
             if provider_status in {"failed", "undelivered", "canceled"}:
                 return ("failed", msg_sid, "Twilio reported unsuccessful delivery")
-            if provider_status in {"sent", "delivered", "read"}:
+            if provider_status in {"delivered", "read"}:
+                return ("delivered", msg_sid, None)
+            if provider_status == "sent":
                 return ("sent", msg_sid, None)
             return ("submitted", msg_sid, None)
         errors = {
@@ -628,7 +662,7 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         try:
             workspace = await get_appointment_workspace(db, workspace_id)
             confirmation = build_appointment_confirmation(
-                appointment, workspace, language=contact.preferred_language,
+                appointment, workspace, language=contact.preferred_language, customer_name=contact.full_name,
             )
         except (ValueError, KeyError) as exc:
             raise ToolInputError("Confirmed appointment and valid workspace timezone required") from exc
@@ -636,11 +670,14 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         content_sid = confirmation["content_sid"]
         content_variables = confirmation["content_variables"]
 
+    if appointment_id and not tool_input.get("simulate") and not tool_input.get("callback_url"):
+        return {"status": "failed", "error": "Appointment confirmation requires a delivery callback"}
     msg_status, provider_msg_id, error_detail = await _dispatch_twilio_message(
         channel=channel, to_e164=contact.phone_e164, body=body,
         media_url=tool_input.get("media_url"),
         content_sid=content_sid, content_variables=content_variables,
         require_template=bool(appointment_id), simulate=tool_input.get("simulate") is True,
+        callback_url=tool_input.get("callback_url") if appointment_id else None,
     )
     message = Message(
         workspace_id=workspace_id,
@@ -650,7 +687,7 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         body=body,
         status=msg_status,
         provider_message_id=provider_msg_id,
-        sent_at=now if msg_status == "sent" else None,
+        sent_at=now if msg_status in {"sent", "delivered"} else None,
     )
     db.add(message)
     await db.flush()

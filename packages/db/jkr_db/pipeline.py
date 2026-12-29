@@ -257,10 +257,24 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
             )
             db.add(follow_up_task)
             await db.flush()
-            await _dispatch_follow_up(
-                db, workspace_id=workspace_id, follow_up_task=follow_up_task, category=category,
-                agent_version_id=call_session.agent_version_id, simulate=call_session.is_mock,
-            )
+            if category == "appointment_booked" and channel == "whatsapp":
+                appointment_id = await db.scalar(select(Appointment.id).where(
+                    Appointment.workspace_id == workspace_id, Appointment.call_session_id == call_id,
+                    Appointment.contact_id == call_session.contact_id,
+                    Appointment.status.in_(["scheduled", "confirmed"]),
+                ).limit(1))
+                if appointment_id:
+                    follow_up_task.payload = {**follow_up_task.payload, "delivery_status": "queued",
+                                              "appointment_id": str(appointment_id)}
+                else:
+                    follow_up_task.status = "failed"
+                    follow_up_task.payload = {**follow_up_task.payload, "delivery_status": "failed",
+                                              "error": "No confirmed appointment for this call"}
+            else:
+                await _dispatch_follow_up(
+                    db, workspace_id=workspace_id, follow_up_task=follow_up_task, category=category,
+                    agent_version_id=call_session.agent_version_id, simulate=call_session.is_mock,
+                )
 
     # --- Persist CallTranscript & CallRecording to MinIO Storage & DB --------
     transcript_payload = {

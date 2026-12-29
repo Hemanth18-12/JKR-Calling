@@ -26,7 +26,7 @@ class TwilioClient:
         self._auth_token = auth_token
         self._from_number = from_number
 
-    async def create_call(self, *, to: str, webhook_url: str, status_callback_url: str) -> str:
+    async def create_call(self, *, to: str, webhook_url: str, status_callback_url: str, time_limit: int | None = None) -> str:
         async with httpx.AsyncClient(timeout=15.0, auth=(self._account_sid, self._auth_token)) as client:
             response = await client.post(
                 f"https://api.twilio.com/2010-04-01/Accounts/{self._account_sid}/Calls.json",
@@ -39,6 +39,7 @@ class TwilioClient:
                     "StatusCallbackMethod": "POST",
                     "StatusCallbackEvent": "completed",
                     "Timeout": "60",
+                    **({"TimeLimit": str(min(time_limit, 14400))} if time_limit else {}),
                 },
             )
         if response.is_error:

@@ -42,7 +42,7 @@ async def create_user_with_hash(db: AsyncSession, *, email: str, full_name: str,
     existing = await db.execute(select(User).where(User.email == email.lower()))
     existing_user = existing.scalar_one_or_none()
     if existing_user is not None:
-        return existing_user
+        raise HTTPException(status.HTTP_409_CONFLICT, "Account already registered.")
 
     user = User(email=email.lower(), full_name=full_name)
     db.add(user)
@@ -420,7 +420,8 @@ async def authenticate_with_google(
         )).scalar_one_or_none()
         if prior_identity is not None:
             raise HTTPException(status.HTTP_409_CONFLICT, "A different Google identity is already linked to this account.")
-    if user is None:
+    created = user is None
+    if created:
         # New Google user: create user + random credential + superadmin gate
         is_admin = (clean_email == "jkrcalling4@gmail.com")
         user = User(
@@ -464,18 +465,24 @@ async def authenticate_with_google(
     if existing_ws_id is not None:
         setattr(user, "_default_workspace_id", existing_ws_id)
     else:
-        base_slug = re.sub(r"[^a-z0-9]", "-", clean_email.split("@")[0].lower())[:20]
-        slug = f"{base_slug}-{uuid.uuid4().hex[:6]}"
-        workspace_name = f"{user.full_name}'s Workspace"
-        new_ws = await tenancy_service.create_workspace_with_owner(
-            db,
-            owner=user,
-            name=workspace_name,
-            slug=slug,
-            timezone="Asia/Kolkata",
-            default_language="en-IN",
-        )
-        setattr(user, "_default_workspace_id", new_ws.id)
+        await provision_initial_workspace(db, user, verified_new=created)
 
     return user
 
+
+async def provision_initial_workspace(db: AsyncSession, user: User, *, verified_new: bool) -> None:
+    import re
+    from sqlalchemy import text
+    from app.modules.tenancy import service as tenancy_service
+    from app.modules.coins.service import grant_welcome_trial
+
+    if db.get_bind().dialect.name == "postgresql":
+        await db.execute(text(f"SET LOCAL app.current_user_id = '{user.id}'"))
+    prefix = re.sub(r"[^a-z0-9]", "-", user.email.split("@")[0].lower())[:20]
+    workspace = await tenancy_service.create_workspace_with_owner(
+        db, owner=user, name=f"{user.full_name}'s Workspace",
+        slug=f"{prefix}-{uuid.uuid4().hex[:6]}", timezone="Asia/Kolkata", default_language="en-IN",
+    )
+    if verified_new:
+        await grant_welcome_trial(db, user_id=user.id, workspace_id=workspace.id)
+    setattr(user, "_default_workspace_id", workspace.id)

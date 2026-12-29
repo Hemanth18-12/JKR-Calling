@@ -33,6 +33,7 @@ class HumanHandoffOut(BaseModel):
 
 class AppointmentOut(BaseModel):
     id: uuid.UUID
+    whatsapp_status: str | None = None
     contact_id: uuid.UUID | None = None
     contact_name: str | None = None
     call_session_id: uuid.UUID | None = None

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
+import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +23,7 @@ from app.modules.coins.schemas import (
     CoinWalletOut,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/coins", tags=["coins"])
 admin_router = APIRouter(prefix="/admin/coins", tags=["admin-coins"])
 
@@ -127,7 +130,7 @@ async def get_signed_screenshot(
     return FileResponse(
         file_path,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=600"},
+        headers={"Cache-Control": "private, no-store"},
     )
 
 
@@ -144,7 +147,7 @@ async def whatsapp_webhook_verification(
     from app.config import get_settings
     settings = get_settings()
     expected_token = settings.meta_whatsapp_verify_token or settings.whatsapp_webhook_secret
-    if hub_mode == "subscribe" and hub_verify_token == expected_token:
+    if expected_token and hub_mode == "subscribe" and hub_verify_token == expected_token:
         return Response(content=hub_challenge or "", media_type="text/plain")
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid verification token")
 
@@ -173,15 +176,20 @@ async def whatsapp_webhook(
     # Handle Twilio WhatsApp webhook (application/x-www-form-urlencoded)
     if "application/x-www-form-urlencoded" in content_type:
         from urllib.parse import parse_qs
-        parsed = {k: v[0] for k, v in parse_qs(raw_body.decode("utf-8", errors="ignore")).items()}
+        values = parse_qs(raw_body.decode("utf-8"), keep_blank_values=True)
+        if any(len(items) != 1 for items in values.values()):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Duplicate webhook fields.")
+        parsed = {k: v[0] for k, v in values.items()}
 
-        # Verify Twilio signature if auth token is present
         twilio_sig = request.headers.get("x-twilio-signature")
-        if settings.twilio_auth_token and twilio_sig:
-            full_url = str(request.url)
-            is_valid = verify_twilio_signature(full_url, parsed, twilio_sig, settings.twilio_auth_token)
-            if not is_valid:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Twilio signature.")
+        if not settings.twilio_auth_token or not twilio_sig:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing Twilio authentication.")
+        full_url = settings.effective_public_webhook_base_url.rstrip("/") + request.url.path
+        if request.url.query:
+            full_url += "?" + request.url.query
+        is_valid = verify_twilio_signature(full_url, parsed, twilio_sig, settings.twilio_auth_token)
+        if not is_valid:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Twilio signature.")
 
         from_phone = parsed.get("From", "")
         message_text = parsed.get("Body", "")
@@ -190,10 +198,11 @@ async def whatsapp_webhook(
     # Handle Meta WhatsApp Cloud API webhook (application/json)
     elif "application/json" in content_type:
         meta_sig = request.headers.get("x-hub-signature-256")
-        if settings.whatsapp_webhook_secret and meta_sig:
-            is_valid = verify_meta_signature(raw_body, meta_sig, settings.whatsapp_webhook_secret)
-            if not is_valid:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Meta signature.")
+        if not settings.whatsapp_webhook_secret or not meta_sig:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Missing Meta authentication.")
+        is_valid = verify_meta_signature(raw_body, meta_sig, settings.whatsapp_webhook_secret)
+        if not is_valid:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid Meta signature.")
 
         try:
             body_json = json.loads(raw_body.decode("utf-8"))
@@ -215,7 +224,7 @@ async def whatsapp_webhook(
                     button_payload = button_reply.get("id")
                     message_text = button_reply.get("title", "")
         except Exception as json_err:
-            logger.warning("Error parsing Meta webhook JSON: %s", json_err)
+            logger.warning("Error parsing Meta webhook JSON: %s", type(json_err).__name__)
 
     if not from_phone:
         return Response(content="<Response/>", media_type="text/xml")

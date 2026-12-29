@@ -98,8 +98,15 @@ async def list_appointments(db: AsyncSession, *, workspace_id: uuid.UUID, status
     if status_filter:
         query = query.where(Appointment.status == status_filter)
     result = await db.execute(query)
+    deliveries = await db.execute(select(FollowUpTask.payload).where(
+        FollowUpTask.workspace_id == workspace_id,
+        FollowUpTask.channel == "whatsapp",
+        FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+    ).order_by(FollowUpTask.created_at))
+    statuses = {row["appointment_id"]: row.get("delivery_status") for row in deliveries.scalars() if row.get("appointment_id")}
     return [
         {
+            "whatsapp_status": statuses.get(str(a.id)),
             "id": a.id, "contact_id": a.contact_id, "contact_name": name or "Customer", "call_session_id": a.call_session_id,
             "scheduled_for": a.scheduled_for, "duration_minutes": a.duration_minutes, "status": a.status,
             "location": a.location, "notes": a.notes, "created_at": a.created_at,
@@ -157,6 +164,11 @@ async def create_appointment(
     else:
         contact_id = contact.id
 
+    from jkr_db.appointment_slots import lock_calendar, slot_available
+
+    await lock_calendar(db, workspace_id)
+    if not await slot_available(db, workspace_id, scheduled_for, duration_minutes):
+        raise HTTPException(409, "Requested appointment slot is unavailable")
     appointment = Appointment(
         workspace_id=workspace_id,
         contact_id=contact_id,
@@ -240,37 +252,13 @@ async def create_appointment(
     except Exception as exc:
         logger.warning("Google Calendar 1-tap link generation failed: %s", exc)
 
-    # Same audited permission, recorded-opt-in and template checks as AI
-    # bookings. Creating an appointment is not proof of WhatsApp consent.
-    from jkr_db.appointment_notifications import appointment_calendar_links, get_appointment_workspace, send_appointment_confirmation
-    from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError
-    workspace = await get_appointment_workspace(db, workspace_id)
-    follow_up = FollowUpTask(
-        workspace_id=workspace_id, contact_id=contact_id,
-        channel="whatsapp", status="pending",
-        payload={"outcome_category": "appointment_booked", "appointment_id": str(appointment.id),
-                 **appointment_calendar_links(appointment, workspace)},
-    )
-    db.add(follow_up)
-    await db.flush()
-    try:
-        execution = await send_appointment_confirmation(db, appointment=appointment)
-        out = execution.output or {}
-        delivery = out.get("status")
-        if execution.status == "succeeded" and delivery in {"sent", "submitted", "mock_sent"}:
-            follow_up.status = "sent" if delivery == "sent" else "pending"
-            follow_up.payload = {**follow_up.payload, "delivery_status": delivery,
-                                 "provider_message_id": out.get("provider_message_id")}
-        else:
-            follow_up.status = "failed"
-            follow_up.payload = {**follow_up.payload, "error": out.get("error") or execution.error or "Message not submitted"}
-    except (ToolNotDefinedError, ToolNotEnabledError) as exc:
-        follow_up.status = "failed"
-        follow_up.payload = {**follow_up.payload, "error": str(exc)}
+    from jkr_db.appointment_notifications import queue_appointment_confirmation
+    notification = await queue_appointment_confirmation(db, appointment=appointment)
 
     contact_name = contact.full_name if contact else (customer_name or "Customer")
     return {
         "id": appointment.id,
+        "whatsapp_status": notification["status"],
         "contact_id": appointment.contact_id,
         "contact_name": contact_name,
         "call_session_id": appointment.call_session_id,
@@ -284,6 +272,9 @@ async def create_appointment(
 
 
 async def cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, appointment_id: uuid.UUID) -> Appointment:
+    from jkr_db.appointment_slots import lock_calendar
+
+    await lock_calendar(db, workspace_id)
     result = await db.execute(select(Appointment).where(Appointment.id == appointment_id, Appointment.workspace_id == workspace_id))
     appointment = result.scalar_one_or_none()
     if appointment is None:

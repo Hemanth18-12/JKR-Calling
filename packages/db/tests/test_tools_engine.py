@@ -119,7 +119,7 @@ async def _cleanup(workspace_id: uuid.UUID) -> None:
     from sqlalchemy import select, text
 
     async with workspace_scoped_session(workspace_id) as db:
-        for table in ("appointments", "messages", "tool_executions", "tool_definitions", "contacts"):
+        for table in ("follow_up_tasks", "appointments", "messages", "tool_executions", "tool_definitions", "contacts"):
             await db.execute(text(f"DELETE FROM {table} WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
     async with get_session() as db:
         ws_row = (await db.execute(select(Workspace).where(Workspace.id == workspace_id))).scalar_one()
@@ -264,3 +264,47 @@ async def test_execute_tool_book_appointment_is_idempotent_on_repeated_calls():
         assert len(appointments) == 1
     finally:
         await _cleanup(workspace_id)
+
+
+async def test_concurrent_overlapping_bookings_reschedule_and_cancel(monkeypatch):
+    import asyncio
+    from datetime import timedelta
+
+    from jkr_db import appointment_notifications
+    from jkr_db.appointment_slots import slot_available
+    from jkr_db.session import workspace_scoped_session
+    from jkr_db.tools_engine import _run_cancel_appointment, _run_reschedule_appointment
+
+    async def queued(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(appointment_notifications, "queue_appointment_confirmation", queued, raising=False)
+    workspace, contact = await _seed_workspace_with_contact_and_tool()
+    start = datetime.now(UTC) + timedelta(days=3)
+
+    async def book(slot):
+        async with workspace_scoped_session(workspace) as db:
+            return await execute_tool(
+                db, workspace_id=workspace, tool_name="book_appointment",
+                tool_input={"scheduled_for": slot.isoformat(), "require_exact_slot": True},
+                idempotency_key=str(uuid.uuid4()), contact_id=contact,
+            )
+
+    try:
+        results = await asyncio.gather(book(start), book(start + timedelta(minutes=15)))
+        assert sorted(result.status for result in results) == ["failed", "succeeded"]
+        booked = next(result.output for result in results if result.status == "succeeded")
+        slot = datetime.fromisoformat(booked["scheduled_for"])
+        assert slot in {start, start + timedelta(minutes=15)}
+        async with workspace_scoped_session(workspace) as db:
+            assert not await slot_available(db, workspace, slot)
+            assert await slot_available(db, workspace, slot + timedelta(minutes=30))
+            moved = slot + timedelta(hours=1)
+            request = {"appointment_id": booked["appointment_id"], "scheduled_for": moved.isoformat()}
+            await _run_reschedule_appointment(db, workspace_id=workspace, tool_input=request)
+            assert await slot_available(db, workspace, slot)
+            assert not await slot_available(db, workspace, moved)
+            await _run_cancel_appointment(db, workspace_id=workspace, tool_input=request)
+            assert await slot_available(db, workspace, moved)
+    finally:
+        await _cleanup(workspace)

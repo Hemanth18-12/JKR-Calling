@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_db.models.tenancy import Workspace
-from jkr_db.models.tools import Appointment
+from jkr_db.models.tools import Appointment, FollowUpTask
 
 
 def _single_line(value: str) -> str:
@@ -19,7 +19,7 @@ def _single_line(value: str) -> str:
 
 
 def build_appointment_confirmation(
-    appointment: Appointment, workspace: Workspace, *, language: str | None = None,
+    appointment: Appointment, workspace: Workspace, *, language: str | None = None, customer_name: str | None = None,
 ) -> dict:
     if appointment.status not in {"scheduled", "confirmed"} or not appointment.scheduled_for:
         raise ValueError("Appointment is not confirmed")
@@ -49,10 +49,17 @@ def build_appointment_confirmation(
         "hi": f"{name} की ओर से आपकी अपॉइंटमेंट की पुष्टि हो गई है। तारीख: {date}। समय: {time}। स्थान: {location}। धन्यवाद।",
         "en": f"Your appointment with {name} is confirmed. Date: {date}. Time: {time}. Location: {location}. Thank you.",
     }[template_language]
+    customer = _single_line(customer_name or {"en": "Customer", "te": "కస్టమర్", "hi": "ग्राहक"}[template_language])
+    reference = str(appointment.id)
+    instructions = {
+        "en": "Reply to this message to reschedule.",
+        "te": "సమయం మార్చాలంటే ఈ సందేశానికి ప్రత్యుత్తరం ఇవ్వండి.",
+        "hi": "समय बदलने के लिए इस संदेश का जवाब दें।",
+    }[template_language]
     return {
-        "body": body,
+        "body": f"{customer}, {body} {reference}. {instructions}",
         "content_sid": sid,
-        "content_variables": {"1": name, "2": date, "3": time, "4": location},
+        "content_variables": {"1": name, "2": date, "3": time, "4": location, "5": reference, "6": customer, "7": instructions},
         "template_language": template_language,
     }
 
@@ -87,7 +94,7 @@ async def get_appointment_workspace(db: AsyncSession, workspace_id: uuid.UUID) -
 
 async def send_appointment_confirmation(
     db: AsyncSession, *, appointment: Appointment,
-    agent_version_id: uuid.UUID | None = None, simulate: bool = False,
+    agent_version_id: uuid.UUID | None = None, simulate: bool = False, callback_url: str | None = None,
 ):
     """Run the normal enabled-tool/consent path. Stable ID also covers replay."""
     from jkr_db.tools_engine import execute_tool
@@ -95,8 +102,22 @@ async def send_appointment_confirmation(
     # No fabricated customer destination or slot supplied by an LLM.
     return await execute_tool(
         db, workspace_id=appointment.workspace_id, tool_name="send_whatsapp",
-        tool_input={"appointment_id": str(appointment.id), "simulate": simulate},
+        tool_input={"appointment_id": str(appointment.id), "simulate": simulate, "callback_url": callback_url},
         idempotency_key=f"appointment-confirmation:{appointment.workspace_id}:{appointment.id}",
         call_session_id=appointment.call_session_id, contact_id=appointment.contact_id,
         agent_version_id=agent_version_id,
     )
+
+
+async def queue_appointment_confirmation(db: AsyncSession, *, appointment: Appointment) -> dict:
+    """Commit the notification intent with its booking. Only the worker sends."""
+    workspace = await get_appointment_workspace(db, appointment.workspace_id)
+    task = FollowUpTask(
+        workspace_id=appointment.workspace_id, contact_id=appointment.contact_id,
+        call_session_id=appointment.call_session_id, channel="whatsapp", status="pending",
+        payload={"outcome_category": "appointment_booked", "appointment_id": str(appointment.id),
+                 "delivery_status": "queued", **appointment_calendar_links(appointment, workspace)},
+    )
+    db.add(task)
+    await db.flush()
+    return {"status": "queued", "task_id": str(task.id)}

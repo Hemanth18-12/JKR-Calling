@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.config import Settings
 from app.modules.identity.firebase_auth import verify_firebase_id_token
 from app.modules.identity import service as identity_service
+from jkr_db.models.coins import CoinWallet, CoinTransaction
 from jkr_db.models.identity import User, PasswordCredential, Session as SessionModel, OAuthIdentity
 from jkr_db.models.tenancy import Organization, Workspace, WorkspaceMember, Role
 
@@ -35,6 +36,8 @@ async def memory_db():
                 Workspace.__table__,
                 WorkspaceMember.__table__,
                 Role.__table__,
+                CoinWallet.__table__,
+                CoinTransaction.__table__,
             ],
         )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -206,6 +209,9 @@ async def test_authenticate_with_google_creates_and_links(memory_db: AsyncSessio
         )
         membership = res.scalar_one_or_none()
         assert membership is not None
+        wallet = await memory_db.scalar(select(CoinWallet).where(CoinWallet.workspace_id == membership.workspace_id))
+        assert wallet.trial_seconds_remaining == 120
+        assert wallet.balance_coins == 0
 
         # Check OAuthIdentity row created with google_sub
         oauth_res = await memory_db.execute(
