@@ -1,45 +1,130 @@
 """Conservative live appointment confirmation gate, independent of LLM claims."""
+import re
 from dataclasses import replace
+from datetime import datetime
+from zoneinfo import ZoneInfoNotFoundError
 
+from jkr_db.confirmed_slot import parse_confirmed_slot
 from jkr_conversation.schemas import ExtractionResult, PlannerDecision
 
 _YES = {"yes", "yes please", "yes book it", "please book it", "confirm it", "yes confirm it",
         "అవును", "అవునండి", "సరే బుక్ చేయండి", "ఖరారు చేయండి", "బుక్ చేయండి", "అవును అండి", "సరే book చేయండి", "అవును book చేయండి", "book చేయండి", "confirm చేయండి", "సరే confirm చేయండి",
         "हाँ", "हाँ जी", "हाँ कर दीजिए", "बुक कर दीजिए", "पक्का कर दीजिए"}
 _NO = {"no", "no thanks", "not now", "cancel", "కాదు", "వద్దు", "లేదు", "नहीं", "अभी नहीं"}
+_YES.update({"हाँ book कर दीजिए", "हाँ confirm कर दीजिए", "हां", "हां जी", "हाँ बुक कर दीजिए"})
+_DAY = re.compile(
+    r"(?<!\w)(?:\d{4}-\d{2}-\d{2}|today|tomorrow|monday|tuesday|wednesday|thursday|friday|"
+    r"saturday|sunday|ఈ ?రోజు|రేపు|సోమవారం|మంగళవారం|బుధవారం|గురువారం|శుక్రవారం|శనివారం|ఆదివారం|"
+    r"आज|कल|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार)(?!\w)"
+)
+_CLOCK = re.compile(
+    r"(?<![\d:])(?:(?P<period>morning|evening|ఉదయం|సాయంత్రం|మధ్యాహ్నం|రాత్రి|सुबह|दोपहर|शाम|रात)\s*)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<suffix>am|pm|बजे|గంటలకు|గంటలకి|కి)?(?![\d:])"
+)
+_AM = {"morning", "ఉదయం", "सुबह"}
 
 
-def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: ExtractionResult, utterance: str) -> PlannerDecision:
+def _answer(text: str) -> str:
+    return text.strip().casefold().rstrip(".!।").strip()
+
+
+def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResult:
+    """Recover explicit dates and clocks from the customer's own words, including mixed speech."""
+    fields = dict(extraction.extracted_fields)
+    confidence = dict(extraction.field_confidence)
+    keys = ("preferred_date", "preferred_time")
+    for key in keys:
+        fields.pop(key, None)
+        confidence.pop(key, None)
+    text = _answer(utterance)
+    if not extraction.detected_question and not extraction.objection and text not in _YES and text not in _NO:
+        dates = list(_DAY.finditer(text))
+        if len(dates) == 1:
+            fields["preferred_date"] = dates[0][0]
+        clocks = list(_CLOCK.finditer(_DAY.sub(" ", text)))
+        if len(clocks) == 1:
+            clock = clocks[0]
+            hour = int(clock["hour"])
+            minute = int(clock["minute"] or 0)
+            period = clock["period"]
+            suffix = clock["suffix"]
+            meridiem = suffix if suffix in {"am", "pm"} else None
+            if period:
+                expected = "am" if period in _AM else "pm"
+                if meridiem and meridiem != expected:
+                    meridiem = None
+                else:
+                    meridiem = expected
+            if meridiem:
+                fields["preferred_time"] = f"{hour}:{minute:02d} {meridiem.upper()}"
+            elif clock["minute"] and hour >= 13 and not period:
+                fields["preferred_time"] = f"{hour}:{minute:02d}"
+        for key in keys:
+            if key in fields:
+                confidence[key] = 1.0
+    return replace(extraction, extracted_fields=fields, field_confidence=confidence)
+
+
+def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: ExtractionResult,
+                       utterance: str, now: datetime | None = None) -> PlannerDecision:
     if state.get("objective") != "book_appointment":
         return decision
-    if decision.action in {"SAFETY_STOP", "HUMAN_HANDOFF"}:
-        state.pop("pending_appointment_slot", None)
-        return decision
     previous = state.pop("pending_appointment_slot", None)
+    previous_iso = state.pop("pending_slot_iso", None)
+    if decision.action in {"SAFETY_STOP", "HUMAN_HANDOFF"}:
+        return decision
     if decision.reason in {"max_turns_reached", "max_duration_reached", "already_completed"}:
         return decision
     known = state.get("known_fields", {})
     slot = [known.get("preferred_date"), known.get("preferred_time")]
-    answer = utterance.strip().lower().rstrip(".!।").strip()
+    answer = _answer(utterance)
     if previous and answer in _NO:
         state["appointment_declined"] = True
         return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_declined", target_field=None, answer_question_first=False, rag_query=None)
     if decision.action in {"CLARIFY", "CONFIRM_FIELD", "HANDLE_OBJECTION"}:
         return decision
-    if previous == slot and all(slot) and answer in _YES and not extraction.detected_question and not extraction.objection:
-        return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_slot_confirmed",
-                       target_field=None, answer_question_first=False, rag_query=None)
     if decision.action != "COMPLETE_OBJECTIVE":
         return decision
+    if extraction.detected_question or extraction.objection:
+        return replace(decision, action="DEFER_QUESTION", reason="appointment_question_unresolved",
+                       target_field=None, answer_question_first=extraction.detected_question,
+                       rag_query=extraction.rewritten_query if extraction.question_type == "business_knowledge" else None)
     for key in ("preferred_date", "preferred_time"):
         if not known.get(key):
             if state.get("field_ask_counts", {}).get(key, 0) >= 2:
                 return replace(decision, action="HUMAN_HANDOFF", reason="appointment_details_missing", target_field=None)
             return replace(decision, action="ASK_FIELD", reason="missing_appointment_slot", target_field=key)
-    if state.get("pending_confirmation") or extraction.detected_question or extraction.objection:
+    if state.get("pending_confirmation"):
         return replace(decision, action="DEFER_QUESTION", reason="appointment_question_unresolved", target_field=None)
+    if state.get("live_real_call"):
+        try:
+            exact = parse_confirmed_slot(*slot, timezone=state.get("timezone") or "Asia/Kolkata", now=now)
+        except ZoneInfoNotFoundError:
+            return replace(decision, action="HUMAN_HANDOFF", reason="invalid_workspace_timezone", target_field=None)
+        except ValueError:
+            # Ask for the date again if it cannot represent a future day.
+            try:
+                parse_confirmed_slot(slot[0], "23:59", timezone=state.get("timezone") or "Asia/Kolkata", now=now)
+            except ValueError:
+                key = "preferred_date"
+            else:
+                key = "preferred_time"
+            known.pop(key, None)
+            state.setdefault("missing_fields", []).append(key)
+            if state.get("field_ask_counts", {}).get(key, 0) >= 2:
+                return replace(decision, action="HUMAN_HANDOFF", reason="appointment_details_missing", target_field=None)
+            return replace(decision, action="ASK_FIELD", reason="missing_appointment_slot", target_field=key)
+        if previous == slot and answer in _YES and previous_iso == exact.isoformat():
+            known["preferred_date"] = exact.date().isoformat()
+            known["preferred_time"] = exact.strftime("%H:%M")
+            return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_slot_confirmed",
+                           target_field=None, answer_question_first=False, rag_query=None)
+        state["pending_slot_iso"] = exact.isoformat()
+    elif previous == slot and answer in _YES:
+        return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_slot_confirmed",
+                       target_field=None, answer_question_first=False, rag_query=None)
     state["pending_appointment_slot"] = slot
-    return replace(decision, action="ASK_FIELD", reason="confirm_appointment_slot", target_field="preferred_time")
+    return replace(decision, action="ASK_FIELD", reason="confirm_appointment_slot", target_field=None)
 
 
 def recap_slot(state: dict, language: str) -> str:
