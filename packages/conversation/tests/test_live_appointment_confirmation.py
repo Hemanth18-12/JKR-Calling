@@ -1,6 +1,10 @@
+from datetime import UTC, datetime
+from uuid import uuid4
+
 import pytest
 from jkr_conversation.appointment_confirmation import guard_live_booking, recap_slot
-from jkr_conversation.schemas import ExtractionResult, PlannerDecision
+from jkr_conversation.engine import process_turn
+from jkr_conversation.schemas import ConversationPolicySnapshot, ExtractionResult, PlannerDecision
 
 def decide(state, text, action="COMPLETE_OBJECTIVE", reason="all_fields_collected", **extraction):
     return guard_live_booking(PlannerDecision(action=action, reason=reason),
@@ -48,3 +52,83 @@ def test_uncertain_or_negative_answer_cannot_book():
 def test_nonappointment_objective_unchanged():
     state = {"objective": "collect_feedback"}
     assert decide(state, "yes").reason == "all_fields_collected"
+
+
+async def live_turn(text, state=None, **kwargs):
+    return await process_turn(
+        None, workspace_id=uuid4(), call_session_id=uuid4(),
+        state=state or {"live_real_call": True, "objective": "book_appointment",
+                        "known_fields": {"reason_for_visit": "Consultation"}},
+        customer_utterance=text, conversation_policy=ConversationPolicySnapshot(),
+        now=datetime(2026, 12, 29, 8, tzinfo=UTC), **kwargs,
+    )
+
+
+@pytest.mark.parametrize("speech, answer, clock", [
+    ("Tomorrow at 4 PM", "yes", "16:00"),
+    ("రేపు ఉదయం ౯ గంటలకు", "అవును", "09:00"),
+    ("రేపు 11:30 AMకి", "సరే book చేయండి", "11:30"),
+    ("कल शाम ४ बजे", "हाँ", "16:00"),
+    ("कल 4 PM", "हाँ book कर दीजिए", "16:00"),
+])
+async def test_live_slot_recap_then_exact_tool_request(speech, answer, clock):
+    proposed = await live_turn(speech)
+    assert proposed.planner_reason == "confirm_appointment_slot"
+    assert not proposed.tool_calls_requested
+    confirmed = await live_turn(answer, proposed.state)
+    assert confirmed.planner_reason == "appointment_slot_confirmed"
+    assert len(confirmed.tool_calls_requested) == 1
+    tool = confirmed.tool_calls_requested[0]
+    assert tool.tool_name == "book_appointment"
+    assert tool.tool_input["require_exact_slot"] is True
+    assert tool.tool_input["preferred_date"] == "2026-12-30"
+    assert tool.tool_input["preferred_time"] == clock
+
+
+async def test_unavailable_slot_requires_another_time():
+    async def unavailable(slot):
+        assert slot.isoformat() == "2026-12-30T16:00:00+05:30"
+        return False
+
+    result = await live_turn("Tomorrow 4 PM", check_availability=unavailable)
+    assert result.planner_reason == "appointment_slot_unavailable"
+    assert not result.tool_calls_requested
+    assert "preferred_time" not in result.state["known_fields"]
+    assert "pending_appointment_slot" not in result.state
+
+
+@pytest.mark.parametrize("speech", ["tomorrow 4", "today at 9 AM", "tomorrow 4 PM or 5 PM", "कल ४ बजे"])
+async def test_ambiguous_or_elapsed_slot_needs_clarification(speech):
+    result = await live_turn(speech)
+    assert result.state["awaiting_field"] == "preferred_time"
+    assert not result.tool_calls_requested
+    assert "pending_appointment_slot" not in result.state
+
+
+async def test_interrupted_recap_requires_fresh_confirmation(monkeypatch):
+    from jkr_conversation import rag
+    from types import SimpleNamespace
+
+    async def offline_search(*args, **kwargs):
+        return [], False, SimpleNamespace(embedding_ms=0, vector_search_ms=0, total_ms=0)
+
+    monkeypatch.setattr(rag, "search_knowledge_with_timing", offline_search)
+    proposed = await live_turn("Tomorrow 4 PM")
+    question = await live_turn("Where is the clinic?", proposed.state)
+    assert question.planner_action == "DEFER_QUESTION"
+    assert not question.tool_calls_requested
+    resumed = await live_turn("yes", question.state)
+    assert resumed.planner_reason == "confirm_appointment_slot"
+    assert not resumed.tool_calls_requested
+    confirmed = await live_turn("yes", resumed.state)
+    assert confirmed.tool_calls_requested[0].tool_input["preferred_time"] == "16:00"
+
+
+async def test_midnight_rollover_cannot_book_different_day():
+    proposed = await live_turn("tomorrow at 4 PM")
+    decision = guard_live_booking(
+        PlannerDecision(action="COMPLETE_OBJECTIVE", reason="all_fields_collected"),
+        state=proposed.state, extraction=ExtractionResult(turn_intent="answer"), utterance="yes",
+        now=datetime(2026, 12, 29, 19, tzinfo=UTC),
+    )
+    assert decision.reason == "confirm_appointment_slot"

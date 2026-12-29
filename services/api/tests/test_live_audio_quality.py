@@ -27,6 +27,8 @@ def test_short_quiet_response_survives_long_silence():
         assert reader.getnchannels() == 1
         assert reader.getsampwidth() == 2
         assert reader.getnframes() >= len(samples) * 2 - 1
+        import audioop
+        assert audioop.max(reader.readframes(reader.getnframes()), 2) == 240
 
 
 def test_digital_silence():

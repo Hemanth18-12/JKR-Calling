@@ -72,6 +72,8 @@ class TurnBuffer:
     speech_ms: float = 0.0
     total_ms: float = 0.0
     trailing_silence_seconds: float = TRAILING_SILENCE_SECONDS
+    min_speech_ms: float = MIN_SPEECH_MS_TO_COUNT
+    silence_rms_threshold: int = SILENCE_RMS_THRESHOLD
 
     def add_frame(self, frame: AudioFrame) -> None:
         self.sample_rate = frame.sample_rate
@@ -79,7 +81,7 @@ class TurnBuffer:
         frame_ms = (len(frame.data) / 2) / frame.sample_rate * 1000 if frame.sample_rate else 0.0
         self.total_ms += frame_ms
         rms = audioop.rms(frame.data, 2) if frame.data else 0
-        if rms < SILENCE_RMS_THRESHOLD:
+        if rms < self.silence_rms_threshold:
             self.trailing_silence_ms += frame_ms
         else:
             self.trailing_silence_ms = 0.0
@@ -91,7 +93,7 @@ class TurnBuffer:
         return self.has_speech() and self.trailing_silence_ms >= self.trailing_silence_seconds * 1000
 
     def has_speech(self) -> bool:
-        return self.speech_ms >= MIN_SPEECH_MS_TO_COUNT
+        return self.speech_ms >= self.min_speech_ms
 
     def is_over_max_duration(self) -> bool:
         return self.total_ms >= MAX_TURN_SECONDS * 1000
@@ -114,7 +116,7 @@ class TurnResult:
 
 
 async def synthesize_for_stream(
-    text: str, *, language_code: str, settings: Settings, speaker: str | None
+    text: str, *, language_code: str, settings: Settings, speaker: str | None, pace: float = 1.0
 ) -> tuple[bytes, int] | None:
     """Returns (pcm16_mono_bytes, sample_rate), or None if Sarvam TTS
     failed. Unlike service.py's _speak(), there is no Twilio <Say>
@@ -131,12 +133,13 @@ async def synthesize_for_stream(
     try:
         from app.live_providers.tts_recovery import synthesize_with_recovery
         wav_bytes = await synthesize_with_recovery(text=text, language_code=language_code,
-                                                  settings=settings, speaker=speaker)
+                                                  settings=settings, speaker=speaker, pace=pace)
         pcm16_bytes, sample_rate, _channels = wav_bytes_to_pcm16(wav_bytes)
         if not pcm16_bytes:
             return None
         return pcm16_bytes, sample_rate
-    except Exception:  # noqa: BLE001 — see docstring; caller handles None explicitly
+    except Exception as exc:
+        log_event("media_batch_tts_failed", error_type=type(exc).__name__)
         return None
 
 
@@ -155,7 +158,7 @@ class SpokenReplyOutcome:
 
 async def speak_turn_reply(
     *, reply_text: str, session: RealtimeMediaSession, language_code: str, settings: Settings, speaker: str | None,
-    response_handle: CoordinatedResponseHandle | None, callback_fired: bool,
+    response_handle: CoordinatedResponseHandle | None, callback_fired: bool, pace: float = 1.0,
 ) -> SpokenReplyOutcome:
     """The one place a turn's reply text actually becomes audio, shared by
     both turn loops (batch and streaming-STT) — P6 unifies what used to be
@@ -219,7 +222,9 @@ async def speak_turn_reply(
         _send_pcm_reply,  # local import: avoids a circular import (twilio_media_stream.py imports this module)
     )
 
-    synthesized = await synthesize_for_stream(reply_text, language_code=language_code, settings=settings, speaker=speaker)
+    synthesized = await synthesize_for_stream(
+        reply_text, language_code=language_code, settings=settings, speaker=speaker, pace=pace,
+    )
     if synthesized is None:
         return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
     mark_name = await _send_pcm_reply(session, pcm16_bytes=synthesized[0], sample_rate=synthesized[1])
@@ -342,6 +347,8 @@ async def process_known_transcript_turn(
     cancelled (see docs/REPLAY_PROTECTION_ARCHITECTURE.md)."""
     from app.modules.live_call.service import (  # local import: avoids a circular import
         _end_reason_for,
+        _slot_available,
+        _sarvam_language_code,
         _execute_tool_calls,
         _tool_failure_reply,
         _persist_turn,
@@ -363,6 +370,7 @@ async def process_known_transcript_turn(
         customer_utterance=speech_result, conversation_policy=policy_snapshot, agent_id=agent_id,
         business_identity=redis_state.get("business_identity", ""), recent_turns=redis_state.get("recent_turns", [])[-6:],
         engine_mode=settings.conversation_engine_mode, response_mode=settings.llm_response_mode,
+        check_availability=lambda slot: _slot_available(db, workspace_id, slot),
         on_speakable_chunk=on_speakable_chunk, cancellation_token=cancellation_token,
         # P10 §42 — adaptive brevity: redis_state["recent_interrupt_count"]
         # is set by streaming_bridge.py's _execute_pending_interruption()
@@ -383,6 +391,9 @@ async def process_known_transcript_turn(
     if call_session is not None:
         call_session.state = result.state
 
+    if result.state.get("language"):
+        redis_state["language_profile"] = result.state["language"]
+        redis_state["language_code"] = _sarvam_language_code(result.state["language"])
     reply = _tool_failure_reply(redis_state.get("language_code", "en-IN")) if tool_failed else result.reply_text
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})
     redis_state["recent_turns"].append({"speaker": "agent", "text": reply})

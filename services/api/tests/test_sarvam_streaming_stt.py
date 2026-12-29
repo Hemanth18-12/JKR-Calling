@@ -236,3 +236,14 @@ async def test_events_yields_typed_events_and_skips_unparseable_messages(monkeyp
     assert isinstance(received[0], STTSessionStarted)
     assert isinstance(received[1], FinalTranscript)
     assert received[1].text == "hello"
+
+
+def test_realtime_v4_opt_in_keeps_telephone_format():
+    import urllib.parse
+
+    config = StreamingSTTConfig(language_code="hi-IN", model="saaras:v4")
+    url = _build_connect_url(config, ws_url="wss://example.test/ws")
+    params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert params["model"] == ["saaras:v4"]
+    assert params["sample_rate"] == ["8000"]
+    assert params["mode"] == ["codemix"]

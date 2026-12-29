@@ -56,6 +56,8 @@ from jkr_db.models.calls import (
     CallTurn,
 )
 from jkr_db.models.contacts import Contact
+from jkr_db.models.tenancy import Workspace
+from jkr_db.models.tools import Appointment
 from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
 from jkr_db.session import workspace_scoped_session
 from jkr_db.tools_engine import REAL_SIDE_EFFECT_TOOLS, ToolNotDefinedError, ToolNotEnabledError, execute_tool
@@ -373,6 +375,8 @@ async def start_live_test_call(
         objective=version.primary_objective, language=language_profile,
     )
     conversation_state["live_real_call"] = True
+    timezone = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id))
+    conversation_state["timezone"] = timezone or "Asia/Kolkata"
     conversation_state["business_identity"] = biz_name
     conversation_state["customer_name"] = resolved_cust_name or "Customer"
     conversation_state["service_name"] = service_name
@@ -667,25 +671,41 @@ def _silence_closing(language_code: str) -> str:
     return "We seem to have lost your response. Thank you for your time, goodbye."
 
 
+async def _slot_available(db: AsyncSession, workspace_id: uuid.UUID, slot: datetime) -> bool:
+    # Advisory only. The booking transaction must recheck the requested slot.
+    conflict = await db.scalar(select(Appointment.id).where(
+        Appointment.workspace_id == workspace_id,
+        Appointment.status == "scheduled",
+        Appointment.scheduled_for == slot,
+    ).limit(1))
+    return conflict is None
+
+
+def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    if not isinstance(output, dict) or output.get("status", "scheduled") not in {"scheduled", "already_scheduled"}:
+        return False
+    try:
+        uuid.UUID(str(output["appointment_id"]))
+        scheduled = datetime.fromisoformat(output["scheduled_for"])
+        if scheduled.tzinfo is None:
+            return False
+        if not request.get("require_exact_slot"):
+            return True
+        requested = datetime.fromisoformat(
+            f"{request['preferred_date']}T{request['preferred_time']}"
+        ).replace(tzinfo=ZoneInfo(timezone))
+        return scheduled == requested
+    except (KeyError, ValueError, TypeError, ZoneInfoNotFoundError):
+        return False
+
+
 async def _execute_tool_calls(
     db: AsyncSession, *, workspace_id: uuid.UUID, call_session_id: uuid.UUID,
     call_session: CallSession | None, result: ConversationTurnResult,
 ) -> bool:
-    """Executes every tool the planner requested this turn, folding
-    successful outputs into result.state (mutated in place, same as before
-    this fix). Returns True if any REAL_SIDE_EFFECT_TOOLS call — one with
-    genuine business consequences, e.g. book_appointment — failed, so the
-    caller can override the spoken reply: the canned COMPLETE_OBJECTIVE
-    closing line is built by process_turn() before any tool call is even
-    constructed, let alone executed (see engine.py), so it cannot itself
-    reflect the tool's real outcome. A tool the workspace hasn't configured
-    (ToolNotDefinedError/ToolNotEnabledError) is not a failure of THIS
-    call's booking attempt — the call proceeds exactly as before this fix.
-
-    contact_id now always comes from call_session.contact_id, resolved once
-    at call creation by _get_or_create_contact — previously omitted
-    entirely here, which is the other half of the same audit finding (see
-    docs/STAGE2_REAL_CALL_FIXES.md Fix 1)."""
+    """Require an actual booking receipt before speaking a success reply."""
     any_real_tool_failed = False
     for tool_call in result.tool_calls_requested:
         try:
@@ -695,6 +715,12 @@ async def _execute_tool_calls(
                 call_session_id=call_session_id, contact_id=call_session.contact_id if call_session else None,
                 agent_version_id=call_session.agent_version_id if call_session else None,
             )
+            if execution.status == "succeeded" and tool_call.tool_name == "book_appointment":
+                if not _booking_confirmed(
+                    execution.output, tool_call.tool_input, result.state.get("timezone") or "Asia/Kolkata",
+                ):
+                    any_real_tool_failed = True
+                    continue
             if execution.status == "succeeded":
                 result.state.setdefault("tool_results", {})[tool_call.tool_name] = execution.output
             elif tool_call.tool_name in REAL_SIDE_EFFECT_TOOLS:
@@ -735,8 +761,7 @@ async def _persist_turn(
         CallTurn(
             workspace_id=workspace_id, call_session_id=call_session_id, turn_ref=f"{speaker}-{seq}",
             sequence_index=seq, speaker=speaker, text=text,
-            language=state.get("language_profile", state.get("language_code", FALLBACK_LANGUAGE))
-            if seq == 0 and speaker == "agent" else state.get("language_code", FALLBACK_LANGUAGE),
+            language=state.get("language_profile", state.get("language_code", FALLBACK_LANGUAGE)),
             confidence=None, is_interrupted=False, started_at=now, ended_at=now,
         )
     )
@@ -886,7 +911,13 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         return build_media_stream_twiml(ws_url)
 
     async with workspace_scoped_session(workspace_id) as db:
-        greeting = state["recent_turns"][-1]["text"]
+        greeting = state["recent_turns"][0]["text"]
+        if state.get("greeted"):
+            if state.get("greeting_content"):
+                return _twiml_speak_and_record(
+                    state["greeting_kind"], state["greeting_content"], action_url=recording_url,
+                )
+            return _twiml_speak_and_record("say", greeting, action_url=recording_url)
         await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=greeting)
         session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
         call_session = session_result.scalar_one_or_none()
@@ -894,7 +925,7 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
             call_session.status = "in_progress"
             call_session.answered_at = datetime.now(UTC)
         state["greeted"] = True
-        await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
 
     # Normally already synthesized during dialing (start_live_test_call) —
     # this only re-synthesizes as a defensive fallback (e.g. redis state
@@ -905,6 +936,8 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         kind, content = greeting_kind, greeting_content
     else:
         kind, content = await _speak(greeting, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
+        state.update(greeting_kind=kind, greeting_content=content)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
     return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
 
@@ -1035,8 +1068,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         # the exact same code path services/voice-worker uses for Test Lab
         # calls. This module only handles Twilio transport and persistence,
         # never conversation reasoning itself.
-        session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        call_session = session_result.scalar_one_or_none()
+        call_session = active_session
         conversation_state = dict(call_session.state) if call_session is not None and call_session.state else {}
         if not conversation_state.get("objective") and state.get("objective"):
             conversation_state["objective"] = state["objective"]
@@ -1051,6 +1083,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             agent_id=call_session.agent_id if call_session else None,
             business_identity=state.get("business_identity", ""), recent_turns=state.get("recent_turns", [])[-6:],
             engine_mode=settings.conversation_engine_mode, response_mode=settings.llm_response_mode,
+            check_availability=lambda slot: _slot_available(db, workspace_id, slot),
         )
         # jkr_conversation's own internal stage breakdown (domain_vocabulary,
         # extraction, planning, rag if it ran, generation) — process_turn
@@ -1067,12 +1100,10 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if call_session is not None:
             call_session.state = result.state
 
+        if result.state.get("language"):
+            state["language_profile"] = result.state["language"]
+            language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
         reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
-        state["recent_turns"].append({"speaker": "customer", "text": speech_result})
-        state["recent_turns"].append({"speaker": "agent", "text": reply})
-        state["agent_turns"] += 1
-        await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=reply)
-
         # live_call has no real warm-transfer capability yet, so a human-
         # handoff decision closes the call here too — unlike Test Lab, which
         # keeps the session open after an acknowledged handoff.
@@ -1089,6 +1120,11 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             force_close = True
             state["pending_end_reason"] = "balance_exhausted"
 
+        state["recent_turns"].append({"speaker": "customer", "text": speech_result})
+        state["recent_turns"].append({"speaker": "agent", "text": reply})
+        state["agent_turns"] += 1
+        await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=reply)
+
         if force_close:
             # Never finalize the instant a closing is decided — the closing
             # audio must fully play, then a short grace window gives the
@@ -1097,7 +1133,8 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
             # this hung up immediately after speaking, so a customer reply
             # captured nothing). handle_closing_grace_webhook does the real
             # finalize (on silence) or resumes the conversation (on speech).
-            state["pending_end_reason"] = _end_reason_for(result)
+            if state.get("pending_end_reason") != "balance_exhausted":
+                state["pending_end_reason"] = _end_reason_for(result)
             await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
             t0 = time.perf_counter()
             kind, content = await _speak(reply, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
@@ -1188,8 +1225,7 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
             await redis.delete(_redis_key(token))
             return _twiml_hangup_only()
 
-        session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        call_session = session_result.scalar_one_or_none()
+        call_session = active_session
         conversation_state = dict(call_session.state) if call_session is not None and call_session.state else {}
 
         await _persist_turn(
@@ -1219,6 +1255,7 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
             agent_id=call_session.agent_id if call_session else None,
             business_identity=state.get("business_identity", ""), recent_turns=state.get("recent_turns", [])[-6:],
             engine_mode=settings.conversation_engine_mode, response_mode=settings.llm_response_mode,
+            check_availability=lambda slot: _slot_available(db, workspace_id, slot),
         )
         # jkr_conversation's own internal stage breakdown (domain_vocabulary,
         # extraction, planning, rag if it ran, generation) — process_turn
@@ -1235,6 +1272,9 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         if call_session is not None:
             call_session.state = result.state
 
+        if result.state.get("language"):
+            state["language_profile"] = result.state["language"]
+            language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
         reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
         state["recent_turns"].append({"speaker": "customer", "text": speech_result})
         state["recent_turns"].append({"speaker": "agent", "text": reply})

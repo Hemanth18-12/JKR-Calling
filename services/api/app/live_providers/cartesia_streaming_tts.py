@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator
 import websockets
 from websockets.asyncio.client import ClientConnection
 
+from app.live_providers._speech_common import clean_text_for_tts
 from app.live_providers.streaming_tts import (
     StreamingTTSConfig,
     TTSAudioChunk,
@@ -160,7 +161,7 @@ class CartesiaStreamingTTS:
         payload = {
             "context_id": response_id,
             "model_id": self._model,
-            "transcript": text,
+            "transcript": clean_text_for_tts(text, self._get_language()),
             "voice": {
                 "mode": "id",
                 "id": self._get_voice_id(),

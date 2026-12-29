@@ -39,8 +39,11 @@ def route(
     # confirmation rather than being discarded as filler).
     pending = state.get("pending_confirmation")
     if pending:
-        response = policy.detect_confirmation_response(customer_utterance)
-        if response in ("confirm", "reject"):
+        # A question like "what does that mean?" contains "ha". Only
+        # standalone answers can safely bypass contextual extraction.
+        answer = customer_utterance.strip().casefold().rstrip(".!।").strip()
+        if answer in policy.CONFIRMATION_YES_TRIGGERS or answer in policy.CONFIRMATION_NO_TRIGGERS:
+            response = policy.detect_confirmation_response(answer)
             return ExtractionResult(
                 turn_intent="answer", is_mock=False, turn_path="fast_path", confirmation_response=response,
             )

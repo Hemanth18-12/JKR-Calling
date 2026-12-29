@@ -23,7 +23,7 @@ import pytest
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://jkr_app:jkr_app_local_dev@localhost:55432/jkr_ai_calling")
 os.environ.setdefault("REDIS_URL", "redis://localhost:16379/0")
 
-from app.config import Settings  # noqa: E402
+from app.config import Settings, get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.modules.live_call.service import REDIS_TTL_SECONDS, _redis_key  # noqa: E402
 from app.modules.live_call.transport.media_tokens import create_media_session_token  # noqa: E402
@@ -223,6 +223,7 @@ def test_full_media_stream_round_trip(monkeypatch):
     monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
     monkeypatch.setenv("SARVAM_TTS_API_KEY", "fake")
+    get_settings.cache_clear()
 
     _reset_db_engine()
     workspace_id, call_session_id, agent_id = asyncio.run(_seed_call())
@@ -267,6 +268,9 @@ def test_full_media_stream_round_trip(monkeypatch):
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST", call_sid="CA_TEST"))
+            # Wait for server cleanup instead of cancelling it on context exit.
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
         assert len(received_media_messages) >= 1, "never received the greeting over the WebSocket"
         assert reply_seen, "never received a reply to the simulated customer speech"
@@ -276,11 +280,13 @@ def test_full_media_stream_round_trip(monkeypatch):
         _reset_db_engine()
         turns = asyncio.run(_fetch_call_turns(workspace_id, call_session_id))
         speakers = [t.speaker for t in turns]
-        assert "agent" in speakers  # the greeting
+        assert speakers == ["agent", "customer", "agent"]
+        assert turns[-1].text.strip()
         assert "customer" in speakers  # the transcribed (fake) speech
         customer_turn = next(t for t in turns if t.speaker == "customer")
         assert customer_turn.text == "root canal గురించి అడుగుతున్నాను"
     finally:
+        get_settings.cache_clear()
         _reset_db_engine()
         asyncio.run(_delete_redis_key(redis_state_token))
         asyncio.run(_cleanup(workspace_id))
@@ -304,3 +310,105 @@ def test_call_not_found_is_rejected():
     client = TestClient(app)
     with client.websocket_connect(f"/api/v1/live-call/ws/twilio/media/{session_token}"):
         pass
+
+
+async def test_signed_recording_round_trip_with_real_persistence(monkeypatch):
+    """A signed Twilio recording, mock HTTP speech and LLM, real Redis and PostgreSQL."""
+    import base64
+    import hashlib
+    import hmac
+    import io
+    import time
+    import wave
+    import xml.etree.ElementTree as xml
+
+    import httpx
+    from app.modules.live_call import record_turns, service
+    from jkr_conversation import engine
+    from jkr_messaging import get_redis
+
+    class Model:
+        async def complete_json(self, **kwargs):
+            return {"turn_intent": "question", "question_type": "general_knowledge"}
+
+        async def complete_text(self, **kwargs):
+            return "Root canal అంటే tooth లోపల treatment అండి."
+
+    settings = Settings(
+        public_webhook_base_url="https://voice.example.test", twilio_auth_token="fixture",
+        twilio_account_sid="AC" + "a" * 32, sarvam_api_key="fixture", tts_provider="sarvam",
+    )
+    recording = io.BytesIO()
+    with wave.open(recording, "wb") as output:
+        output.setparams((1, 2, 8000, 0, "NONE", ""))
+        output.writeframes(b"\x00\x00" * 8000 + b"\x40\x00\xc0\xff" * 800 + b"\x00\x00" * 24000)
+    audio = recording.getvalue()
+    question = "Root canal అంటే ఏంటి?"
+    replies = []
+
+    def provider(request):
+        if request.url.host == "api.twilio.com":
+            return httpx.Response(200, content=audio)
+        assert request.url.host == "api.sarvam.ai"
+        if request.url.path == "/speech-to-text":
+            with wave.open(io.BytesIO(request.content[request.content.index(b"RIFF"):])) as source:
+                assert source.getframerate() == 16000 and source.getnchannels() == 1
+            return httpx.Response(200, json={"transcript": question, "language_code": "te-IN"})
+        assert request.url.path == "/text-to-speech"
+        replies.append(json.loads(request.content)["text"])
+        return httpx.Response(200, json={"audios": [base64.b64encode(audio).decode()]})
+
+    monkeypatch.setattr(engine, "get_default_client", lambda: Model())
+    monkeypatch.setattr("app.modules.coins.service.get_or_create_wallet", _wallet_fixture)
+    workspace_id, call_id, _ = await _seed_call()
+    token, _ = await _seed_and_cache_redis_state(workspace_id, call_id)
+    redis = get_redis()
+    voice_url, _, record_url, _ = service._webhook_urls(settings, token)
+    form = {"CallSid": "CA" + "b" * 32}
+
+    def signed(url):
+        payload = url + "".join(k + form[k] for k in sorted(form))
+        return base64.b64encode(hmac.new(b"fixture", payload.encode(), hashlib.sha1).digest()).decode()
+
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    try:
+        async with original(transport=transport) as client:
+            monkeypatch.setattr("app.live_providers.sarvam_stt.get_shared_http_client", lambda: client)
+            monkeypatch.setattr("app.live_providers.sarvam_tts.get_shared_http_client", lambda: client)
+            monkeypatch.setattr("app.live_providers.twilio_telephony.httpx.AsyncClient",
+                                lambda **kwargs: original(transport=transport, **kwargs))
+            greeting = await service.handle_voice_webhook(
+                token=token, form=form, signature=signed(voice_url), settings=settings, redis=redis,
+            )
+            assert xml.fromstring(greeting).find("Record").get("action") == record_url
+            await service.handle_voice_webhook(
+                token=token, form=form, signature=signed(voice_url), settings=settings, redis=redis,
+            )
+            sid = "RE" + "c" * 32
+            form.update(RecordingSid=sid, RecordingUrl=(
+                f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Recordings/{sid}"
+            ))
+            kwargs = dict(token=token, form=form, signature=signed(record_url), settings=settings, redis=redis)
+            start = time.perf_counter()
+            reply = await record_turns.dispatch_recording_turn(**kwargs)
+            print(f"Mock recording callback to TwiML {(time.perf_counter() - start) * 1000:.1f} ms")
+            assert await record_turns.dispatch_recording_turn(**kwargs) == reply
+            root = xml.fromstring(reply)
+            assert root.find("Record") is not None
+            audio_id = root.findtext("Play").split("/")[-1].split(".")[0]
+            assert await service.get_cached_audio(redis, audio_id=audio_id) == audio
+            turns = await _fetch_call_turns(workspace_id, call_id)
+            assert [t.speaker for t in turns] == ["agent", "customer", "agent"]
+            assert turns[1].text == question
+            assert turns[2].text == json.loads(await redis.get(service._redis_key(token)))["recent_turns"][-1]["text"]
+            assert len(replies) == 2 and "Root canal" in replies[-1]
+    finally:
+        await _delete_redis_key(token)
+        await _cleanup(workspace_id)
+        await redis.aclose()
+
+
+async def _wallet_fixture(*args, **kwargs):
+    from types import SimpleNamespace
+    return SimpleNamespace(balance_coins=1000)

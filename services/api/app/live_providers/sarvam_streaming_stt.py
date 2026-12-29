@@ -72,7 +72,7 @@ class SarvamStreamingSTTError(RuntimeError):
 def _build_connect_url(config: StreamingSTTConfig, *, ws_url: str) -> str:
     params: dict[str, str] = {
         "language_code": config.language_code,
-        "model": REALTIME_STT_MODEL,
+        "model": config.model,
         "stream_type": config.stream_type,
         "mode": config.mode,
         "endpointing": config.endpointing,

@@ -9,6 +9,29 @@ from app.live_providers.speech_diagnostics import pcm_to_wav
 from app.live_providers.preflight import similarity
 
 
+@pytest.mark.parametrize("language,expected", [
+    ("en-IN", "5 January 2027, 1250 rupees and 50 paise."),
+    ("hi-IN", "5 जनवरी 2027, 1250 रुपये और 50 पैसे।"),
+    ("hi-en-IN", "5 जनवरी 2027, 1250 रुपये और 50 पैसे।"),
+    ("te-IN", "5 జనవరి 2027, 1250 రూపాయలు మరియు 50 పైసలు."),
+    ("te-en-IN", "5 జనవరి 2027, 1250 రూపాయలు మరియు 50 పైసలు."),
+])
+def test_tts_date_and_currency(language, expected):
+    from app.live_providers._speech_common import clean_text_for_tts
+
+    prefix = {"te-en-IN": "మీ fee ", "hi-en-IN": "आपकी fee "}.get(language, "")
+    text = prefix + "2027-01-05, ₹1,250.50" + expected[-1]
+    assert clean_text_for_tts(text, language) == prefix + expected
+    assert clean_text_for_tts(prefix + expected, language) == prefix + expected
+
+
+def test_tts_preserves_invalid_dates_and_ambiguous_amounts():
+    from app.live_providers._speech_common import clean_text_for_tts
+
+    text = "2027-02-29, 02/03/2027, ₹50.125, 08:30, 0123456789"
+    assert clean_text_for_tts(text, "hi-IN") == text
+
+
 @pytest.mark.asyncio
 async def test_cartesia_openai_pcm_fallback(monkeypatch):
     requests = []

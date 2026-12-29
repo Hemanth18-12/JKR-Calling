@@ -499,7 +499,8 @@ async def _dispatch_commit(
             return
         exc = t.exception()
         if exc is not None:
-            log_event("streaming_response_task_failed", call_session_id=call_session_id, error=str(exc))
+            log_event("streaming_response_task_failed", call_session_id=call_session_id, error_type=type(exc).__name__)
+            session.close(failed=True)
             return
         turn_state.last_response_outcome = t.result()
         if turn_state.awaiting_recovery_response:
@@ -559,7 +560,8 @@ async def _forward_audio_to_stt(
     meaningful latency to send_audio()."""
     while True:
         frame = await session.dequeue_inbound_audio()
-        await stt.send_audio(frame.data)
+        async with asyncio.timeout(STT_CONNECT_ATTEMPT_SECONDS):
+            await stt.send_audio(frame.data)
         if vad is not None:
             vad_signal = vad.process_frame(frame.data, sample_rate=frame.sample_rate, now=time.monotonic())
             if vad_signal is not None:
@@ -596,6 +598,7 @@ async def _commit_turn_to_engine(
     ConversationEngine, TTS, grace-period bookkeeping."""
     from app.modules.live_call.service import _reopen_conversation_state
 
+    session.reply_started_at = time.monotonic()
     stt_metadata = {
         # Most recent segment's own detected-language evidence — see
         # _TurnTrackingState's own docstring for why this is a "most
@@ -627,8 +630,8 @@ async def _commit_turn_to_engine(
     mark_name = None
     if turn_result.reply_text:
         spoken = await speak_turn_reply(
-            reply_text=turn_result.reply_text, session=session, language_code=language_code, settings=settings,
-            speaker=tts_speaker, response_handle=feed.handle, callback_fired=feed.callback_fired(),
+            reply_text=turn_result.reply_text, session=session, language_code=redis_state.get("language_code", language_code), settings=settings,
+            speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
         )
         if spoken.fatal_failure:
             if turn_state.in_grace_period:
@@ -681,8 +684,10 @@ async def _handle_final_transcript(
     on_timer_tick loop for where a delayed commit actually fires."""
     from app.modules.live_call.service import _record_latency
 
+    from app.modules.live_call.audio_quality import unusable_transcript
+
     normalized = event.text.strip()
-    if not normalized:
+    if unusable_transcript(normalized):
         log_event("stt_stream_empty_transcript_dropped", call_session_id=call_session_id, utterance_idx=event.utterance_idx)
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.STT_FINAL, timestamp=time.monotonic(), text="", utterance_idx=event.utterance_idx))
         return _CONTINUE
@@ -732,8 +737,9 @@ async def _check_grace_expiry(
 ) -> object:
     if not turn_state.in_grace_period or time.monotonic() < turn_state.grace_deadline:
         return _CONTINUE
-    recent = session.seconds_since_last_media()
-    if recent is not None and recent < GRACE_SAFETY_MARGIN_SECONDS:
+    # Silence frames are continuous. Only provider speech evidence extends grace.
+    started = turn_state.turn_start_monotonic
+    if started is not None and time.monotonic() - started < 20.0:
         turn_state.grace_deadline = time.monotonic() + GRACE_SAFETY_MARGIN_SECONDS
         return _CONTINUE
     await _finalize_call_from_grace_expiry(
@@ -851,8 +857,7 @@ async def _drain_stt_events(stt: SarvamStreamingSTT, queue: asyncio.Queue[object
             await queue.put(event)
     except Exception:  # noqa: BLE001 — any provider-side error while draining also means "this connection is done"; the reconnect loop handles it
         pass
-    finally:
-        await queue.put(_STT_STREAM_ENDED)
+    await queue.put(_STT_STREAM_ENDED)
 
 
 async def _run_one_streaming_generation(
@@ -890,6 +895,11 @@ async def _run_one_streaming_generation(
                 event = await asyncio.wait_for(event_queue.get(), timeout=poll_timeout)
             except TimeoutError:
                 event = None
+            if forward_task.done() and event is None:
+                error = forward_task.exception() if not forward_task.cancelled() else None
+                log_event("stt_stream_send_stopped", call_session_id=call_session_id,
+                          error_type=type(error).__name__ if error else None)
+                return False
             if event is _STT_STREAM_ENDED:
                 return False
 
@@ -905,6 +915,8 @@ async def _run_one_streaming_generation(
                 )
                 if outcome is _CALL_ENDED:
                     return True
+                if isinstance(event, STTError) and event.is_fatal:
+                    return False
 
             if turn_manager.policy.mode != "provider":
                 timer_decision = turn_manager.on_timer_tick(now=time.monotonic())
@@ -956,6 +968,7 @@ async def _run_one_streaming_generation(
         # generation were always independent concerns).
         forward_task.cancel()
         drain_task.cancel()
+        await asyncio.gather(forward_task, drain_task, return_exceptions=True)
 
 
 async def run_streaming_turn_loop(
@@ -981,6 +994,11 @@ async def run_streaming_turn_loop(
     vad = EnergyVAD() if settings.local_vad_enabled and turn_policy.mode != "provider" else None
     reconnect_attempts = 0
     config = StreamingSTTConfig(language_code=language_code)
+    if settings.sarvam_realtime_v4_enabled:
+        config.model = "saaras:v4"
+    if settings.voice_short_turns_enabled:
+        config.min_speech_duration_ms = 120
+        config.silence_duration_ms = 400
     api_key = settings.sarvam_api_key or settings.sarvam_tts_api_key
     if not api_key.strip():
         # The constructor rejects an absent key. Honor the configured
@@ -1009,7 +1027,13 @@ async def run_streaming_turn_loop(
         if remaining <= 0:
             return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id,
                                                 call_session_id=call_session_id, reason="connect_budget_exhausted")
+        config.language_code = redis_state.get("language_code", language_code)
+        language_code = config.language_code
         turn_state.generation_id += 1
+        # Utterance indices restart on a new socket. Preserve the call's turn
+        # counter but never discard a fresh "yes" on a new connection.
+        turn_state.last_final_utterance_idx = None
+        turn_state.last_final_text_normalized = None
         try:
             stt = SarvamStreamingSTT(api_key=api_key, config=config)
             async with asyncio.timeout(min(remaining, STT_CONNECT_ATTEMPT_SECONDS)):
@@ -1033,7 +1057,10 @@ async def run_streaming_turn_loop(
                 redis_state_token=redis_state_token, language_code=language_code, tts_speaker=tts_speaker,
             )
         finally:
-            await stt.close()
+            try:
+                await asyncio.wait_for(stt.close(), timeout=1.0)
+            except Exception as exc:
+                log_event("stt_stream_close_failed", call_session_id=call_session_id, error_type=type(exc).__name__)
 
         if ended_cleanly or session.is_closed:
             return False

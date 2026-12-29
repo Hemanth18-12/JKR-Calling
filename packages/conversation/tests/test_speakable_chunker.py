@@ -1,6 +1,12 @@
 from jkr_conversation.speakable_chunker import DEFAULT_MAX_CHUNK_CHARS, SpeakableChunker
 
 
+def test_decimal_across_deltas_does_not_split_money():
+    chunker = SpeakableChunker()
+    assert chunker.feed("Price is ₹1,250.") == []
+    assert chunker.feed("50 today. Next?") == ["Price is ₹1,250.50 today.", "Next?"]
+
+
 def test_no_chunk_until_boundary_character_arrives():
     chunker = SpeakableChunker()
     assert chunker.feed("Hostel facility") == []

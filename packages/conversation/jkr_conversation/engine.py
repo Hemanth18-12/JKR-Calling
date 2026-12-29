@@ -224,6 +224,7 @@ async def process_turn(
     # effect below this codebase's ADAPTIVE_BREVITY_INTERRUPT_THRESHOLD, so
     # every existing call site (which never passes this) is unaffected.
     recent_interrupt_count: int = 0,
+    check_availability: Callable[[datetime], Awaitable[bool | None]] | None = None,
 ) -> ConversationTurnResult:
     now = now or datetime.now(UTC)
     client = llm_client if llm_client is not None else get_default_client()
@@ -273,11 +274,15 @@ async def process_turn(
             llm_client=client,
             domain_terms=domain_terms,
             acknowledgement_phrases=conversation_policy.accidental_interruption_phrases,
+            recent_turns=recent_turns,
         )
         latency_ms["extraction"] = int((time.perf_counter() - t0) * 1000)
 
     assert extraction is not None  # guaranteed by the if/else above; narrows for mypy
     extraction = policy.apply_backstop(extraction, raw_text=customer_utterance)
+    if new_state.get("live_real_call") and new_state.get("objective") == "book_appointment":
+        from jkr_conversation.appointment_confirmation import extract_slot
+        extraction = extract_slot(extraction, customer_utterance)
 
     # --- fold extraction results into state -------------------------------
     known_fields = dict(new_state.get("known_fields", {}))
@@ -286,15 +291,14 @@ async def process_turn(
 
     # 1. Resolve a field that was already pending confirmation before this
     # turn started (staged on a prior turn, below). The customer's reply
-    # this turn (extraction.confirmation_response, resolved deterministically
-    # in extractor.py) always settles it one way or another — confirm writes
+    # this turn settles it unless the caller asked a question instead. Confirm writes
     # the candidate value; reject/correction both leave it unwritten (still
     # "missing"), and a correction's actual new value flows through the
     # per-field loop below like anything else stated this turn.
     pending = new_state.get("pending_confirmation")
-    if pending:
+    if pending and extraction.confirmation_response is not None:
         field = pending.get("field")
-        response = extraction.confirmation_response or "correction"
+        response = extraction.confirmation_response
         is_real_correction = pending.get("raw_value") != pending.get("candidate_value")
         if response == "confirm":
             accepted = pending.get("candidate_value") or pending.get("raw_value")
@@ -396,15 +400,28 @@ async def process_turn(
             known_fields = dict(new_state["known_fields"])
             field_confidence = dict(new_state["field_confidence"])
         if not decision.reason.startswith("sales_"):
-            decision = guard_live_booking(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
+            decision = guard_live_booking(
+                decision, state=new_state, extraction=extraction, utterance=customer_utterance, now=now,
+            )
+            if decision.reason == "confirm_appointment_slot" and check_availability is not None:
+                slot = datetime.fromisoformat(new_state["pending_slot_iso"])
+                if await check_availability(slot) is False:
+                    new_state.pop("pending_slot_iso")
+                    new_state.pop("pending_appointment_slot")
+                    known_fields.pop("preferred_time")
+                    new_state["missing_fields"].append("preferred_time")
+                    decision = replace(decision, reason="appointment_slot_unavailable", target_field="preferred_time")
     latency_ms["planning"] = int((time.perf_counter() - t0) * 1000)
 
     rag_chunks: list = []
-    rag_above_threshold = False
     if decision.rag_query:
-        rag_chunks, rag_above_threshold, rag_timing = await rag.search_knowledge_with_timing(
+        matches, rag_above_threshold, rag_timing = await rag.search_knowledge_with_timing(
             db, workspace_id=workspace_id, query=decision.rag_query, agent_id=agent_id, call_session_id=call_session_id
         )
+        # Search returns candidates for diagnostics. Only relevant evidence
+        # may reach the generator or the deterministic spoken fallback.
+        if rag_above_threshold:
+            rag_chunks = [match for match in matches if match.distance <= rag.RETRIEVAL_DISTANCE_THRESHOLD]
         # P3.5 §6: fine-grained breakdown, not one opaque "rag" number — a
         # direct provider probe (docs/CONVERSATION_ENGINE_LATENCY_AUDIT.md
         # §3) showed the embedding call, not pgvector, dominates this.
@@ -412,22 +429,23 @@ async def process_turn(
         latency_ms["rag_vector_search"] = rag_timing.vector_search_ms
         latency_ms["rag"] = rag_timing.total_ms
 
-    # An objective that would otherwise be done, but the customer asked
-    # something this turn that couldn't be answered from real knowledge —
-    # defer instead of closing, rather than ending the call mid-question.
-    # Never downgrade if the customer explicitly confirmed the appointment or if already completed.
+    # Give the caller an answer before any closing or external action.
     if (
         decision.action == "COMPLETE_OBJECTIVE"
-        and decision.rag_query
-        and not rag_above_threshold
+        and decision.answer_question_first
         and not getattr(extraction, "appointment_confirmed", False)
         and decision.reason != "already_completed"
     ):
-        decision = replace(decision, action="DEFER_QUESTION", reason="unanswered_question_before_close")
+        reason = "answer_question_before_close" if rag_chunks else "unanswered_question_before_close"
+        decision = replace(decision, action="DEFER_QUESTION", reason=reason)
 
     # --- translate the decision into state transitions --------------------
     field_ask_counts = dict(new_state.get("field_ask_counts", {}))
-    if decision.action in ("ASK_FIELD", "CLARIFY", "CONFIRM_FIELD") and decision.target_field:
+    if (
+        decision.action in ("ASK_FIELD", "CLARIFY", "CONFIRM_FIELD")
+        and decision.target_field
+        and not decision.answer_question_first
+    ):
         field_ask_counts[decision.target_field] = field_ask_counts.get(decision.target_field, 0) + 1
     new_state["field_ask_counts"] = field_ask_counts
 
@@ -484,7 +502,7 @@ async def process_turn(
     # (see planner.py's step 3b) — accept it at its raw value rather than
     # leaving it stuck forever. Same "ask twice, then accept what was
     # literally said" philosophy as the ask-cap everywhere else.
-    if new_state.get("pending_confirmation") and decision.action != "CONFIRM_FIELD":
+    if new_state.get("pending_confirmation") and decision.action != "CONFIRM_FIELD" and not decision.answer_question_first:
         stuck = new_state["pending_confirmation"]
         known_fields[stuck["field"]] = stuck.get("raw_value")
         field_confidence[stuck["field"]] = 0.5

@@ -3,10 +3,6 @@ services/voice-worker/app/spoken_formatter.py so both call paths share the
 same implementation. Raw LLM output never reaches TTS directly; it passes
 through here first.
 
-Number-to-words normalization for mixed Telugu/Hindi/English speech is a
-genuinely hard NLP problem on its own; what's implemented here is a real,
-narrow slice (rupee amounts, phone-number digit-grouping) rather than a full
-solution — documented as a scope limitation, not silently pretended-away.
 """
 
 from __future__ import annotations
@@ -15,13 +11,13 @@ import re
 from dataclasses import dataclass, field
 
 from jkr_conversation.language import get_language_profile, lang_prefix
+from jkr_conversation.spoken_values import spoken_values
 
 _MARKDOWN_BOLD_ITALIC = re.compile(r"[*_]{1,3}([^*_]+)[*_]{1,3}")
 _MARKDOWN_HEADER = re.compile(r"^#{1,6}\s*", re.MULTILINE)
 _MARKDOWN_BULLET = re.compile(r"^[\s]*[-*]\s+", re.MULTILINE)
 _MARKDOWN_CODE = re.compile(r"`([^`]+)`")
 _URL = re.compile(r"https?://\S+|www\.\S+")
-_RUPEE_AMOUNT = re.compile(r"₹\s?([\d,]+)")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?।])\s+")
 
 ABBREVIATIONS = {
@@ -103,11 +99,7 @@ class SpokenResponseFormatter:
         return text
 
     def normalize_numbers(self, text: str) -> str:
-        def rupee_to_words(match: re.Match[str]) -> str:
-            digits = match.group(1).replace(",", "")
-            return f"{digits} rupees"
-
-        return _RUPEE_AMOUNT.sub(rupee_to_words, text)
+        return spoken_values(text, self.language)
 
     def enforce_short_sentences(self, text: str) -> tuple[str, bool, int]:
         sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text.strip()) if s.strip()]

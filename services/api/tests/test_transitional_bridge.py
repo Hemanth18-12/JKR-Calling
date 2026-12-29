@@ -83,3 +83,17 @@ def test_build_wav_produces_a_valid_wav_header():
     wav_bytes = buf.build_wav()
     assert wav_bytes[:4] == b"RIFF"
     assert wav_bytes[8:12] == b"WAVE"
+
+
+def test_short_quiet_answer_and_single_noise_spike():
+    buffer = TurnBuffer(min_speech_ms=120, silence_rms_threshold=80, trailing_silence_seconds=0.7)
+    buffer.add_frame(_tone_frame())
+    for _ in range(35):
+        buffer.add_frame(_silence_frame())
+    assert not buffer.is_turn_complete()
+    buffer.reset()
+    for _ in range(8):
+        buffer.add_frame(_tone_frame(amplitude=180))
+    for _ in range(35):
+        buffer.add_frame(_silence_frame())
+    assert buffer.is_turn_complete()

@@ -223,7 +223,10 @@ async def _delete_redis_key(redis_state_token: str) -> None:
     await get_redis().delete(_redis_key(redis_state_token))
 
 
-def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
+def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="jkr.live_call.media_stream")
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTT)
     monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
@@ -270,7 +273,13 @@ def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST_STREAM", call_sid="CA_TEST_STREAM"))
+            # Wait for server cleanup instead of cancelling it on context exit.
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
+        timing = [entry.getMessage() for entry in caplog.records if "turn_to_first_media" in entry.getMessage()]
+        assert len(timing) == 1
+        print("Simulated streaming", timing[0])
         assert len(received_media_messages) >= 1, "never received the greeting over the WebSocket"
         assert reply_seen, "never received a reply to the simulated customer speech"
 
@@ -282,7 +291,8 @@ def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
         # happened between the STT event and the engine call.
         assert len(customer_turns) == 1
         assert customer_turns[0].text == _FAKE_TRANSCRIPT_TEXT
-        assert any(t.speaker == "agent" for t in turns)
+        assert [t.speaker for t in turns] == ["agent", "customer", "agent"]
+        assert turns[-1].text.strip()
     finally:
         _reset_db_engine()
         asyncio.run(_delete_redis_key(redis_state_token))
@@ -356,6 +366,9 @@ def test_streaming_stt_falls_back_to_batch_on_connect_failure_with_batch_next_tu
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST_FALLBACK", call_sid="CA_TEST_FALLBACK"))
+            # Wait for server cleanup instead of cancelling it on context exit.
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
         assert reply_seen, "batch fallback never produced a reply after the streaming connection was refused"
     finally:

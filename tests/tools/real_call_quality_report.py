@@ -87,7 +87,7 @@ async def build_report(workspace_id: uuid.UUID, call_session_id: uuid.UUID) -> C
     exist" rather than leaking its existence to a workspace that shouldn't
     know about it."""
     async with workspace_scoped_session(workspace_id) as db:
-        result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
+        result = await db.execute(select(CallSession).where(CallSession.id == call_session_id, CallSession.workspace_id == workspace_id))
         call = result.scalar_one_or_none()
         if call is None:
             raise ValueError(f"No call_sessions row found with id={call_session_id} in workspace={workspace_id}")

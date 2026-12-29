@@ -266,3 +266,12 @@ def test_twiml_speak_and_record_has_30s_max_length():
     twiml = service._twiml_speak_and_record("say", "hello", action_url="https://x/rec")
     assert 'maxLength="30"' in twiml
 
+
+
+def test_booking_receipt_must_match_confirmed_instant():
+    request = {"preferred_date": "2030-07-01", "preferred_time": "15:00", "require_exact_slot": True}
+    receipt = {"appointment_id": "e55e9076-efb8-41ff-8c71-03728da88620", "scheduled_for": "2030-07-01T09:30:00+00:00"}
+    assert service._booking_confirmed(receipt, request, "Asia/Kolkata")
+    assert not service._booking_confirmed({}, request, "Asia/Kolkata")
+    assert not service._booking_confirmed({**receipt, "status": "pending"}, request, "Asia/Kolkata")
+    assert not service._booking_confirmed({**receipt, "scheduled_for": "2030-07-01T10:00:00+00:00"}, request, "Asia/Kolkata")
