@@ -1,0 +1,129 @@
+"""Process committed appointment notifications under tenant RLS."""
+import asyncio
+import logging
+import uuid
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
+from app.config import Settings
+from jkr_db.appointment_notifications import send_appointment_confirmation
+from jkr_db.models.calls import CallSession
+from jkr_db.models.tenancy import Workspace
+from jkr_db.models.tools import Appointment, FollowUpTask, Message
+from jkr_db.session import get_session, workspace_scoped_session
+
+logger = logging.getLogger(__name__)
+
+
+def status_url(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID) -> str:
+    base = settings.effective_public_webhook_base_url.rstrip("/")
+    return f"{base}/api/v1/appointments/whatsapp/status/{workspace_id}/{task_id}"
+
+
+async def claim(workspace_id: uuid.UUID) -> uuid.UUID | None:
+    # Persist the claim before external I/O. An interrupted send requires
+    # reconciliation, since the provider may already have accepted it.
+    async with workspace_scoped_session(workspace_id) as db:
+        task = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == workspace_id,
+            FollowUpTask.channel == "whatsapp",
+            FollowUpTask.status == "pending",
+            FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+            FollowUpTask.payload["delivery_status"].as_string() == "queued",
+        ).order_by(FollowUpTask.created_at).limit(1).with_for_update(skip_locked=True))
+        if task is None:
+            return None
+        task.payload = {**task.payload, "delivery_status": "sending"}
+        return task.id
+
+
+async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    async with workspace_scoped_session(workspace_id) as db:
+        task = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == workspace_id, FollowUpTask.id == task_id,
+        ).with_for_update())
+        if not task or task.payload.get("delivery_status") != "sending":
+            return
+        appointment_id = task.payload.get("appointment_id")
+        target = Appointment.id == uuid.UUID(appointment_id) if appointment_id else False
+        appointment = await db.scalar(select(Appointment).where(
+            target,
+            Appointment.workspace_id == workspace_id,
+            Appointment.contact_id == task.contact_id,
+            Appointment.call_session_id == task.call_session_id,
+            Appointment.status.in_(["scheduled", "confirmed"]),
+            Appointment.scheduled_for > datetime.now(UTC),
+        ).order_by(Appointment.created_at.desc()).limit(1).with_for_update())
+        if not appointment or task.payload.get("appointment_id", str(appointment.id)) != str(appointment.id):
+            task.status = "failed"
+            task.payload = {**task.payload, "delivery_status": "failed", "error": "No active appointment"}
+            return
+        agent = None
+        if task.call_session_id:
+            call = await db.scalar(select(CallSession).where(
+                CallSession.workspace_id == workspace_id, CallSession.id == task.call_session_id,
+            ))
+            if not call or call.is_mock:
+                task.status = "failed"
+                task.payload = {**task.payload, "delivery_status": "failed", "error": "Invalid call"}
+                return
+            agent = call.agent_version_id
+        url = status_url(settings, workspace_id, task_id)
+        try:
+            if not url.startswith("https://"):
+                raise ValueError("HTTPS callback required")
+            execution = await send_appointment_confirmation(
+                db, appointment=appointment, agent_version_id=agent, callback_url=url,
+            )
+            output = execution.output or {}
+            delivery = output.get("status", "failed")
+            error = output.get("error") or execution.error
+        except Exception as exc:
+            logger.warning("Appointment notification failed (%s)", type(exc).__name__)
+            delivery, error, output = "failed", "Notification could not be submitted", {}
+        task.status = "failed" if delivery == "failed" else "sent" if delivery in {"sent", "delivered"} else "pending"
+        task.payload = {**task.payload, "appointment_id": str(appointment.id), "delivery_status": delivery,
+                        "provider_message_id": output.get("provider_message_id"), "error": error}
+
+
+async def run(settings: Settings) -> None:
+    while True:
+        try:
+            async with get_session() as db:
+                workspaces = (await db.scalars(select(Workspace.id))).all()
+            for workspace_id in workspaces:
+                task_id = await claim(workspace_id)
+                if task_id:
+                    await submit(settings, workspace_id, task_id)
+        except Exception as exc:
+            logger.warning("Appointment notification worker failed (%s)", type(exc).__name__)
+        await asyncio.sleep(10)
+
+
+async def update_delivery(workspace_id: uuid.UUID, task_id: uuid.UUID, sid: str, status: str) -> None:
+    mapped = {"accepted": "submitted", "queued": "submitted", "sending": "submitted",
+              "sent": "sent", "delivered": "delivered", "read": "delivered",
+              "undelivered": "failed", "failed": "failed", "canceled": "failed"}.get(status)
+    if not mapped or not sid:
+        return
+    async with workspace_scoped_session(workspace_id) as db:
+        task = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == workspace_id, FollowUpTask.id == task_id,
+            FollowUpTask.channel == "whatsapp", FollowUpTask.payload["provider_message_id"].as_string() == sid,
+        ).with_for_update())
+        if not task or task.payload.get("delivery_status") in {"delivered", "failed"}:
+            return
+        if mapped == "submitted" and task.payload.get("delivery_status") == "sent":
+            return
+        message = await db.scalar(select(Message).where(
+            Message.workspace_id == workspace_id, Message.contact_id == task.contact_id,
+            Message.channel == "whatsapp", Message.provider_message_id == sid,
+        ))
+        if not message:
+            return
+        message.status = mapped
+        if mapped in {"sent", "delivered"} and not message.sent_at:
+            message.sent_at = datetime.now(UTC)
+        task.payload = {**task.payload, "delivery_status": mapped}
+        task.status = "failed" if mapped == "failed" else "pending" if mapped == "submitted" else "sent"

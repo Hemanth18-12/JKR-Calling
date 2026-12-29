@@ -88,6 +88,8 @@ class Settings(BaseSettings):
             "TWILIO_FROM_NUMBER", "TWILIO_PHONE_NUMBER", "TWILIO_NUMBER", "TWILIO_PHONE", "FROM_NUMBER", "twilio_from_number"
         ),
     )
+    appointment_whatsapp_enabled: bool = False
+
     # WhatsApp Admin Approval Alerts
     admin_notify_whatsapp: str = Field(
         default="+918019101606",
