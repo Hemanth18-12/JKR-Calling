@@ -1096,6 +1096,8 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if call_session is not None:
             call_session.state = result.state
 
+        if state.get("reserved_seconds"):
+            result.state["reserved_seconds"] = state["reserved_seconds"]
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
@@ -1268,6 +1270,8 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         if call_session is not None:
             call_session.state = result.state
 
+        if state.get("reserved_seconds"):
+            result.state["reserved_seconds"] = state["reserved_seconds"]
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])

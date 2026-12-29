@@ -194,6 +194,8 @@ async def test_idempotent_approval_and_ledger_credit(memory_db: AsyncSession):
     settings.admin_notify_whatsapp = "+918019101606"
 
     db = memory_db
+    db.add(User(id=uuid.uuid4(), email="jkrcalling4@gmail.com", full_name="Admin", is_active=True,
+                is_platform_super_admin=True))
     # Create test workspace and user
     org_id = uuid.uuid4()
     ws_id = uuid.uuid4()
@@ -241,6 +243,14 @@ async def test_idempotent_approval_and_ledger_credit(memory_db: AsyncSession):
     )
     db.add(topup)
     await db.flush()
+
+    from app.modules.coins import service
+    from fastapi import HTTPException
+    for ambiguous in ("YES", "APPROVE", f"Do not approve {req_code}"):
+        await process_inbound_whatsapp_webhook(
+            db, from_phone=settings.admin_notify_whatsapp, message_text=ambiguous, settings=settings,
+        )
+        assert topup.status == "pending"
 
     # 1. Execute first approval via WhatsApp from +918019101606
     code1, reply1 = await process_inbound_whatsapp_webhook(
@@ -291,6 +301,18 @@ async def test_idempotent_approval_and_ledger_credit(memory_db: AsyncSession):
         )
     )
     assert len(tx_res2.scalars().all()) == 1
+    duplicate = CoinTopupRequest(
+        workspace_id=ws_id, user_id=user_id, tier_id="tier_250", price_inr=250,
+        base_coins=800, bonus_coins=50, total_coins=850, screenshot_path="dummy.png",
+        request_code="TP-000000", utr_reference="  utrtest888999  ", status="pending",
+    )
+    db.add(duplicate)
+    await db.flush()
+    with pytest.raises(HTTPException) as failure:
+        await service.admin_approve_topup(db, request_id=duplicate.id, reviewer_id=topup.reviewed_by)
+    assert failure.value.status_code == 409
+    assert wallet.balance_coins == 950
+    assert duplicate.status == "pending"
 
 
 @pytest.mark.asyncio
@@ -300,6 +322,8 @@ async def test_rejection_flow_from_whatsapp(memory_db: AsyncSession):
     settings.admin_notify_whatsapp = "+918019101606"
 
     db = memory_db
+    db.add(User(id=uuid.uuid4(), email="jkrcalling4@gmail.com", full_name="Admin", is_active=True,
+                is_platform_super_admin=True))
     org_id = uuid.uuid4()
     ws_id = uuid.uuid4()
     user_id = uuid.uuid4()
@@ -349,3 +373,40 @@ async def test_rejection_flow_from_whatsapp(memory_db: AsyncSession):
     assert topup.status == "rejected"
     assert topup.approved_via == "whatsapp"
     assert "Invalid UTR" in (topup.admin_notes or "")
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "application/x-www-form-urlencoded"])
+async def test_unsigned_approval_is_rejected(content_type, monkeypatch):
+    from app.modules.coins.router import whatsapp_webhook
+    from fastapi import HTTPException
+    from types import SimpleNamespace
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "twilio_auth_token", "fixture")
+    monkeypatch.setattr(settings, "whatsapp_webhook_secret", "fixture")
+    request = SimpleNamespace(headers={"content-type": content_type}, body=AsyncMock(return_value=b"{}"))
+    with pytest.raises(HTTPException) as failure:
+        await whatsapp_webhook(request, db=None)
+    assert failure.value.status_code == 403
+
+
+async def test_signed_twilio_approval_reaches_handler(monkeypatch):
+    from app.modules.coins.router import whatsapp_webhook
+    from types import SimpleNamespace
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "twilio_auth_token", "fixture")
+    monkeypatch.setattr(settings, "public_webhook_base_url", "https://example.test")
+    path = "/webhooks/whatsapp"
+    data = "https://example.test" + path + "BodyAPPROVE TP-1234Fromwhatsapp:+12025550123"
+    signature = base64.b64encode(hmac.new(b"fixture", data.encode(), hashlib.sha1).digest()).decode()
+    request = SimpleNamespace(
+        headers={"content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature},
+        body=AsyncMock(return_value=b"Body=APPROVE+TP-1234&From=whatsapp%3A%2B12025550123"),
+        url=SimpleNamespace(path=path, query=""),
+    )
+    handler = AsyncMock(return_value=(200, "OK"))
+    monkeypatch.setattr("app.modules.coins.whatsapp_service.process_inbound_whatsapp_webhook", handler)
+    response = await whatsapp_webhook(request, db=None)
+    assert response.status_code == 200
+    handler.assert_awaited_once()

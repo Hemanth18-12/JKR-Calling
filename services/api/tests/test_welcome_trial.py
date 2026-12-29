@@ -24,6 +24,9 @@ async def test_trial_once_and_concurrent_reservation():
         )
         await identity.provision_initial_workspace(db, user, verified_new=True)
         workspace = user._default_workspace_id
+        with pytest.raises(HTTPException) as duplicate:
+            await identity.create_user_with_hash(db, email=user.email, full_name="Duplicate", password_hash="fixture")
+        assert duplicate.value.status_code == 409
         await coins.grant_welcome_trial(db, workspace_id=workspace, user_id=user.id)
         wallet = await coins.get_or_create_wallet(db, workspace_id=workspace)
         assert wallet.trial_seconds_remaining == 120

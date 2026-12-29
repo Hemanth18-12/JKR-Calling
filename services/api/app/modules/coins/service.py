@@ -278,7 +278,7 @@ async def list_transactions(
     call_map: dict[str, CallSession] = {}
     if call_ids:
         calls_res = await db.execute(
-            select(CallSession).where(CallSession.id.in_(call_ids))
+            select(CallSession).where(CallSession.workspace_id == workspace_id, CallSession.id.in_(call_ids))
         )
         for cs in calls_res.scalars().all():
             call_map[str(cs.id)] = cs

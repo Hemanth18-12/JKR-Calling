@@ -42,7 +42,7 @@ async def create_user_with_hash(db: AsyncSession, *, email: str, full_name: str,
     existing = await db.execute(select(User).where(User.email == email.lower()))
     existing_user = existing.scalar_one_or_none()
     if existing_user is not None:
-        return existing_user
+        raise HTTPException(status.HTTP_409_CONFLICT, "Account already registered.")
 
     user = User(email=email.lower(), full_name=full_name)
     db.add(user)
