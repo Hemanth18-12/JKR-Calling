@@ -8,6 +8,7 @@ const INPUT_STATUS: Record<string, string> = {
   recording_fetch_failed: "Could not retrieve customer audio",
   audio_invalid: "Audio could not be decoded",
   stt_failed: "Speech recognition failed",
+  turn_processing_failed: "Turn processing exceeded its deadline or failed",
 };
 
 export function inputStatusLabel(status: string): string {

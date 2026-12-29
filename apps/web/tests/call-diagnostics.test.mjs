@@ -15,6 +15,7 @@ test("a greeting alone cannot produce a customer transcript or intent", () => {
   assert.equal(result.lastReply, undefined);
   assert.match(result.summary, /no customer turn was transcribed/);
   assert.equal(inputStatusLabel(result.latestInput.status), "Speech recognition failed");
+  assert.match(inputStatusLabel("turn_processing_failed"), /deadline/);
 });
 test("actual customer and response are retained without guessing their language or intent", () => {
   const result = summarizeCall({ turns: [
