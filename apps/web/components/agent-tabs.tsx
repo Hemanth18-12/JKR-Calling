@@ -75,12 +75,12 @@ export function AgentTabs({
   };
 
   return (
-    <div className="border-b border-border bg-surface px-6 pt-5 sm:px-8">
+    <div className="border-b border-border bg-surface px-4 pt-4 sm:px-6 lg:px-8">
       {/* Top Header Row with Name and Quick Test Buttons (Pattern 3) */}
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <BackButton fallbackHref="/app/agents" label="Agents" />
-          <h1 className="text-xl font-bold tracking-tight text-foreground">{agentName}</h1>
+          <h1 className="min-w-0 break-words font-display text-xl font-bold tracking-tight text-foreground sm:text-2xl">{agentName}</h1>
           <Badge variant={status === "active" ? "success" : "secondary"}>{status}</Badge>
         </div>
 
@@ -89,7 +89,7 @@ export function AgentTabs({
           {/* Chat Test */}
           <Link
             href={`${base}/test#text-simulation` as never}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary hover:bg-surface-raised/80 hover:text-primary"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary hover:bg-surface-raised/80 hover:text-primary"
             title="Open Chat Simulation"
           >
             <MessageSquare className="h-3.5 w-3.5 text-primary" />
@@ -98,7 +98,7 @@ export function AgentTabs({
 
           <Link
             href={`${base}/test#live-phone-test` as never}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
             title="Open a real phone test"
           >
             <PhoneCall className="h-3.5 w-3.5" />
@@ -109,7 +109,7 @@ export function AgentTabs({
           <button
             type="button"
             onClick={() => setShowAiModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary/60 hover:text-primary"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary/60 hover:text-primary"
             title="Open setup tips"
           >
             <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -126,7 +126,7 @@ export function AgentTabs({
       )}
 
       {/* Navigation Tabs */}
-      <nav aria-label="Assistant settings" className="flex gap-1 overflow-x-auto">
+      <nav aria-label="Assistant settings" className="flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain">
         {TABS.map((tab) => {
           const href = tab.segment ? `${base}/${tab.segment}` : base;
           const active = pathname === href;
@@ -135,7 +135,7 @@ export function AgentTabs({
               key={tab.label}
               href={href as never}
               aria-current={active ? "page" : undefined}
-              className={`rounded-t-md px-3.5 py-2 text-sm font-medium transition-colors ${
+              className={`shrink-0 whitespace-nowrap rounded-t-md px-3.5 py-3 text-sm font-medium transition-colors ${
                 active
                   ? "border-b-2 border-primary text-primary"
                   : "text-muted-foreground hover:text-foreground"

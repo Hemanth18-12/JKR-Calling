@@ -1,375 +1,170 @@
-import {
-  agentsApi,
-  analyticsApi,
-  callsApi,
-  campaignsApi,
-  contactsApi,
-  knowledgeApi,
-  workspacesApi,
-} from "@jkr/sdk";
+import { agentsApi, analyticsApi, callsApi, campaignsApi, knowledgeApi, workspacesApi } from "@jkr/sdk";
 import { CALL_STATUS_VARIANT } from "@jkr/contracts";
-import {
-  Badge,
-  buttonVariants,
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  EmptyState,
-} from "@jkr/ui";
-import {
-  BarChart3,
-  Bot,
-  Calendar,
-  CheckCircle2,
-  Clock,
-  Coins,
-  ExternalLink,
-  Flame,
-  Handshake,
-  Megaphone,
-  Phone,
-  PhoneCall,
-  PhoneIncoming,
-  Plus,
-  Radio,
-  Sparkles,
-  TrendingUp,
-  UploadCloud,
-  Users,
-  Zap,
-} from "lucide-react";
+import { Badge, buttonVariants, Card, CardContent, CardDescription, CardHeader, CardTitle, EmptyState } from "@jkr/ui";
+import { AlertCircle, ArrowRight, Bot, Calendar, CheckCircle2, Coins, Handshake, Megaphone, Phone, PhoneCall, Plus, Users } from "lucide-react";
 import Link from "next/link";
 import { cookies } from "next/headers";
 
 import { CreateWorkspaceForm } from "@/components/create-workspace-form";
 import { getServerSession } from "@/lib/session";
 import { StartTourButton } from "@/components/guided-tour";
-import { DashboardStatCards } from "@/components/dashboard/dashboard-stat-cards";
 import { DashboardLiveTicker } from "@/components/dashboard/dashboard-live-ticker";
 import { SetupChecklist } from "@/components/dashboard/dashboard-checklist";
 
-function formatPct(value: number): string {
-  return `${Math.round(value * 100)}%`;
-}
+const number = (value: number | null | undefined) => value == null ? "—" : value.toLocaleString("en-IN");
 
 export default async function DashboardPage() {
   const me = await getServerSession();
   const cookieHeader = cookies().toString();
-  const workspaces = await workspacesApi.list({ cookieHeader }).catch(() => []);
-
+  const workspaces = await workspacesApi.list({ cookieHeader }).catch(() => null);
   if (!me) return null;
 
-  if (workspaces.length === 0) {
-    return (
-      <div className="flex min-h-[70vh] items-center justify-center p-8">
-        <CreateWorkspaceForm />
-      </div>
-    );
+  if (!workspaces) {
+    return <div className="mx-auto max-w-3xl p-6"><EmptyState icon={AlertCircle} title="Workspace unavailable" description="We could not load your workspaces. Refresh the page to try again." /></div>;
+  }
+  if (!workspaces.length) {
+    return <div className="flex min-h-[70vh] items-center justify-center p-4 sm:p-8"><CreateWorkspaceForm /></div>;
   }
 
   const active = workspaces.find((w) => w.id === me.active_workspace_id) ?? workspaces[0];
-  if (!active) return null;
-
-  const defaultOverview = {
-    total_calls: 0,
-    connected_calls: 0,
-    connect_rate: 0,
-    appointments_booked: 0,
-    contacts_reached: 0,
-    active_campaigns: 0,
-    pending_handoffs: 0,
-    revenue_paise: 0,
-    revenue_event_count: 0,
-  };
-
-  const [overview, contacts, calls, agents, campaigns, docs] = await Promise.all([
-    analyticsApi.overview(active.id, { cookieHeader }).catch(() => defaultOverview),
-    contactsApi.list(active.id, { cookieHeader }).catch(() => []),
-    callsApi.list(active.id, undefined, { cookieHeader }).catch(() => []),
-    agentsApi.list(active.id, { cookieHeader }).catch(() => []),
-    campaignsApi.list(active.id, { cookieHeader }).catch(() => []),
-    knowledgeApi.listDocuments(active.id, { cookieHeader }).catch(() => []),
+  if (!active) return <div className="p-4"><CreateWorkspaceForm /></div>;
+  const [overview, calls, agents, campaigns, docs] = await Promise.all([
+    analyticsApi.overview(active.id, { cookieHeader }).catch(() => null),
+    callsApi.list(active.id, undefined, { cookieHeader }).catch(() => null),
+    agentsApi.list(active.id, { cookieHeader }).catch(() => null),
+    campaignsApi.list(active.id, { cookieHeader }).catch(() => null),
+    knowledgeApi.listDocuments(active.id, { cookieHeader }).catch(() => null),
   ]);
 
-  // Cost-per-outcome ROI Calculation
-  const estimatedCostPerCallPaise = 150; // ~₹1.50 per AI call
-  const totalSpendRupees = Math.round((overview.total_calls * estimatedCostPerCallPaise) / 100);
-  const costPerAppointment =
-    overview.appointments_booked > 0
-      ? `₹${Math.round(totalSpendRupees / overview.appointments_booked)}`
-      : overview.total_calls > 0
-      ? `₹${totalSpendRupees}`
-      : "₹0";
-
-  const humanCostBenchmark = "₹180 to ₹250";
-  const recentCalls = calls.slice(0, 8);
+  const readyAgent = agents?.find((agent) => agent.status === "active" && agent.published_version_id);
+  const recentCalls = calls?.slice(0, 6) ?? [];
+  const metrics = [
+    { label: "Total calls", value: number(overview?.total_calls), detail: overview ? `${number(overview.connected_calls)} connected` : "Data unavailable", icon: Phone },
+    { label: "Connection rate", value: overview && overview.total_calls > 0 ? `${Math.round(overview.connect_rate * 100)}%` : "—", detail: overview ? (overview.total_calls ? "Outcome-classified connections" : "No calls recorded") : "Data unavailable", icon: PhoneCall },
+    { label: "Appointments", value: number(overview?.appointments_booked), detail: overview ? "Bookings recorded" : "Data unavailable", icon: Calendar },
+    { label: "Contacts reached", value: number(overview?.contacts_reached), detail: overview ? "Contacts on completed sessions" : "Data unavailable", icon: Users },
+  ];
+  const operations = [
+    { label: "Active campaigns", value: number(overview?.active_campaigns), href: "/app/campaigns", icon: Megaphone },
+    { label: "Pending handoffs", value: number(overview?.pending_handoffs), href: "/app/handoffs", icon: Handshake },
+    { label: "Revenue events", value: number(overview?.revenue_event_count), href: "/app/analytics", icon: CheckCircle2 },
+    { label: "Recorded pipeline value", value: overview ? `₹${(overview.revenue_paise / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "—", href: "/app/analytics", icon: Coins },
+  ];
 
   return (
-    <div className="space-y-6 p-4 sm:p-8 max-w-7xl mx-auto">
-      {/* Page Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-border/60 pb-5">
-        <div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
-            Welcome back, {me.user.full_name}
-          </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">{active.name}</span>
-            <span>·</span>
-            <span className="uppercase tracking-wider font-mono text-[11px] bg-surface-raised px-2 py-0.5 rounded border border-border/80">
-              {active.role_key}
-            </span>
-            <span>·</span>
-            <span className="flex items-center gap-1 text-muted-foreground">
-              <Clock className="h-3 w-3" />
-              <span>IST Calling Hours Active</span>
-            </span>
-          </div>
+    <div className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6 lg:p-8">
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="mb-1.5 text-sm font-medium text-muted-foreground">{active.name}</p>
+          <h1 className="font-display text-3xl font-bold tracking-tight text-foreground sm:text-4xl">Overview</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">Welcome back, {me.user.full_name}.</p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <StartTourButton pageId="dashboard" label="Guide Tour" variant="outline" size="sm" />
-          <Link href="/app/campaigns/new" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            <Megaphone className="h-3.5 w-3.5 mr-1" />
-            New Campaign
-          </Link>
-          <Link href="/app/agents" className={buttonVariants({ variant: "default", size: "sm" })}>
-            <Bot className="h-3.5 w-3.5 mr-1" />
-            Voice Agents
-          </Link>
+        <div className="flex flex-wrap gap-2">
+          <StartTourButton pageId="dashboard" label="Guide" variant="outline" size="sm" className="lg:hidden" />
+          <Link href="/app/campaigns/new" className={buttonVariants({ size: "sm", variant: "outline" })}><Megaphone className="mr-1.5 h-4 w-4" /> New campaign</Link>
+          <Link href="/app/agents/new" className={buttonVariants({ size: "sm", variant: "default" })}><Plus className="mr-1.5 h-4 w-4" /> Create agent</Link>
         </div>
-      </div>
+      </section>
 
-      {/* Setup Checklist for onboarding workspaces */}
-      <SetupChecklist
-        hasAgents={agents.length > 0}
-        hasKnowledge={docs.length > 0}
-        hasCalls={calls.length > 0}
-        hasCampaigns={campaigns.length > 0}
-      />
+      <section aria-label="Workspace metrics" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <h2 className="font-display text-lg font-semibold">Workspace metrics</h2>
+          <p className="text-xs text-muted-foreground">All recorded activity, including test sessions</p>
+        </div>
+        <div id="tour-kpi-cards" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {metrics.map(({ label, value, detail, icon: Icon }) => (
+          <Card key={label} className="rounded-2xl border-border bg-surface shadow-none">
+            <CardContent className="p-4 sm:p-5">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold leading-snug text-muted-foreground sm:text-sm">{label}</p>
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><Icon className="h-4 w-4" /></span>
+              </div>
+              <p className="font-display text-2xl font-bold tabular-nums tracking-tight sm:text-3xl">{value}</p>
+              <p className="mt-1.5 text-xs leading-snug text-muted-foreground">{detail}</p>
+            </CardContent>
+          </Card>
+        ))}
+        </div>
+      </section>
 
-      {/* Real-Time Live Ticker */}
+      <section className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-gradient-to-br from-surface via-surface to-primary/5 shadow-none">
+          <CardHeader className="p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-xl font-bold tracking-tight">Test your voice agent</CardTitle>
+                <CardDescription className="mt-1">Open Test Lab before calling customers.</CardDescription>
+              </div>
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary"><PhoneCall className="h-5 w-5" /></span>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 px-5 pb-5 pt-0">
+            <div className="flex items-center gap-3 rounded-xl border border-border bg-surface-raised/60 p-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface text-primary"><Bot className="h-5 w-5" /></span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">{readyAgent?.name ?? (agents === null ? "Agent list unavailable" : "Choose an agent")}</p>
+                <p className="text-xs leading-snug text-muted-foreground">{readyAgent ? "Published agent · choose a test mode" : "Create or publish an agent before a real phone test"}</p>
+              </div>
+              {readyAgent && <Badge variant="success">Published</Badge>}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Link href={readyAgent ? `/app/agents/${readyAgent.id}/test#live-phone-test` : "/app/agents"} className={buttonVariants({ variant: "default" })}>
+                {readyAgent ? "Phone test" : "Manage agents"} <ArrowRight className="ml-1 h-4 w-4" />
+              </Link>
+              <Link href={readyAgent ? `/app/agents/${readyAgent.id}/test#text-simulation` : "/app/agents"} className={buttonVariants({ variant: "outline" })}>Text simulation</Link>
+            </div>
+          </CardContent>
+        </Card>
+        <Card className="rounded-2xl border-border bg-surface shadow-none">
+          <CardHeader className="p-5 pb-2">
+            <CardTitle className="text-lg font-semibold">Workspace activity</CardTitle>
+            <CardDescription>Manage ongoing operations.</CardDescription>
+          </CardHeader>
+          <CardContent id="tour-roi-ticker" className="grid grid-cols-2 gap-2 px-5 pb-5 pt-1">
+            {operations.map(({ label, value, href, icon: Icon }) => (
+              <Link key={label} href={href as never} className="rounded-xl border border-border bg-surface-raised/50 p-3 transition-colors hover:border-primary/40">
+                <Icon className="mb-2 h-4 w-4 text-muted-foreground" />
+                <p className="text-lg font-semibold tabular-nums">{value}</p>
+                <p className="text-xs text-muted-foreground">{label}</p>
+              </Link>
+            ))}
+          </CardContent>
+        </Card>
+      </section>
+
+      {agents && docs && calls && campaigns && <SetupChecklist hasAgents={agents.length > 0} hasKnowledge={docs.length > 0} hasCalls={calls.length > 0} hasCampaigns={campaigns.length > 0} />}
       <DashboardLiveTicker />
 
-      {/* Top Row: Outcome-First Hero KPI Cards */}
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="font-display text-sm font-semibold text-foreground">Outcome Performance</h2>
-            <p className="text-xs text-muted-foreground">Key conversion metrics for this workspace</p>
+      <Card id="tour-recent-calls" className="overflow-hidden rounded-2xl border-border bg-surface shadow-none">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-border p-5">
+          <div className="min-w-0">
+            <CardTitle className="text-lg">Recent calls</CardTitle>
+            <CardDescription className="mt-1">View call status, outcomes and available recordings.</CardDescription>
           </div>
-        </div>
-
-        <DashboardStatCards
-          items={[
-            {
-              key: "appointments_booked",
-              label: "Appointments Booked",
-              rawValue: overview.appointments_booked,
-              iconName: "calendar",
-              accent: "primary",
-              badge: "Goal Outcome",
-              subtext: `${costPerAppointment} estimated acquisition cost`,
-            },
-            {
-              key: "connect_rate",
-              label: "Connect Rate",
-              rawValue: overview.connect_rate,
-              isPct: true,
-              iconName: "phone",
-              accent: "emerald",
-              badge: "Telephony",
-              subtext: `${overview.connected_calls} of ${overview.total_calls} connected`,
-            },
-            {
-              key: "revenue_event_count",
-              label: "Revenue Events",
-              rawValue: overview.revenue_event_count,
-              iconName: "check",
-              accent: "amber",
-              badge: "Qualified",
-              subtext: "Conversions & verified intents",
-            },
-            {
-              key: "revenue_paise",
-              label: "Revenue Generated",
-              rawValue: Math.round(overview.revenue_paise / 100),
-              isRevenue: true,
-              iconName: "coins",
-              accent: "primary",
-              badge: "Attributed",
-              subtext: "Total recorded pipeline value",
-            },
-          ]}
-        />
-      </div>
-
-      {/* Secondary Operational Metrics Grid */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border-border/80 bg-surface shadow-subtle">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Total Calls Dialed</p>
-              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
-                {overview.total_calls.toLocaleString("en-IN")}
-              </p>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-raised border border-border text-foreground/80">
-              <Phone className="h-4 w-4" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border/80 bg-surface shadow-subtle">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Contacts Reached</p>
-              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
-                {overview.contacts_reached.toLocaleString("en-IN")}
-              </p>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-raised border border-border text-foreground/80">
-              <Users className="h-4 w-4" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border/80 bg-surface shadow-subtle">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Active Campaigns</p>
-              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
-                {overview.active_campaigns}
-              </p>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-raised border border-border text-foreground/80">
-              <Megaphone className="h-4 w-4" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border/80 bg-surface shadow-subtle">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Pending Handoffs</p>
-              <p className="font-display text-xl font-bold tabular-nums text-foreground mt-0.5">
-                {overview.pending_handoffs}
-              </p>
-            </div>
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-surface-raised border border-border text-foreground/80">
-              <Handshake className="h-4 w-4" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Unit Economics Comparison Banner */}
-      <Card id="tour-roi-ticker" className="border-border/80 bg-surface">
-        <CardContent className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-5">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary">
-              <TrendingUp className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  Unit Acquisition Economics
-                </span>
-                <span className="text-[10px] text-muted-foreground font-mono bg-surface-raised px-1.5 py-0.5 rounded border border-border/60">
-                  Telemetry ROI
-                </span>
-              </div>
-              <p className="text-sm font-medium text-foreground mt-0.5">
-                AI Acquisition Cost: <strong className="text-foreground">{costPerAppointment}</strong> per booked appointment
-              </p>
-            </div>
-          </div>
-          <div className="rounded-lg border border-border/80 bg-surface-raised px-3.5 py-2 text-xs text-muted-foreground">
-            <p>Human SDR Cost: <strong className="text-foreground">{humanCostBenchmark}</strong></p>
-            <p className="text-[11px] text-emerald-400 font-medium mt-0.5">Estimated 75% to 85% savings per qualified lead</p>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Recent Call Outcomes Table */}
-      <Card id="tour-recent-calls" className="border-border/80 bg-surface shadow-subtle">
-        <CardHeader className="flex flex-row items-center justify-between pb-3 border-b border-border/60">
-          <div>
-            <CardTitle className="text-base font-semibold">Recent Call Outcomes</CardTitle>
-            <CardDescription className="text-xs">Latest conversation recordings and caller dispositions</CardDescription>
-          </div>
-          <Link href="/app/calls" className="text-xs font-semibold text-primary hover:underline flex items-center gap-1">
-            <span>View all calls</span>
-            <ExternalLink className="h-3 w-3" />
-          </Link>
+          <Link href="/app/calls" className="flex shrink-0 items-center gap-1 text-xs font-semibold text-primary hover:underline">All calls <ArrowRight className="h-4 w-4" /></Link>
         </CardHeader>
         <CardContent className="p-0">
-          {recentCalls.length === 0 ? (
-            <div className="p-8">
-              <EmptyState
-                icon={Phone}
-                title="No call outcomes recorded yet"
-                description="Place a test call or launch a campaign to generate call dispositions."
-                action={
-                  <Link href="/app/agents" className={buttonVariants({ variant: "outline", size: "sm" })}>
-                    <Bot className="h-3.5 w-3.5 mr-1" />
-                    Open Test Lab
-                  </Link>
-                }
-              />
-            </div>
+          {calls === null ? (
+            <div className="p-6"><EmptyState icon={AlertCircle} title="Calls unavailable" description="Could not load recent calls. Refresh the page to try again." /></div>
+          ) : recentCalls.length === 0 ? (
+            <div className="p-6"><EmptyState icon={Phone} title="No calls yet" description="Open your agent's Test Lab to run a conversation." action={<Link href="/app/agents" className={buttonVariants({ variant: "outline", size: "sm" })}>Open agents</Link>} /></div>
           ) : (
-            <div className="divide-y divide-border/60">
-              {recentCalls.map((c) => (
-                <Link
-                  key={c.call_id}
-                  href={`/app/calls/${c.call_id}`}
-                  className="flex items-center justify-between px-5 py-3 text-sm transition-colors hover:bg-surface-raised"
-                >
-                  <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
-                        c.campaign_id
-                          ? "border-primary/20 bg-primary/10 text-primary"
-                          : "border-border bg-surface-raised text-muted-foreground"
-                      }`}
-                    >
-                      {c.campaign_id ? <Megaphone className="h-3.5 w-3.5" /> : <Phone className="h-3.5 w-3.5" />}
-                    </div>
-                    <div>
-                      <p className="font-medium text-foreground text-xs sm:text-sm">
-                        {c.contact_name ?? "Direct Test Call"}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 mt-0.5">
-                        <span>
-                          {c.started_at
-                            ? new Date(c.started_at).toLocaleTimeString("en-IN", {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                                timeZone: "Asia/Kolkata",
-                              })
-                            : "Recently"}
-                        </span>
-                        {c.duration_seconds != null ? (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono tabular-nums">{c.duration_seconds}s</span>
-                          </>
-                        ) : null}
-                      </p>
-                    </div>
+            <div className="divide-y divide-border">
+              {recentCalls.map((call) => (
+                <Link key={call.call_id} href={`/app/calls/${call.call_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 transition-colors hover:bg-surface-raised sm:flex-nowrap sm:px-5">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-raised text-muted-foreground">{call.campaign_id ? <Megaphone className="h-4 w-4" /> : <Phone className="h-4 w-4" />}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{call.contact_name ?? (call.is_mock ? "Text simulation" : "Phone call")}</p>
+                    <p className="mt-0.5 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                      <span>{call.started_at ? new Date(call.started_at).toLocaleString("en-IN", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "Time unavailable"}</span>
+                      {call.duration_seconds != null && <span>· {call.duration_seconds}s</span>}
+                    </p>
                   </div>
-
-                  <div className="flex items-center gap-2">
-                    {c.outcome_category ? (
-                      <Badge variant="outline" className="text-[11px] capitalize">
-                        {c.outcome_category.replace(/_/g, " ")}
-                      </Badge>
-                    ) : null}
-                    <Badge variant={CALL_STATUS_VARIANT[c.status] ?? "secondary"} className="text-[11px]">
-                      {c.status.replace(/_/g, " ")}
-                    </Badge>
+                  <div className="ml-[3.25rem] flex flex-wrap items-center gap-2 sm:ml-0">
+                    {call.is_mock && <Badge variant="mock">Simulation</Badge>}
+                    {call.outcome_category && <Badge variant="outline" className="capitalize">{call.outcome_category.replace(/_/g, " ")}</Badge>}
+                    <Badge variant={CALL_STATUS_VARIANT[call.status] ?? "secondary"} className="capitalize">{call.status.replace(/_/g, " ")}</Badge>
+                    <ArrowRight className="hidden h-4 w-4 text-muted-foreground sm:block" />
                   </div>
                 </Link>
               ))}

@@ -205,7 +205,7 @@ export function EditAgentDialog({
                 <div className="text-xs">
                   <span className="font-semibold text-foreground">Regenerate persona, greeting & voice</span>
                   <p className="text-muted-foreground mt-0.5">
-                    Automatically rewrites the persona, disclosure, and greeting in the selected language with "{businessIdentity || "your business"}" and category starter text.
+                    Automatically rewrites the persona, disclosure, and greeting in the selected language with &quot;{businessIdentity || "your business"}&quot; and category starter text.
                   </p>
                 </div>
               </label>
