@@ -19,6 +19,7 @@ import Link from "next/link";
 import * as React from "react";
 
 import { isTerminalCall, isValidTestPhone } from "@/lib/call-test-state";
+import { inputStatusLabel, summarizeCall } from "@/lib/call-diagnostics";
 
 export function LiveRealCallCard({
   workspaceId,
@@ -41,6 +42,7 @@ export function LiveRealCallCard({
   const status = detail?.status ?? started?.status;
   const terminal = Boolean(status && isTerminalCall(status));
   const active = Boolean(started && !terminal);
+  const evidence = detail ? summarizeCall(detail) : null;
 
   React.useEffect(() => {
     if (!started) return;
@@ -159,6 +161,21 @@ export function LiveRealCallCard({
               <p className="text-xs">
                 Reported duration: {detail.duration_seconds} seconds
               </p>
+            )}
+            {evidence && (
+              <div className="space-y-1 rounded-lg border border-border/70 bg-background/50 p-3">
+                <p className="text-xs font-semibold text-foreground">
+                  {evidence.customerCount > 0
+                    ? `${evidence.customerCount} customer turn${evidence.customerCount === 1 ? "" : "s"} transcribed`
+                    : terminal ? "No customer turn was transcribed" : "Waiting for a customer transcript"}
+                </p>
+                {evidence.latestInput && (
+                  <p className="text-xs text-muted-foreground">Latest saved listening check: {inputStatusLabel(evidence.latestInput.status)}</p>
+                )}
+                {terminal && evidence.customerCount === 0 && (
+                  <p className="text-xs text-muted-foreground">Review the call record before retrying. A played greeting is not proof that the agent heard you.</p>
+                )}
+              </div>
             )}
             <Link
               href={`/app/calls/${started.call_id}` as never}
