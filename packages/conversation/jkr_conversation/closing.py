@@ -73,7 +73,7 @@ def build_closing_text(reason: str, *, objective: ObjectiveDefinition, language:
     elif reason == REOPENED_REAFFIRM:
         text = REOPENED_REAFFIRM_CLOSING.get(prefix, REOPENED_REAFFIRM_CLOSING["en"])
     else:  # OBJECTIVE_COMPLETED and any unrecognized reason
-        text = objective.closing_text.get(prefix, objective.closing_text["en"])
+        text = objective.closing_text.get(language, objective.closing_text.get(prefix, objective.closing_text["en"]))
     for key, value in context.items():
         text = text.replace("{" + key + "}", str(value))
     return text
@@ -85,3 +85,4 @@ def has_finality_marker(text: str) -> bool:
     keyword-matching alone as documentation."""
     lowered = text.lower()
     return any(marker.lower() in lowered for marker in _FINALITY_ALLOWLIST)
+

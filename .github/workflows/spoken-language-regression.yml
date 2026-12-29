@@ -1,0 +1,34 @@
+name: Spoken language regression
+on:
+  pull_request:
+    paths:
+      - 'packages/conversation/**'
+      - 'services/api/app/modules/live_call/**'
+      - 'services/api/tests/test_live_audio_quality.py'
+      - '.github/workflows/spoken-language-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  language:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --package jkr-api --dev
+      - name: Test mixed-language style, safe booking and pure language isolation
+        run: >-
+          uv run --package jkr-api --no-sync python -m pytest -q
+          packages/conversation/tests/test_mixed_spoken_language.py
+          packages/conversation/tests/test_language.py
+          packages/conversation/tests/test_sales_flow.py
+          packages/conversation/tests/test_live_appointment_confirmation.py
+          packages/conversation/tests/test_prompt_builder.py
+          packages/conversation/tests/test_formatter.py
+          packages/conversation/tests/test_closing.py
+          packages/conversation/tests/test_objectives.py
+          services/api/tests/test_live_audio_quality.py

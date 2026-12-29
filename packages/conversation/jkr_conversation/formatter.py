@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from jkr_conversation.language import lang_prefix
+from jkr_conversation.language import get_language_profile, lang_prefix
 
 _MARKDOWN_BOLD_ITALIC = re.compile(r"[*_]{1,3}([^*_]+)[*_]{1,3}")
 _MARKDOWN_HEADER = re.compile(r"^#{1,6}\s*", re.MULTILINE)
@@ -37,10 +37,10 @@ ABBREVIATIONS = {
 # library". Kept short deliberately; these precede the substantive part of a
 # response, not stand alone.
 ACKNOWLEDGEMENTS_BY_LANGUAGE: dict[str, list[str]] = {
-    "te-IN": ["సరే అండి.", "ఓకే, అర్థమైంది.", "అవునండి.", "ఒక్కసారి check చేస్తాను."],
-    "te-en-IN": ["సరే అండి.", "ఓకే, అర్థమైంది.", "No problem.", "ఒక్కసారి check చేస్తాను.", "Right, got it."],
+    "te-IN": ["సరే అండి.", "అర్థమైంది.", "అవునండి.", "ఒక్కసారి చూస్తాను."],
+    "te-en-IN": ["సరే అండి.", "Okay అండి, అర్థమైంది.", "No problem అండి.", "ఒక్కసారి check చేస్తాను.", "Right అండి."],
     "hi-IN": ["ठीक है।", "जी अच्छा।", "बिल्कुल।"],
-    "hi-en-IN": ["ठीक है।", "No problem.", "Right, got it।"],
+    "hi-en-IN": ["ठीक है जी।", "कोई problem नहीं।", "जी, समझ गया।"],
     "en-IN": ["Sure.", "No problem.", "Right, got it.", "Okay, understood."],
 }
 
@@ -148,13 +148,15 @@ def build_clarification(field_label: str, candidates: list[str], *, language: st
     is below threshold, instead of stating a value. Previously written but
     never actually called from production code (confirmed by grep) — the
     shared engine's planner.py is what finally wires this in."""
-    prefix = lang_prefix(language)
-    if prefix == "te":
+    profile = get_language_profile(language)
+    if profile.base_language == "te":
         joined = " అన్నారా, ".join(candidates)
-        return f"Sorry అండి, {joined} అన్నారా?"
-    if prefix == "hi":
+        lead = "Sorry అండి" if profile.code_mixed else "క్షమించండి అండి"
+        return f"{lead}, {joined} అన్నారా?"
+    if profile.base_language == "hi":
         joined = " या ".join(candidates)
-        return f"Sorry, {joined}?"
+        lead = "Sorry जी" if profile.code_mixed else "माफ़ कीजिए"
+        return f"{lead}, {joined}?"
     joined = " or ".join(candidates)
     return f"Sorry, did you say {joined}?"
 
@@ -170,3 +172,4 @@ def build_confirmation(candidate_value: str, *, language: str = "te-en-IN") -> s
     if prefix == "hi":
         return f"आपका मतलब {candidate_value} से है ना?"
     return f"Just to be sure — you mean {candidate_value}, right?"
+

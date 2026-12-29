@@ -48,8 +48,16 @@ def unusable_transcript(text: str) -> bool:
 
 def support_opening(business: str, language: str) -> str:
     """One disclosure and one question, without duplicated stored greetings."""
-    if language.lower().startswith("te"):
+    from jkr_conversation.language import get_language_profile
+
+    profile = get_language_profile(language)
+    if profile.code == "te-en-IN":
+        return f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. మీకు ఎలా help చేయగలను?"
+    if profile.code == "hi-en-IN":
+        return f"नमस्ते जी, मैं {business} से AI assistant हूँ। बताइए, आपकी कैसे help करूँ?"
+    if profile.base_language == "te":
         return f"నమస్కారం అండి. నేను {business} తరఫున మాట్లాడుతున్న AI సహాయకుడిని. మీకు ఎలా సహాయపడగలను?"
-    if language.lower().startswith("hi"):
+    if profile.base_language == "hi":
         return f"नमस्कार। मैं {business} का AI सहायक हूँ। मैं आपकी क्या मदद कर सकता हूँ?"
     return f"Hello, I am an AI assistant from {business}. How can I help you today?"
+

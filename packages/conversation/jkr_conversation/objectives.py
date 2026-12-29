@@ -22,7 +22,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class FieldDefinition:
     key: str
-    question: dict[str, str]  # {"te": ..., "hi": ..., "en": ...}
+    question: dict[str, str]  # base language keys, plus optional exact mixed profiles
     extraction_hint: str  # short English description for the extractor LLM prompt
     required: bool = True
 
@@ -43,6 +43,8 @@ class ObjectiveDefinition:
 
 DEFAULT_CLOSING = {
     "te": "ధన్యవాదాలు అండి, మీ వివరాలు నోట్ చేసుకున్నాను. మా టీమ్ మిమ్మల్ని త్వరలో సంప్రదిస్తుంది. మంచి రోజు జరగాలి, ఉంటాను!",
+    "te-en-IN": "సరే అండి, మీ details note చేసుకున్నాను. మా team మీతో త్వరలో follow up చేస్తుంది. Thanks అండి, ఉంటాను!",
+    "hi-en-IN": "ठीक है जी, आपकी details note कर ली हैं। हमारी team जल्द follow up करेगी। धन्यवाद!",
     "hi": "धन्यवाद, मैंने आपकी जानकारी नोट कर ली है। हमारी टीम जल्द ही आपसे संपर्क करेगी। आपका दिन शुभ हो, नमस्ते!",
     "en": "Thank you, I've noted that down. Our team will follow up with you shortly. Have a good day, goodbye!",
 }
@@ -55,6 +57,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="topic",
                 question={
                     "te": "ప్రస్తుతం ఏ విషయంలో సహాయం కావాలి అండి?",
+                    "te-en-IN": "మీకు ఏ విషయం లో help కావాలి అండి?",
+                    "hi-en-IN": "आपको किस बारे में help चाहिए?",
                     "hi": "आपको किस बारे में मदद चाहिए?",
                     "en": "What can I help you with today?",
                 },
@@ -64,6 +68,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="preferred_callback_time",
                 question={
                     "te": "మీకు ఎప్పుడు కాల్ చేస్తే వీలుగా ఉంటుంది అండి?",
+                    "te-en-IN": "మీకు ఏ timeకి call చేస్తే సూట్ అవుతుంది అండి?",
+                    "hi-en-IN": "आपको किस time पर call करूँ?",
                     "hi": "आपको कब कॉल करना सही रहेगा?",
                     "en": "When would be a good time to call you back?",
                 },
@@ -78,7 +84,9 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
             FieldDefinition(
                 key="interest_detail",
                 question={
-                    "te": "మీరు దేని గురించి enquiry ఇచ్చారు, కొంచెం చెప్పగలరా అండి?",
+                    "te": "మీరు దేని గురించి అడిగారో, కొంచెం చెప్పగలరా అండి?",
+                    "te-en-IN": "మీకు ఏ product మీద interest ఉంది అండి?",
+                    "hi-en-IN": "आपको किस product में interest है जी?",
                     "hi": "आपने किस बारे में पूछताछ की थी?",
                     "en": "Could you tell me a bit more about what you're looking for?",
                 },
@@ -87,7 +95,9 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
             FieldDefinition(
                 key="timeline",
                 question={
-                    "te": "మీరు ఎప్పటికల్లా decision తీసుకోవాలని అనుకుంటున్నారు?",
+                    "te": "మీరు ఎప్పటికల్లా నిర్ణయం తీసుకోవాలని అనుకుంటున్నారు?",
+                    "te-en-IN": "మీరు ఎప్పటిలోపు decision తీసుకోవాలి అనుకుంటున్నారు అండి?",
+                    "hi-en-IN": "आप कब तक decision लेना चाहेंगे जी?",
                     "hi": "आप कब तक निर्णय लेना चाहते हैं?",
                     "en": "What's your timeline for making a decision?",
                 },
@@ -103,6 +113,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="reason_for_visit",
                 question={
                     "te": "మీకు ఏ సమస్య కోసం అపాయింట్‌మెంట్ కావాలి అండి?",
+                    "te-en-IN": "మీకు ఏ service కోసం appointment కావాలి అండి?",
+                    "hi-en-IN": "आपको किस service के लिए appointment चाहिए?",
                     "hi": "आपको अपॉइंटमेंट किस लिए चाहिए?",
                     "en": "What's this appointment for?",
                 },
@@ -112,6 +124,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="preferred_date",
                 question={
                     "te": "మీకు ఏ రోజు వీలుగా ఉంటుంది అండి?",
+                    "te-en-IN": "మీకు ఏ date సూట్ అవుతుంది అండి?",
+                    "hi-en-IN": "आपके लिए कौन सी date सही रहेगी?",
                     "hi": "आपको कौन सा दिन सही रहेगा?",
                     "en": "Which day works best for you?",
                 },
@@ -121,6 +135,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="preferred_time",
                 question={
                     "te": "ఏ సమయం మీకు వీలుగా ఉంటుంది?",
+                    "te-en-IN": "ఏ time ఓకే అండి మీకు?",
+                    "hi-en-IN": "आपके लिए कौन सा time सही रहेगा?",
                     "hi": "कौन सा समय ठीक रहेगा?",
                     "en": "What time works for you?",
                 },
@@ -128,7 +144,9 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
             ),
         ],
         closing_text={
-            "te": "సరే అండి, మీ అపాయింట్‌మెంట్ వివరాలు నోట్ చేసుకున్నాను. మా టీమ్ confirm చేసి మీకు తెలియజేస్తుంది. ధన్యవాదాలు, శుభదినం!",
+            "te": "సరే అండి, మీ అపాయింట్‌మెంట్ వివరాలు నోట్ చేసుకున్నాను. మా టీమ్ ఖరారు చేసి మీకు తెలియజేస్తుంది. ధన్యవాదాలు, శుభదినం!",
+            "te-en-IN": "సరే అండి, మీ appointment details note చేసుకున్నాను. మా team confirm చేసి మీకు చెప్తుంది. Thanks అండి, ఉంటాను!",
+            "hi-en-IN": "ठीक है जी, आपके appointment की details note कर ली हैं। हमारी team confirm करके बताएगी। धन्यवाद!",
             "hi": "ठीक है, मैंने आपकी अपॉइंटमेंट की जानकारी नोट कर ली है। हमारी टीम कन्फर्म करके आपको बताएगी। धन्यवाद, आपका दिन शुभ हो!",
             "en": "Great, I've noted your appointment details. Our team will confirm and follow up with you. Thank you, have a good day!",
         },
@@ -140,7 +158,9 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
             FieldDefinition(
                 key="renewal_interest",
                 question={
-                    "te": "మీరు renewal గురించి ఆలోచించారా అండి?",
+                    "te": "మీరు పునరుద్ధరణ గురించి ఆలోచించారా అండి?",
+                    "te-en-IN": "మీరు renewal చేసుకోవాలి అనుకుంటున్నారా అండి?",
+                    "hi-en-IN": "क्या आप renewal करना चाहेंगे जी?",
                     "hi": "क्या आपने रिन्यूअल के बारे में सोचा है?",
                     "en": "Have you had a chance to think about renewing?",
                 },
@@ -150,6 +170,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="preferred_callback_time",
                 question={
                     "te": "మీకు ఎప్పుడు కాల్ చేస్తే వీలుగా ఉంటుంది?",
+                    "te-en-IN": "మీకు ఏ timeకి call చేయాలి అండి?",
+                    "hi-en-IN": "आपको किस time पर call करूँ?",
                     "hi": "आपको कब कॉल करना ठीक रहेगा?",
                     "en": "When's a good time to follow up with you?",
                 },
@@ -165,6 +187,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="satisfaction",
                 question={
                     "te": "మీ అనుభవం ఎలా ఉంది అండి?",
+                    "te-en-IN": "మీ experience ఎలా ఉంది అండి?",
+                    "hi-en-IN": "आपका experience कैसा रहा जी?",
                     "hi": "आपका अनुभव कैसा रहा?",
                     "en": "How was your experience with us?",
                 },
@@ -174,6 +198,8 @@ OBJECTIVES: dict[str, ObjectiveDefinition] = {
                 key="improvement_area",
                 question={
                     "te": "మేము ఇంకా ఏమి మెరుగుపరచాలి అంటారు?",
+                    "te-en-IN": "మేము ఇంకా ఏమి improve చేయాలి అనుకుంటున్నారు అండి?",
+                    "hi-en-IN": "हमें और क्या improve करना चाहिए जी?",
                     "hi": "हमें और क्या सुधारना चाहिए?",
                     "en": "Is there anything we could improve?",
                 },
@@ -198,3 +224,4 @@ def required_field_keys(objective_id: str) -> list[str]:
 
 def all_field_keys(objective_id: str) -> list[str]:
     return [f.key for f in get_objective(objective_id).fields]
+

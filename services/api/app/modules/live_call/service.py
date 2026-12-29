@@ -327,7 +327,11 @@ async def start_live_test_call(
     except TelephonyNotConfiguredError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
-    language_code = _sarvam_language_code(agent.primary_language)
+    # Speech providers need a single BCP-47 locale, whereas the
+    # conversation/greeting must retain the chosen mixed-language profile.
+    from jkr_conversation.language import get_language_profile
+    language_profile = get_language_profile(agent.primary_language or FALLBACK_LANGUAGE).code
+    language_code = _sarvam_language_code(language_profile)
     readiness = assess_voice_readiness(settings, language_code)
     blockers = readiness.speech_blockers + readiness.call_blockers
     if blockers:
@@ -358,7 +362,7 @@ async def start_live_test_call(
 
     resolved_cust_name = (customer_name or "").strip()
     conversation_state = new_conversation_state(
-        objective=version.primary_objective, language=agent.primary_language or language_code,
+        objective=version.primary_objective, language=language_profile,
     )
     conversation_state["live_real_call"] = True
     conversation_state["business_identity"] = biz_name
@@ -386,7 +390,7 @@ async def start_live_test_call(
             agent_version_id=version.id,
             contact_id=contact.id,
             idempotency_key=f"live-{uuid.uuid4()}",
-            language=language_code,
+            language=language_profile,
             state=conversation_state,
             started_at=datetime.now(UTC),
             is_mock=False,
@@ -413,9 +417,9 @@ async def start_live_test_call(
     from app.modules.live_call.audio_quality import support_opening
     from app.modules.agents.safety import detect_abusive_content
     from jkr_conversation.formatter import clean_spoken_text
-    greeting = sales_opening(biz_name, product, language_code) if sales else support_opening(biz_name, language_code)
+    greeting = sales_opening(biz_name, product, language_profile) if sales else support_opening(biz_name, language_profile)
     if detect_abusive_content(greeting):
-        greeting = support_opening("our company", language_code)
+        greeting = support_opening("our company", language_profile)
     greeting = clean_spoken_text(greeting, language=language_code)
 
     token = uuid.uuid4().hex
@@ -443,6 +447,7 @@ async def start_live_test_call(
         "call_session_id": str(call_session_id),
         "closing_text": version.closing_text,
         "language_code": language_code,
+        "language_profile": language_profile,
         "business_identity": biz_name,
         "customer_name": conversation_state["customer_name"],
         "customer_phone": to_e164,
@@ -721,7 +726,9 @@ async def _persist_turn(
     db.add(
         CallTurn(
             workspace_id=workspace_id, call_session_id=call_session_id, turn_ref=f"{speaker}-{seq}",
-            sequence_index=seq, speaker=speaker, text=text, language=state.get("language_code", FALLBACK_LANGUAGE),
+            sequence_index=seq, speaker=speaker, text=text,
+            language=state.get("language_profile", state.get("language_code", FALLBACK_LANGUAGE))
+            if seq == 0 and speaker == "agent" else state.get("language_code", FALLBACK_LANGUAGE),
             confidence=None, is_interrupted=False, started_at=now, ended_at=now,
         )
     )
@@ -1267,3 +1274,4 @@ async def handle_status_webhook(*, token: str, form: dict[str, str], signature: 
             language_code=state.get("language_code", FALLBACK_LANGUAGE), settings=settings,
         )
     await redis.delete(_redis_key(token))
+
