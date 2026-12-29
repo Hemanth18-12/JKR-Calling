@@ -6,7 +6,7 @@ import uuid
 import httpx
 from fastapi import HTTPException, status
 from jkr_db.models.agents import Agent
-from jkr_db.models.calls import CallLatencyMetric, CallOutcome, CallSession, CallTurn
+from jkr_db.models.calls import CallEvent, CallLatencyMetric, CallOutcome, CallRecording, CallSession, CallTurn
 from jkr_db.models.calls import InterruptionEvent as InterruptionEventModel
 from jkr_db.models.contacts import Contact
 from sqlalchemy import select
@@ -193,6 +193,19 @@ async def get_call_detail(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
         select(CallLatencyMetric).where(CallLatencyMetric.call_session_id == call_id).order_by(CallLatencyMetric.recorded_at)
     )
     outcome_result = await db.execute(select(CallOutcome).where(CallOutcome.call_session_id == call_id))
+    diagnostic_result = await db.execute(
+        select(CallEvent).where(
+            CallEvent.workspace_id == workspace_id,
+            CallEvent.call_session_id == call_id,
+            CallEvent.event_type == "audio_input_diagnostic",
+        ).order_by(CallEvent.created_at.desc()).limit(50)
+    )
+    recording_result = await db.execute(
+        select(CallRecording.id).where(
+            CallRecording.workspace_id == workspace_id,
+            CallRecording.call_session_id == call_id,
+        )
+    )
 
     return {
         "call_session": call_session,
@@ -200,6 +213,8 @@ async def get_call_detail(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
         "interruptions": list(interruptions_result.scalars().all()),
         "latency_metrics": list(latency_result.scalars().all()),
         "outcome": outcome_result.scalar_one_or_none(),
+        "audio_input_events": list(reversed(diagnostic_result.scalars().all())),
+        "has_recording": recording_result.scalar_one_or_none() is not None,
     }
 
 
@@ -300,4 +315,3 @@ async def terminate_call(
     except Exception as exc:
         logger.exception("run_post_call_pipeline failed for call %s: %s", call_id, exc)
     return res_data
-

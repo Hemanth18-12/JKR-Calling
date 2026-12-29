@@ -1,0 +1,35 @@
+name: Call evidence regression
+on:
+  pull_request:
+    paths:
+      - 'apps/web/components/call-detail.tsx'
+      - 'apps/web/lib/call-diagnostics.ts'
+      - 'apps/web/tests/call-diagnostics.test.mjs'
+      - 'packages/contracts/src/calls.ts'
+      - 'services/api/app/modules/calls/**'
+      - 'services/api/tests/test_call_detail_evidence.py'
+      - '.github/workflows/call-evidence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/web/tests/call-diagnostics.test.mjs
+  API-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --package jkr-api --dev
+      - run: uv run --package jkr-api --no-sync python -m pytest -q services/api/tests/test_call_detail_evidence.py

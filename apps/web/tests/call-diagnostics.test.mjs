@@ -1,0 +1,49 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { summarizeCall, summarizeLatency, formatDuration, inputStatusLabel, languageLabel } from "../lib/call-diagnostics.ts";
+const turn = (speaker, text, sequence_index) => ({speaker, text, sequence_index});
+const metric = (stage, duration_ms, is_simulated = false) => ({stage,duration_ms,is_simulated});
+
+test("a greeting alone cannot produce a customer transcript or intent", () => {
+  const result = summarizeCall({
+    turns: [turn("agent", "Hello", 0)],
+    audio_input_diagnostics:[{status:"stt_failed",recorded_at:"2026-12-29T00:00:00Z"}],
+  });
+  assert.equal(result.customerCount, 0);
+  assert.equal(result.assistantCount, 1);
+  assert.equal(result.lastCustomer, undefined);
+  assert.equal(result.lastReply, undefined);
+  assert.match(result.summary, /no customer turn was transcribed/);
+  assert.equal(inputStatusLabel(result.latestInput.status), "Speech recognition failed");
+});
+test("actual customer and response are retained without guessing their language or intent", () => {
+  const result = summarizeCall({ turns: [
+    turn("agent","Hi",0),turn("customer","మీ దగ్గర shirts ఉంటాయా?",1),turn("agent","Yes, అండి.",2)
+  ]});
+  assert.equal(result.customerCount,1);
+  assert.equal(result.lastCustomer.text,"మీ దగ్గర shirts ఉంటాయా?");
+  assert.equal(result.lastReply.text,"Yes, అండి.");
+  assert.equal(languageLabel("te-en-IN"),"Telugu + English");
+  assert.equal(languageLabel(null),"Not recorded");
+});
+test("no metrics remains no metrics, never invented latency", () => {
+  const result = summarizeLatency([]);
+  assert.equal(result.kind,"Not measured");
+  for (const value of [result.stt,result.llm,result.tts,result.total]) assert.equal(value,null);
+});
+test("real latency excludes simulated and unrelated stages, total not inferred", () => {
+  const result = summarizeLatency([
+    metric("stt_transcribe",200),metric("stt_transcribe",400),
+    metric("stt_transcribe",90,true),metric("engine_generation",250),
+    metric("engine_planning",10),metric("tts_synthesize",300),
+    metric("tts_stream_first_audio",90),metric("turn_total_backend",515,true)
+  ]);
+  assert.equal(result.kind,"Measured backend");
+  assert.equal(result.stt,300);assert.equal(result.llm,250);assert.equal(result.tts,300);
+  assert.equal(result.firstAudio,90);assert.equal(result.total,null);
+});
+test("duration uses recorded time only and formats minutes correctly", () => {
+  assert.equal(formatDuration(null),"Not recorded");
+  assert.equal(formatDuration(65),"1:05");
+  assert.equal(formatDuration(0),"0:00");
+});

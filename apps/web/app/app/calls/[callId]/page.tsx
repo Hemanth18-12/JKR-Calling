@@ -14,8 +14,8 @@ export default async function CallDetailPage({ params }: { params: { callId: str
   ]);
 
   return (
-    <div className="p-8">
-      <CallDetail call={call} toolExecutions={toolExecutions} />
+    <div className="p-4 sm:p-6 lg:p-8">
+      <CallDetail call={call} toolExecutions={toolExecutions} workspaceId={workspace.id} />
     </div>
   );
 }
