@@ -8,7 +8,17 @@ The shared formatter and both streaming clients expand valid ISO calendar dates 
 
 ## Local audio
 
-FFmpeg measured a synthetic one-second 440 Hz signal before and after conversion to telephone audio. The 24 kHz source measured −21.1 dB mean and −18.1 dB peak. The 8 kHz mono μ-law output measured −21.0 dB mean and −18.1 dB peak. The macOS voice service was unavailable in the sandbox. These measurements cover the test tone only.
+FFmpeg measured a synthetic one-second 440 Hz signal before and after conversion to telephone audio. The 24 kHz source measured −21.1 dB mean and −18.1 dB peak. The 8 kHz mono μ-law output measured −21.0 dB mean and −18.1 dB peak. The five local macOS speech samples were also converted and measured separately. The original AIFF and phone WAV files are in the sibling `JKR-voice-samples` folder on the development machine.
+
+| Profile | Source mean / peak (dBFS) | Phone mean / peak (dBFS) |
+| --- | --- | --- |
+| Telugu | −16.6 / −4.6 | −16.6 / −4.8 |
+| Telugu-English | −16.8 / −4.3 | −16.8 / −4.4 |
+| Hindi | −18.2 / −1.5 | −18.3 / −1.7 |
+| Hindi-English | −18.4 / −1.5 | −18.4 / −1.7 |
+| English | −17.1 / −1.2 | −17.1 / −1.4 |
+
+All five phone samples retained peak headroom. The environment could generate files but lacked audio input for listening. Human review is pending.
 
 ```sh
 ffmpeg -f lavfi -i sine=frequency=440:sample_rate=24000:duration=1 tone.wav
