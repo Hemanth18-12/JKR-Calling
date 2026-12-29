@@ -59,6 +59,10 @@ class SpeakableChunker:
     def _try_extract_chunk(self) -> str | None:
         for i, ch in enumerate(self._buffer):
             if ch in _SENTENCE_BOUNDARY_CHARS:
+                if ch == "." and i and self._buffer[i - 1].isdigit():
+                    # A decimal point can arrive in a separate LLM delta.
+                    if i + 1 == len(self._buffer) or self._buffer[i + 1].isdigit():
+                        continue
                 candidate = self._buffer[: i + 1].strip()
                 if len(candidate) >= self.min_chunk_chars:
                     self._buffer = self._buffer[i + 1 :].lstrip()
@@ -79,6 +83,8 @@ class SpeakableChunker:
         cut = None
         for i in range(len(window) - 1, -1, -1):
             if window[i] in _SENTENCE_BOUNDARY_CHARS or window[i] in _CLAUSE_BOUNDARY_CHARS:
+                if i and window[i - 1].isdigit() and self._buffer[i + 1:i + 2].isdigit():
+                    continue
                 cut = i + 1
                 break
         if cut is None:

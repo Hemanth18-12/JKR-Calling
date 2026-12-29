@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import io
-import re
 import wave
+
+from jkr_conversation.spoken_values import spoken_values
 
 from app.config import Settings
 
@@ -15,11 +16,13 @@ def openai_speech_key() -> str:
 
 def clean_text_for_tts(text: str, language_code: str) -> str:
     cleaned = text.replace(" 's", "'s").replace(" '", "'")
-    if language_code.lower().split("-")[0] == "te":
+    language = language_code.lower().split("-")[0]
+    if language == "te":
         cleaned = cleaned.replace("AI assistantని", "AI అసిస్టెంట్‌ని")
         cleaned = cleaned.replace("AI assistant", "AI అసిస్టెంట్")
     from jkr_conversation.formatter import clean_spoken_text
-    return clean_spoken_text(cleaned, language=language_code)
+    cleaned = clean_spoken_text(cleaned, language=language_code)
+    return spoken_values(cleaned, language_code)
 
 
 def require_wav(audio: bytes) -> bytes:

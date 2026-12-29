@@ -30,6 +30,7 @@ from collections.abc import AsyncIterator
 import websockets
 from websockets.asyncio.client import ClientConnection
 
+from app.live_providers._speech_common import clean_text_for_tts
 from app.live_providers.streaming_tts import (
     StreamingTTSConfig,
     TTSAudioChunk,
@@ -88,6 +89,7 @@ class SarvamStreamingTTS:
             raise NotConfiguredError("SARVAM_TTS_API_KEY/SARVAM_API_KEY is not set")
         self._api_key = api_key
         self._ws_url = ws_url
+        self._language_code = "en-IN"
         self._ws: ClientConnection | None = None
         self._closed = False
         # The one thing Sarvam's own protocol gives us no way to know:
@@ -118,6 +120,7 @@ class SarvamStreamingTTS:
 
     async def connect(self, *, config: StreamingTTSConfig, context: TTSCallContext) -> None:
         url = f"{self._ws_url}?model={config.model}&send_completion_event=true"
+        self._language_code = config.target_language_code
         self._ws = await websockets.connect(
             url, additional_headers={"Api-Subscription-Key": self._api_key}, open_timeout=10.0
         )
@@ -140,7 +143,8 @@ class SarvamStreamingTTS:
             raise SarvamStreamingTTSError("send_text() called before connect()")
         self._active_response_id = response_id
         self._audio_chunk_index_by_response.setdefault(response_id, 0)
-        await self._ws.send(json.dumps({"type": "text", "data": {"text": text}}))
+        spoken = clean_text_for_tts(text, self._language_code)
+        await self._ws.send(json.dumps({"type": "text", "data": {"text": spoken}}))
 
     async def flush(self, *, response_id: str) -> None:
         if self._ws is None:
