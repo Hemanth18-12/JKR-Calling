@@ -1,0 +1,22 @@
+name: Landing voice preview regression
+on:
+  pull_request:
+    paths:
+      - 'apps/web/app/page.tsx'
+      - 'apps/web/components/landing/**'
+      - 'apps/web/lib/landing-preview.ts'
+      - 'apps/web/tests/landing-preview.test.mjs'
+      - '.github/workflows/landing-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test apps/web/tests/landing-preview.test.mjs
