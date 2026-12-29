@@ -183,8 +183,12 @@ async def _run_mock_call(
             return None
 
         session = resp.json()
+        state = session.get("conversation_state") or {}
+        # Campaigns currently have no paid-call reservation or settlement
+        # contract. Refuse to advance any session without explicit mock proof.
+        if state.get("is_mock") is not True:
+            return None
         call_id = session["call_id"]
-        state = session["conversation_state"]
         pending_agent_duration_ms = session.get("estimated_duration_ms") or 0
 
         turn_index = 0

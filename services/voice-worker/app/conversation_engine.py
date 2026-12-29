@@ -370,6 +370,8 @@ async def submit_user_turn(
     call_session = session_result.scalar_one_or_none()
     if call_session is None:
         raise ValueError("Call session not found")
+    if not call_session.is_mock:
+        raise ValueError("Only simulated sessions are supported by this worker")
     if call_session.status not in ("in_progress", "human_takeover"):
         return UserTurnOut(
             user_turn=TurnOut(turn_ref="customer-ended", speaker="customer", text=text),
@@ -626,6 +628,8 @@ async def end_session(db: AsyncSession, *, workspace_id: uuid.UUID, call_id: uui
     call_session = session_result.scalar_one_or_none()
     if call_session is None:
         raise ValueError("Call session not found")
+    if not call_session.is_mock:
+        raise ValueError("Only simulated sessions are supported by this worker")
 
     turns_result = await db.execute(
         select(CallTurn).where(CallTurn.call_session_id == call_id).order_by(CallTurn.sequence_index)

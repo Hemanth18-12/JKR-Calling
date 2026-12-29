@@ -28,6 +28,20 @@ def _answer(text: str) -> str:
     return text.strip().casefold().rstrip(".!।").strip()
 
 
+def requests_appointment(text: str) -> bool:
+    """Recognize an explicit booking request, even during a callback question."""
+    words = _answer(text)
+    if re.search(r"\b(?:don't|do not|no|not|cancel|why|what|how much|cost|price)\b|వద్దు|नहीं", words):
+        return False
+    return bool(re.search(
+        r"\b(?:book|schedule|arrange|make|need|want|like|get|set up)\b.{0,32}\bappointment\b"
+        r"|(?:appointment|అపాయింట్‌?మెంట్|अपॉइंटमेंट|अपॉइंटमेण्ट).{0,16}"
+        r"(?:book|schedule|కావాలి|బుక్|చేయండి|चाहिए|बुक|कर दीजिए)"
+        r"|^(?:an? )?appointment(?: please)?[?]?$",
+        words,
+    ))
+
+
 def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResult:
     """Recover explicit dates and clocks from the customer's own words, including mixed speech."""
     fields = dict(extraction.extracted_fields)
@@ -37,6 +51,7 @@ def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResu
         fields.pop(key, None)
         confidence.pop(key, None)
     text = _answer(utterance)
+    uncertain = dict(extraction.uncertain_fields)
     if not extraction.detected_question and not extraction.objection and text not in _YES and text not in _NO:
         dates = list(_DAY.finditer(text))
         if len(dates) == 1:
@@ -59,10 +74,17 @@ def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResu
                 fields["preferred_time"] = f"{hour}:{minute:02d} {meridiem.upper()}"
             elif clock["minute"] and hour >= 13 and not period:
                 fields["preferred_time"] = f"{hour}:{minute:02d}"
+        # A proposed replacement with no unique value invalidates the older
+        # component. A subsequent "yes" must never reconfirm a stale slot.
+        if len(dates) > 1:
+            uncertain["preferred_date"] = text
+        if clocks and "preferred_time" not in fields:
+            uncertain["preferred_time"] = text
         for key in keys:
             if key in fields:
                 confidence[key] = 1.0
-    return replace(extraction, extracted_fields=fields, field_confidence=confidence)
+                uncertain.pop(key, None)
+    return replace(extraction, extracted_fields=fields, field_confidence=confidence, uncertain_fields=uncertain)
 
 
 def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: ExtractionResult,

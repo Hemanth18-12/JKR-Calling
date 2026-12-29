@@ -104,3 +104,24 @@ def test_calculate_adaptive_retry_time_shifts_buckets():
     # Non no_answer/busy reasons use standard backoff
     error_scheduled = calculate_adaptive_retry_time(1, morning_utc, "provider_error", [30, 120])
     assert (error_scheduled - morning_utc).total_seconds() == 30 * 60
+
+
+async def test_campaign_rejects_unverified_live_session(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+    from app import dialer
+
+    client = MagicMock()
+    client.post = AsyncMock()
+    client.post.return_value = MagicMock()
+    client.post.return_value.json.return_value = {
+        "call_id": str(uuid.uuid4()), "conversation_state": {"is_mock": False},
+    }
+    http = MagicMock()
+    http.return_value.__aenter__.return_value = client
+    monkeypatch.setattr(dialer.httpx, "AsyncClient", http)
+    outcome = await dialer._run_mock_call(
+        dialer.Settings(), workspace_id=uuid.uuid4(), campaign_id=uuid.uuid4(),
+        contact_id=uuid.uuid4(), contact_name="Test", agent_id=uuid.uuid4(),
+    )
+    assert outcome is None
+    assert client.post.await_count == 1

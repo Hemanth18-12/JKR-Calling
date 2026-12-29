@@ -39,6 +39,7 @@ from jkr_conversation.schemas import (
     DomainTermSnapshot,
     ExtractionResult,
     FieldExtraction,
+    PlannerDecision,
     ToolCallRequest,
 )
 from jkr_conversation.streaming_response import CancellationToken, SpeakableChunk
@@ -246,7 +247,23 @@ async def process_turn(
     # defaults to "legacy", under which fast_router is never even imported-
     # from at runtime here, so behavior is byte-identical to before this phase.
     t0 = time.perf_counter()
-    if not new_state.get("live_real_call") and policy.detect_appointment_confirmation(customer_utterance):
+    from jkr_conversation.appointment_confirmation import requests_appointment
+
+    live = new_state.get("live_real_call")
+    answer = customer_utterance.strip().casefold().rstrip(".!।")
+    closing_check = live and new_state.pop("asked_to_finish", False)
+    booking_request = live and (requests_appointment(customer_utterance) or (
+        closing_check and answer in {"yes", "yes please", "sure", "అవును", "हाँ", "हां"}
+    ))
+    no_more = live and answer in {"no, nothing", "no nothing", "nothing", "nothing else"}
+    finish = closing_check and (no_more or answer in {
+        "no", "no thanks", "no, thanks", "finish", "goodbye", "bye", "వద్దు", "नहीं",
+    })
+    if booking_request or no_more or finish:
+        # Neither phrase is a field value, a callback request or consent.
+        extraction = ExtractionResult(turn_intent="answer", turn_path="fast_path")
+        fast_path_hit = True
+    elif not live and policy.detect_appointment_confirmation(customer_utterance):
         extraction = ExtractionResult(turn_intent="answer", appointment_confirmed=True, turn_path="fast_path")
         fast_path_hit = True
     elif engine_mode == "fast":
@@ -280,14 +297,37 @@ async def process_turn(
 
     assert extraction is not None  # guaranteed by the if/else above; narrows for mypy
     extraction = policy.apply_backstop(extraction, raw_text=customer_utterance)
-    if new_state.get("live_real_call") and new_state.get("objective") == "book_appointment":
+    if booking_request and not (extraction.do_not_call or extraction.wrong_number or extraction.wants_human):
+        if new_state.get("objective") != "book_appointment" or new_state.get("sales_stage") in {"interest", "offer"}:
+            from jkr_conversation.state import new_conversation_state
+
+            booking = new_conversation_state(objective="book_appointment", language=new_state.get("language", "en-IN"))
+            for key in ("objective", "known_fields", "field_confidence", "awaiting_field", "field_ask_counts",
+                        "pending_confirmation", "uncertain_fields", "appointment_readiness", "objective_status"):
+                new_state[key] = booking[key]
+            new_state["sales_stage"] = "booking"
+            if new_state.get("product_label"):
+                new_state["known_fields"]["reason_for_visit"] = new_state["product_label"]
+        new_state.pop("pending_appointment_slot", None)
+        new_state.pop("pending_slot_iso", None)
+        new_state.pop("reopened_from_closing", None)
+    if live and new_state.get("objective") == "book_appointment":
         from jkr_conversation.appointment_confirmation import extract_slot
         extraction = extract_slot(extraction, customer_utterance)
+        if booking_request:
+            extraction = replace(extraction, appointment_confirmed=False)
 
     # --- fold extraction results into state -------------------------------
     known_fields = dict(new_state.get("known_fields", {}))
     field_confidence = dict(new_state.get("field_confidence", {}))
     uncertain = set(new_state.get("uncertain_fields", []))
+    if live and new_state.get("objective") == "book_appointment":
+        for field in ("preferred_date", "preferred_time"):
+            if field in extraction.uncertain_fields:
+                known_fields.pop(field, None)
+                field_confidence.pop(field, None)
+            elif field in extraction.extracted_fields:
+                uncertain.discard(field)
 
     # 1. Resolve a field that was already pending confirmation before this
     # turn started (staged on a prior turn, below). The customer's reply
@@ -395,11 +435,19 @@ async def process_turn(
     if new_state.get("live_real_call"):
         from jkr_conversation.appointment_confirmation import guard_live_booking
         from jkr_conversation.sales_flow import guard_sales
-        decision = guard_sales(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
+        if finish and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+            decision = PlannerDecision(action="COMPLETE_OBJECTIVE", reason="appointment_declined")
+        elif (no_more and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"}
+                and decision.reason not in {"max_turns_reached", "max_duration_reached"}
+                and not closing_check):
+            new_state["asked_to_finish"] = True
+            decision = PlannerDecision(action="ASK_FIELD", reason="check_before_closing")
+        else:
+            decision = guard_sales(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
         if decision.reason == "sales_date":
             known_fields = dict(new_state["known_fields"])
             field_confidence = dict(new_state["field_confidence"])
-        if not decision.reason.startswith("sales_"):
+        if not decision.reason.startswith("sales_") and decision.reason not in {"check_before_closing", "appointment_declined"}:
             decision = guard_live_booking(
                 decision, state=new_state, extraction=extraction, utterance=customer_utterance, now=now,
             )
