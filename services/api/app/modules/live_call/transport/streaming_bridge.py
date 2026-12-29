@@ -119,6 +119,8 @@ class _TurnTrackingState:
     in_grace_period: bool = False
     grace_deadline: float = 0.0
     turn_start_monotonic: float | None = None
+    speech_ended_at: float | None = None
+    final_at: float | None = None
     first_partial_logged_this_turn: bool = False
     last_final_utterance_idx: int | None = None
     last_final_text_normalized: str | None = None
@@ -599,6 +601,10 @@ async def _commit_turn_to_engine(
     from app.modules.live_call.service import _reopen_conversation_state
 
     session.reply_started_at = time.monotonic()
+    if turn_state.final_at is not None:
+        log_event("turn_endpoint", call_session_id=call_session_id,
+                  final_to_commit_ms=round((session.reply_started_at - turn_state.final_at) * 1000, 1))
+        turn_state.final_at = None
     stt_metadata = {
         # Most recent segment's own detected-language evidence — see
         # _TurnTrackingState's own docstring for why this is a "most
@@ -653,7 +659,7 @@ async def _commit_turn_to_engine(
                 async with workspace_scoped_session(workspace_id) as latency_db:
                     await _record_latency(
                         latency_db, workspace_id=workspace_id, call_session_id=call_session_id,
-                        stage="tts_stream_first_audio", duration_ms=spoken.first_audio_ms, provider="sarvam",
+                        stage="tts_stream_first_audio", duration_ms=spoken.first_audio_ms, provider=settings.tts_provider,
                     )
 
     if turn_result.force_close:
@@ -687,6 +693,11 @@ async def _handle_final_transcript(
     from app.modules.live_call.audio_quality import unusable_transcript
 
     normalized = event.text.strip()
+    turn_state.final_at = time.monotonic()
+    if turn_state.speech_ended_at is not None:
+        log_event("stt_speech_end_to_final", call_session_id=call_session_id,
+                  duration_ms=round((turn_state.final_at - turn_state.speech_ended_at) * 1000, 1))
+        turn_state.speech_ended_at = None
     if unusable_transcript(normalized):
         log_event("stt_stream_empty_transcript_dropped", call_session_id=call_session_id, utterance_idx=event.utterance_idx)
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.STT_FINAL, timestamp=time.monotonic(), text="", utterance_idx=event.utterance_idx))
@@ -767,13 +778,13 @@ async def _handle_stt_event(
         return _CONTINUE
     if isinstance(event, STTError):
         log_event(
-            "stt_stream_error", call_session_id=call_session_id, code=event.code, message=event.message,
+            "stt_stream_error", call_session_id=call_session_id, code=event.code,
             is_fatal=event.is_fatal, status_code=event.status_code,
         )
         if event.is_fatal:
             await _persist_stt_lifecycle_event(
                 workspace_id=workspace_id, call_session_id=call_session_id, event_type="stt_stream_fatal_error",
-                payload={"code": event.code, "message": event.message, "status_code": event.status_code},
+                payload={"code": event.code, "status_code": event.status_code},
             )
         return _CONTINUE  # non-fatal errors don't interrupt the call; fatal ones surface as a dropped connection, handled by the reconnect loop
 
@@ -794,6 +805,7 @@ async def _handle_stt_event(
         )
         return _CONTINUE
     if event_type_name == "SpeechEnded":
+        turn_state.speech_ended_at = time.monotonic()
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.PROVIDER_SPEECH_END, timestamp=time.monotonic(), source="sarvam"))
         _update_interruption_candidate(
             turn_state, session=session, settings=settings, redis_state=redis_state, language_code=language_code,

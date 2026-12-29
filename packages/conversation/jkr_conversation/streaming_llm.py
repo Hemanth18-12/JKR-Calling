@@ -70,6 +70,7 @@ class StreamingLLMProvider(Protocol):
 
 async def stream_openai_chat_completion(
     *, api_key: str, model: str, system: str, user: str, max_tokens: int, temperature: float = 0.6,
+    groq: bool = False,
 ) -> AsyncIterator[LLMStreamEvent]:
     """Yields LLMResponseStarted once, then TextDelta per content fragment,
     then LLMUsage (if the provider supplies it — requested via
@@ -85,13 +86,14 @@ async def stream_openai_chat_completion(
     try:
         client = get_shared_http_client()
         async with client.stream(
-            "POST", "https://api.openai.com/v1/chat/completions",
+            "POST", "https://api.groq.com/openai/v1/chat/completions" if groq else "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "model": model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": temperature,
-                "max_tokens": max_tokens,
+                **({"reasoning_effort": "low", "include_reasoning": False, "max_completion_tokens": 512}
+                   if groq else {"max_tokens": max_tokens}),
                 "stream": True,
                 "stream_options": {"include_usage": True},
             },
@@ -134,6 +136,9 @@ async def stream_openai_chat_completion(
                 if choices:
                     delta = choices[0].get("delta") or {}
                     content = delta.get("content")
+                    if groq and content and ("<think" in content.lower() or "</think" in content.lower()):
+                        yield LLMResponseFailed(LLMFailureClass.INVALID_REQUEST, "Unexpected reasoning markup")
+                        return
                     if content:
                         full_text_parts.append(content)
                         yield TextDelta(text=content)
@@ -148,8 +153,8 @@ async def stream_openai_chat_completion(
                 return
             yield LLMResponseCompleted(full_text="".join(full_text_parts))
     except httpx.TimeoutException as exc:
-        yield LLMResponseFailed(failure_class=LLMFailureClass.TIMEOUT, message=str(exc))
+        yield LLMResponseFailed(failure_class=LLMFailureClass.TIMEOUT, message=type(exc).__name__)
     except httpx.ConnectError as exc:
-        yield LLMResponseFailed(failure_class=LLMFailureClass.CONNECTION_ERROR, message=str(exc))
+        yield LLMResponseFailed(failure_class=LLMFailureClass.CONNECTION_ERROR, message=type(exc).__name__)
     except Exception as exc:  # noqa: BLE001 — must never raise into a live call, same contract as complete_text()
-        yield LLMResponseFailed(failure_class=LLMFailureClass.UNKNOWN, message=str(exc))
+        yield LLMResponseFailed(failure_class=LLMFailureClass.UNKNOWN, message=type(exc).__name__)

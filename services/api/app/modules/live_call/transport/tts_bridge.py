@@ -344,13 +344,14 @@ class TTSStreamingSession:
                 continue
             try:
                 if item.kind == "text":
-                    await self._provider.send_text(text=item.text, response_id=item.response_id, chunk_index=item.chunk_index)
+                    async with asyncio.timeout(FIRST_AUDIO_TIMEOUT_SECONDS):
+                        await self._provider.send_text(text=item.text, response_id=item.response_id, chunk_index=item.chunk_index)
                 else:
                     await self._provider.flush(response_id=item.response_id)
             except Exception as exc:  # noqa: BLE001 — a provider send failure surfaces via the pending response, never crashes this task
                 if not pending.event.is_set():
                     pending.failed = True
-                    pending.failure_message = str(exc)
+                    pending.failure_message = type(exc).__name__
                     pending.event.set()
 
     async def _run_consumer(self) -> None:
@@ -407,6 +408,8 @@ class TTSStreamingSession:
                     continue
                 if pending.first_audio_at is None:
                     pending.first_audio_at = time.monotonic()
+                    log_event("tts_first_audio", call_session_id=self._media_session.call_session_id,
+                              duration_ms=round((pending.first_audio_at - pending.started_at) * 1000, 1))
                 mark_name = self._media_session.next_mark_name()
                 self._last_mark_name_by_response[event.response_id] = mark_name
                 pending.chunks_sent += 1
@@ -491,7 +494,7 @@ class TTSStreamingSession:
                 self.reconnect_failures += 1
                 log_event(
                     "tts_reconnect_attempt_failed", call_session_id=self._media_session.call_session_id,
-                    attempt=attempt, error=str(exc),
+                    attempt=attempt, error_type=type(exc).__name__,
                 )
                 await asyncio.sleep(backoff)
                 continue

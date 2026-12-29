@@ -34,3 +34,28 @@ class SpeechDeadline:
         timeout = min(remaining, self._primary_seconds) if has_alternate else remaining
         async with asyncio.timeout(timeout):
             return await invoke()
+
+
+class SpeechCircuit:
+    """Process-local cooldown for upstream outages. Invalid input stays call-local."""
+
+    def __init__(self):
+        self.failures = 0
+        self.until = 0.0
+
+    def available(self) -> bool:
+        return time.monotonic() >= self.until
+
+    def success(self):
+        self.failures = 0
+        self.until = 0.0
+
+    def failure(self, exc: Exception):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 429:
+            self.until = time.monotonic() + 30
+        elif isinstance(exc, TimeoutError) or (status and status >= 500):
+            self.failures += 1
+            if self.failures >= 3:
+                self.until = time.monotonic() + 15
+                self.failures = 0

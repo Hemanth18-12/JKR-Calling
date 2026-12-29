@@ -172,3 +172,22 @@ async def test_media_normal_stop_is_not_failure_but_prior_failed_close_is():
     assert _media_tasks_failed(session, {task: "send"}, {task})
     session.status = MediaSessionStatus.FAILED
     assert _media_tasks_failed(session, {task: "receive"}, {task})
+
+
+def test_speech_circuit_cools_down_rate_limits_and_repeated_timeouts(monkeypatch):
+    from app.live_providers import speech_deadline
+
+    clock = [100.0]
+    monkeypatch.setattr(speech_deadline.time, "monotonic", lambda: clock[0])
+    circuit = speech_deadline.SpeechCircuit()
+    for _ in range(2):
+        circuit.failure(TimeoutError())
+        assert circuit.available()
+    circuit.failure(TimeoutError())
+    assert not circuit.available()
+    clock[0] += 15
+    assert circuit.available()
+    circuit.failure(SimpleNamespace(response=SimpleNamespace(status_code=429)))
+    assert not circuit.available()
+    clock[0] += 30
+    assert circuit.available()

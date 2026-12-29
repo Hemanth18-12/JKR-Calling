@@ -275,7 +275,7 @@ async def process_transitional_turn(
                   error_type=type(exc).__name__, status=audio_status)
     await _record_latency(
         db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_transcribe",
-        duration_ms=int((time.perf_counter() - t0) * 1000), provider="sarvam_or_openai",
+        duration_ms=int((time.perf_counter() - t0) * 1000), provider=getattr(transcript, "provider", None),
     )
     db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
                      event_type="audio_input_diagnostic", payload={"status": audio_status, "transport": "media_stream"}))

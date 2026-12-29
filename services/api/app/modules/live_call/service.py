@@ -966,6 +966,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
     stt_metadata: dict = {}
     fetch_recording_ms: int | None = None
     stt_transcribe_ms: int | None = None
+    stt = transcript = None
     audio_status = "recording_missing"
     if twilio_recording_url:
         try:
@@ -983,8 +984,8 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                 audio_status = "silence"
             else:
                 audio_status = "stt_failed"
-                stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
                 t0 = time.perf_counter()
+                stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
                 transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
                 stt_transcribe_ms = int((time.perf_counter() - t0) * 1000)
                 raw_text = transcript.text.strip()
@@ -997,6 +998,13 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                     "stt_requested_language_code": language_code,
                 })
         except Exception as exc:  # failure is distinct from a silent customer
+            elapsed = int((time.perf_counter() - t0) * 1000)
+            if audio_status == "stt_failed":
+                stt_transcribe_ms = elapsed
+                stt_metadata["provider_http_status"] = getattr(stt, "failure_status", None)
+            elif audio_status == "recording_fetch_failed":
+                fetch_recording_ms = elapsed
+            stt_metadata["failure_type"] = type(exc).__name__
             logger.warning("Audio input failed for call %s at %s (%s)", call_session_id, audio_status, type(exc).__name__)
 
     # A caller may hang up while we wait for the media/transcription. Do
@@ -1010,9 +1018,14 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if fetch_recording_ms is not None:
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="twilio_recording_fetch", duration_ms=fetch_recording_ms, provider="twilio")
         if stt_transcribe_ms is not None:
-            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_transcribe", duration_ms=stt_transcribe_ms, provider="sarvam")
+            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_transcribe", duration_ms=stt_transcribe_ms, provider=getattr(transcript, "provider", None))
 
-        db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic", payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms")}))
+        db.add(CallEvent(
+            workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic",
+            payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms"),
+                     "language_code": language_code, "failure_type": stt_metadata.get("failure_type"),
+                     "provider_http_status": stt_metadata.get("provider_http_status")},
+        ))
         if not speech_result:
             technical_failure = audio_status != "silence"
             state["audio_failure_seen"] = state.get("audio_failure_seen", False) or technical_failure
@@ -1203,6 +1216,7 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
                     "stt_requested_language_code": language_code,
                 })
         except Exception as exc:
+            stt_metadata["failure_type"] = type(exc).__name__
             logger.warning("Closing grace audio input failed for call %s at %s (%s)", call_session_id, audio_status, type(exc).__name__)
 
     if await _call_has_ended(redis, token):
@@ -1211,7 +1225,12 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         active_session = (await db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
         if active_session is None or active_session.status != "in_progress":
             return _twiml_hangup_only()
-        db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic", payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms")}))
+        db.add(CallEvent(
+            workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic",
+            payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms"),
+                     "language_code": language_code, "failure_type": stt_metadata.get("failure_type"),
+                     "provider_http_status": stt_metadata.get("provider_http_status")},
+        ))
         if not speech_result:
             # Closing already played. End gracefully on silence or technical
             # input failure; the diagnostic distinguishes the two outcomes.
