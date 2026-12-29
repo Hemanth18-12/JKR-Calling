@@ -243,11 +243,8 @@ async def test_execute_tool_calls_reports_failure_and_books_nothing_without_a_co
 
 
 @pytest.mark.asyncio
-async def test_execute_tool_calls_treats_an_unconfigured_tool_as_not_a_failure():
-    """Matches pre-fix behavior for this specific case on purpose: a
-    workspace that never enabled book_appointment at all is a configuration
-    choice, not a booking failure this turn — the call proceeds exactly as
-    it did before this fix (ToolNotDefinedError is swallowed, not counted)."""
+async def test_execute_tool_calls_reports_unconfigured_booking_as_failure():
+    """A missing definition must never produce a spoken booking confirmation."""
     from jkr_db.models.tools import Appointment
     from jkr_db.session import workspace_scoped_session
     from sqlalchemy import select
@@ -262,7 +259,8 @@ async def test_execute_tool_calls_treats_an_unconfigured_tool_as_not_a_failure()
             )
             appointments = (await db.execute(select(Appointment).where(Appointment.workspace_id == workspace_id))).scalars().all()
 
-        assert tool_failed is False
+        assert tool_failed is True
+        assert result.state["appointment_readiness"] == "APPOINTMENT_PENDING"
         assert appointments == []
     finally:
         await _cleanup(workspace_id)

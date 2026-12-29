@@ -303,7 +303,7 @@ async def _processing_loop(
             feed = await begin_response_feed(session.pipeline_coordinator, turn_id="greeting")
             spoken = await speak_turn_reply(
                 reply_text=greeting, session=session, language_code=language_code, settings=settings,
-                speaker=tts_speaker, response_handle=feed.handle, callback_fired=feed.callback_fired(),
+                speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
             )
             if spoken.fatal_failure:
                 log_event("media_stream_failed", call_session_id=call_session_id, reason="greeting_tts_failed")
@@ -346,10 +346,15 @@ async def _run_batch_turn_loop(
     from app.modules.live_call.service import _finalize_call, _reopen_conversation_state
 
     turn_buffer = TurnBuffer(trailing_silence_seconds=settings.batch_turn_silence_seconds)
+    if settings.voice_short_turns_enabled:
+        turn_buffer.min_speech_ms = 120
+        turn_buffer.silence_rms_threshold = 80
+        turn_buffer.trailing_silence_seconds = min(turn_buffer.trailing_silence_seconds, 0.7)
     in_grace_period = False
     grace_deadline = 0.0
 
     while not session.is_closed:
+        language_code = redis_state.get("language_code", language_code)
         try:
             frame = await asyncio.wait_for(session.dequeue_inbound_audio(), timeout=FRAME_WAIT_TIMEOUT_SECONDS)
         except TimeoutError:
@@ -373,8 +378,8 @@ async def _run_batch_turn_loop(
                 await _save_redis_state(redis, redis_state_token, redis_state)
                 turn_buffer.reset()
                 spoken = await speak_turn_reply(
-                    reply_text=turn_result.reply_text, session=session, language_code=language_code, settings=settings,
-                    speaker=tts_speaker, response_handle=feed.handle, callback_fired=feed.callback_fired(),
+                    reply_text=turn_result.reply_text, session=session, language_code=redis_state.get("language_code", language_code), settings=settings,
+                    speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
                 )
                 mark_name = spoken.mark_name
                 if turn_result.force_close:
@@ -383,8 +388,8 @@ async def _run_batch_turn_loop(
                 else:
                     in_grace_period = False  # genuine resume — back to normal conversation
             elif time.monotonic() >= grace_deadline:
-                recent = session.seconds_since_last_media()
-                if recent is not None and recent < GRACE_SAFETY_MARGIN_SECONDS:
+                # Twilio sends silence continuously. Only speech can extend grace.
+                if turn_buffer.has_speech() and not turn_buffer.is_over_max_duration():
                     # Media arrived very recently — never hang up while the
                     # customer might still be mid-speech (spec §93/§72).
                     grace_deadline = time.monotonic() + GRACE_SAFETY_MARGIN_SECONDS
@@ -412,8 +417,8 @@ async def _run_batch_turn_loop(
                 spoken = None
                 if turn_result.reply_text:
                     spoken = await speak_turn_reply(
-                        reply_text=turn_result.reply_text, session=session, language_code=language_code, settings=settings,
-                        speaker=tts_speaker, response_handle=feed.handle, callback_fired=feed.callback_fired(),
+                        reply_text=turn_result.reply_text, session=session, language_code=redis_state.get("language_code", language_code), settings=settings,
+                        speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
                     )
                     if spoken.fatal_failure:
                         log_event("media_stream_failed", call_session_id=call_session_id, reason="reply_tts_failed")

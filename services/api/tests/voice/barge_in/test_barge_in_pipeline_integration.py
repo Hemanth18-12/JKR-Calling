@@ -433,6 +433,8 @@ def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(mo
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST_BARGEIN", call_sid="CA_TEST_BARGEIN"))
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
         assert first_reply_seen, "the original reply never even started streaming — test setup problem, not a barge-in result"
         assert clear_seen, "no Twilio clear message was sent — the interruption did not actually stop the original reply"

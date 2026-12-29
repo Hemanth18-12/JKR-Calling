@@ -75,12 +75,12 @@ async def test_check_grace_expiry_continues_when_deadline_not_yet_reached():
     assert outcome is _CONTINUE
 
 
-async def test_check_grace_expiry_extends_deadline_if_media_arrived_very_recently():
+async def test_check_grace_expiry_extends_deadline_for_active_speech():
     # Never hang up while the customer might still be mid-speech, even if
     # the nominal grace deadline has technically passed.
     state = _TurnTrackingState(in_grace_period=True, grace_deadline=time.monotonic() - 1.0)
     session = _session()
-    session.touch_media()  # media "just" arrived
+    state.turn_start_monotonic = time.monotonic()
     original_deadline = state.grace_deadline
     outcome = await _check_grace_expiry(
         turn_state=state, session=session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(),
@@ -101,8 +101,7 @@ async def test_check_grace_expiry_finalizes_call_when_truly_expired(monkeypatch)
 
     state = _TurnTrackingState(in_grace_period=True, grace_deadline=time.monotonic() - 100.0)
     session = _session()
-    # No media touched recently, and last_media_at is None -> seconds_since_last_media() is None,
-    # which is treated as "not recent" (the `is not None and < margin` check short-circuits).
+    session.touch_media()  # continuous silence must not block finalization
     outcome = await _check_grace_expiry(
         turn_state=state, session=session, workspace_id=uuid.uuid4(), call_session_id=uuid.uuid4(),
         redis_state={}, language_code="en-IN",
@@ -252,3 +251,40 @@ async def test_streaming_connect_cancellation_propagates(monkeypatch):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+async def test_broken_audio_sender_recovers_even_if_provider_receiver_never_closes(monkeypatch):
+    import asyncio
+    from app.modules.live_call.transport.base import AudioFrame
+
+    class BrokenSend:
+        def __init__(self, **kwargs):
+            pass
+
+        async def connect(self):
+            pass
+
+        async def send_audio(self, data):
+            raise ConnectionError("send failed")
+
+        async def events(self):
+            await asyncio.Event().wait()
+            yield
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", BrokenSend)
+    monkeypatch.setattr(streaming_bridge, "_persist_stt_lifecycle_event", _noop_persist_stt_lifecycle_event)
+    monkeypatch.setattr(streaming_bridge, "MAX_RECONNECT_ATTEMPTS", 0)
+    monkeypatch.setattr(streaming_bridge, "FRAME_WAIT_TIMEOUT_SECONDS", 0.01)
+    session = _session()
+    session.enqueue_inbound_audio(AudioFrame(data=b"\x00\x01" * 160, codec="pcm16", sample_rate=8000, channels=1))
+    settings = Settings(sarvam_api_key="fixture", stt_stream_failure_policy="batch_next_turn")
+    fallback = await asyncio.wait_for(streaming_bridge.run_streaming_turn_loop(
+        session, workspace_id=session.workspace_id, call_session_id=session.call_session_id,
+        agent_id=None, redis_state={}, settings=settings, redis=None,
+        redis_state_token="fixture", language_code="te-IN", tts_speaker=None,
+    ), timeout=0.5)
+    assert fallback is True
+    assert all(task.done() for task in session._tasks)

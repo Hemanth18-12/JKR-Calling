@@ -313,6 +313,8 @@ def test_hybrid_mode_coalesces_thinking_pause_into_one_engine_invocation(monkeyp
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST_HYBRID", call_sid="CA_TEST_HYBRID"))
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
         assert reply_seen, "never received a reply to the coalesced turn"
 
@@ -379,6 +381,8 @@ def test_provider_mode_default_is_unaffected_by_p4(monkeypatch):
                     break
 
             ws.send_json(build_stop_event(stream_sid="MZ_TEST_PROVIDER", call_sid="CA_TEST_PROVIDER"))
+            while ws.receive()["type"] != "websocket.close":
+                pass
 
         assert reply_seen
 

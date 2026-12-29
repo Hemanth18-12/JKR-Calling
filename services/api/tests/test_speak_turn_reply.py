@@ -75,7 +75,7 @@ async def test_falls_back_to_batch_when_no_streamed_audio_was_sent(monkeypatch):
     import app.modules.live_call.transport.transitional_bridge as bridge_mod
     import app.modules.live_call.transport.twilio_media_stream as tms_mod
 
-    async def fake_synthesize(text, *, language_code, settings, speaker):
+    async def fake_synthesize(text, *, language_code, settings, speaker, pace):
         return b"\x00\x01", 8000
 
     async def fake_send_pcm_reply(session, *, pcm16_bytes, sample_rate):
@@ -117,7 +117,7 @@ async def test_fatal_when_streaming_and_batch_fallback_both_fail(monkeypatch):
 
     import app.modules.live_call.transport.transitional_bridge as bridge_mod
 
-    async def fake_synthesize_fails(text, *, language_code, settings, speaker):
+    async def fake_synthesize_fails(text, *, language_code, settings, speaker, pace):
         return None
 
     monkeypatch.setattr(bridge_mod, "synthesize_for_stream", fake_synthesize_fails)
@@ -136,8 +136,8 @@ async def test_batch_mode_no_handle_uses_batch_path_directly(monkeypatch):
 
     calls = []
 
-    async def fake_synthesize(text, *, language_code, settings, speaker):
-        calls.append(text)
+    async def fake_synthesize(text, *, language_code, settings, speaker, pace):
+        calls.append((text, pace))
         return b"\x00\x01", 8000
 
     async def fake_send_pcm_reply(session, *, pcm16_bytes, sample_rate):
@@ -148,8 +148,8 @@ async def test_batch_mode_no_handle_uses_batch_path_directly(monkeypatch):
 
     result = await speak_turn_reply(
         reply_text="Plain batch reply.", session=_media_session(), language_code="en-IN", settings=Settings(),
-        speaker=None, response_handle=None, callback_fired=False,
+        speaker=None, response_handle=None, callback_fired=False, pace=1.15,
     )
-    assert calls == ["Plain batch reply."]
+    assert calls == [("Plain batch reply.", 1.15)]
     assert result.mark_name == "batch-mark"
     assert result.fatal_failure is False
