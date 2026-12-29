@@ -169,8 +169,9 @@ export type PersonaTemplateOut = z.infer<typeof PersonaTemplateOut>;
 
 export const LANGUAGE_OPTIONS = [
   { value: "en-IN", label: "English", code: "en-IN" },
-  { value: "hi-IN", label: "Hindi", code: "hi-IN" },
-  { value: "te-IN", label: "Telugu", code: "te-IN" },
-  { value: "te-en-IN", label: "Telugu + English", code: "te-en-IN" },
-  { value: "hi-en-IN", label: "Hindi + English", code: "hi-en-IN" },
+  { value: "hi-IN", label: "Hindi (only)", code: "hi-IN" },
+  { value: "te-IN", label: "Telugu (only)", code: "te-IN" },
+  { value: "te-en-IN", label: "Telugu + English (natural)", code: "te-en-IN" },
+  { value: "hi-en-IN", label: "Hindi + English (natural)", code: "hi-en-IN" },
 ] as const;
+

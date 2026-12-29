@@ -40,5 +40,6 @@ def test_required_field_keys_excludes_optional_fields():
 def test_every_field_has_all_three_languages():
     for objective in objectives.OBJECTIVES.values():
         for field in objective.fields:
-            assert set(field.question.keys()) == {"te", "hi", "en"}
-        assert set(objective.closing_text.keys()) == {"te", "hi", "en"}
+            assert set(field.question.keys()) == {"te", "hi", "en", "te-en-IN", "hi-en-IN"}
+        assert set(objective.closing_text.keys()) == {"te", "hi", "en", "te-en-IN", "hi-en-IN"}
+

@@ -68,7 +68,10 @@ def _fallback_text(
 
     if decision.action == "ASK_FIELD" and decision.target_field:
         field_def = next((f for f in objective.fields if f.key == decision.target_field), None)
-        question_text = field_def.question.get(lang_prefix(language), field_def.question["en"]) if field_def else ""
+        question_text = (
+            field_def.question.get(language, field_def.question.get(lang_prefix(language), field_def.question["en"]))
+            if field_def else ""
+        )
         return prefix + question_text
 
     if decision.action == "DEFER_QUESTION":
@@ -96,7 +99,17 @@ def _language_instruction(language: str) -> str:
     jkr_conversation.language.get_language_profile()."""
     profile = get_language_profile(language)
     if profile.code_mixed:
-        return (
+        style_examples = (
+            'Use the relaxed, modern Telugu people actually speak on calls, still polite to strangers (అండి). '
+            'Use normal Telugu grammar and frequent everyday English nouns and verbs in Latin script (e.g. '
+            '"మీకు ఏ size కావాలి అండి?", "ఒక్కసారి details check చేసి చెప్తాను అండి.", '
+            '"రేపు 11 AMకి appointment కావాలా అండి?"). Avoid bookish words like "తరఫున", '
+            '"ఉత్పత్తులు", "ఆసక్తి" when spoken equivalents sound natural. Never force youth slang, '
+            'familiar forms of address or a claim of booking in these style examples. '
+            if profile.base_language == "te" else
+            'Use friendly modern conversational Hinglish (e.g. "आपको कौन सा time सही रहेगा जी?"). '
+        )
+        return style_examples + (
             f"Speak naturally in {profile.display_name}-English, the way a real person code-switches in "
             f"everyday conversation — {profile.display_name} as the sentence foundation, common English "
             "business/domain words mixed in naturally where that's how a native speaker would actually talk, "
@@ -404,7 +417,8 @@ async def generate(
         return stage_question(state["sales_stage"], language)
 
     if decision.reason == "appointment_declined":
-        return {"te": "సరే అండి, పర్వాలేదు. మీ సమయానికి ధన్యవాదాలు!", "hi": "ठीक है, कोई बात नहीं। आपके समय के लिए धन्यवाद!", "en": "Of course, no problem. Thank you for your time!"}[lang_prefix(language)]
+        from jkr_conversation.sales_flow import stage_question
+        return stage_question("declined", language)
 
     if decision.reason == "confirm_appointment_slot":
         from jkr_conversation.appointment_confirmation import recap_slot
@@ -530,3 +544,4 @@ async def _generate_streaming(
         latency_sink["llm_full_generation"] = result.full_generation_ms
 
     return result.full_text
+

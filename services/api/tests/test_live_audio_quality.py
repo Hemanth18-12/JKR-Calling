@@ -62,10 +62,21 @@ def test_punctuation_artifacts(text):
     assert unusable_transcript(text)
 
 
-@pytest.mark.parametrize('language', ['te-IN', 'hi-IN', 'en-IN'])
+@pytest.mark.parametrize('language', ['te-IN', 'hi-IN', 'en-IN', 'te-en-IN', 'hi-en-IN'])
 def test_single_support_greeting(language):
     opening = support_opening('FastKart Retail', language)
     assert opening.count('FastKart Retail') == 1
     assert opening.count('AI') == 1
     assert opening.count('?') == 1
     assert 'Karthikeya' not in opening
+
+
+
+def test_live_support_opening_respects_selected_language_profile():
+    telugu = support_opening("Crazy Cloths", "te-IN")
+    mixed = support_opening("Crazy Cloths", "te-en-IN")
+    assert "AI assistant" in mixed and "help" in mixed
+    assert "నుంచి" in mixed and "తరఫున" not in mixed
+    assert "AI assistant" not in telugu and "help" not in telugu
+    assert "help" in support_opening("Crazy Cloths", "hi-en-IN")
+    assert "help" not in support_opening("Crazy Cloths", "hi-IN")

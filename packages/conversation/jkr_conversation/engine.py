@@ -126,7 +126,12 @@ def _detect_language_switch(utterance: str, current_lang: str) -> str | None:
     if not utterance or not utterance.strip():
         return None
     import re
+    from jkr_conversation.language import get_language_profile
+    current = get_language_profile(current_lang)
     lowered = utterance.strip().lower()
+
+    def matching_profile(base: str) -> str:
+        return current.code if current.base_language == base else f"{base}-en-IN"
 
     # 1. Explicit request to switch language
     english_triggers = [
@@ -145,18 +150,26 @@ def _detect_language_switch(utterance: str, current_lang: str) -> str | None:
         "can we talk in telugu", "can we speak in telugu", "talk telugu", "తెలుగులో",
     ]
 
+    if any(t in lowered for t in ("hindi only", "pure hindi", "only hindi", "सिर्फ हिंदी", "केवल हिंदी")):
+        return "hi-IN"
+    if any(t in lowered for t in ("telugu only", "pure telugu", "only telugu", "తెలుగు మాత్రమే")):
+        return "te-IN"
+    if any(t in lowered for t in ("telugu and english", "english and telugu", "telugu english mix", "telugu-english", "telugu + english")):
+        return "te-en-IN"
+    if any(t in lowered for t in ("hindi and english", "english and hindi", "hindi english mix", "hindi-english", "hindi + english")):
+        return "hi-en-IN"
     if any(t in lowered for t in english_triggers):
         return "en-IN"
     if any(t in lowered for t in hindi_triggers):
-        return "hi-en-IN"
+        return matching_profile("hi")
     if any(t in lowered for t in telugu_triggers):
-        return "te-en-IN"
+        return matching_profile("te")
 
     # 2. Script detection
     if re.search(r"[\u0900-\u097F]", utterance):
-        return "hi-en-IN"
+        return matching_profile("hi")
     if re.search(r"[\u0C00-\u0C7F]", utterance):
-        return "te-en-IN"
+        return matching_profile("te")
 
     # 3. Pure English utterance detection (caller speaks English without Telugu/Hindi markers)
     tokens = set(re.findall(r"\b[a-z]+\b", lowered))
@@ -583,3 +596,4 @@ async def process_turn(
         tool_calls_requested=tool_calls,
         latency_ms=latency_ms,
     )
+
