@@ -32,7 +32,7 @@ export default async function AgentLayout({
         agent={agent}
         version={versionDetail}
       />
-      <div className="p-8">{children}</div>
+      <div className="p-4 sm:p-6 lg:p-8">{children}</div>
     </div>
   );
 }

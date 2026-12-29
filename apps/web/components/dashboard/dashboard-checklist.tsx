@@ -2,8 +2,7 @@
 
 import { CheckCircle2, Circle, ArrowRight, Bot, FileText, PhoneCall, Megaphone } from "lucide-react";
 import Link from "next/link";
-import * as React from "react";
-import { Button, Card, CardContent } from "@jkr/ui";
+import { Card, CardContent } from "@jkr/ui";
 
 interface SetupChecklistProps {
   hasAgents: boolean;
@@ -39,8 +38,8 @@ export function SetupChecklist({
     },
     {
       id: "test",
-      title: "Run a test call",
-      description: "Speak with your agent in Test Lab",
+      title: "Record a call session",
+      description: "Try a text simulation or a real phone test",
       completed: hasCalls,
       href: "/app/agents",
       actionText: "Test call",
@@ -48,8 +47,8 @@ export function SetupChecklist({
     },
     {
       id: "campaign",
-      title: "Launch a campaign",
-      description: "Upload contacts and schedule calling hours",
+      title: "Create a campaign",
+      description: "Choose an agent, contacts and calling hours",
       completed: hasCampaigns,
       href: "/app/campaigns/new",
       actionText: "New campaign",
@@ -73,14 +72,14 @@ export function SetupChecklist({
           <div>
             <div className="flex items-center gap-2">
               <span className="font-display text-sm font-semibold text-foreground">
-                Workspace Setup Checklist
+                Workspace setup
               </span>
               <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold">
                 {completedCount} of {steps.length} complete
               </span>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Complete these 4 steps to launch automated multilingual calling.
+              Track the setup items you have created. A completed item is not a provider health check.
             </p>
           </div>
 
@@ -89,7 +88,7 @@ export function SetupChecklist({
               <span>Progress</span>
               <span className="font-mono font-semibold tabular-nums text-foreground">{progressPercent}%</span>
             </div>
-            <div className="h-1.5 w-full bg-surface-raised rounded-full overflow-hidden border border-border/60">
+            <div role="progressbar" aria-label="Workspace setup" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent} className="h-2 w-full bg-surface-raised rounded-full overflow-hidden border border-border/60">
               <div
                 className="h-full bg-primary rounded-full transition-all duration-300"
                 style={{ width: `${progressPercent}%` }}

@@ -1,6 +1,6 @@
 import { agentsApi, workspacesApi } from "@jkr/sdk";
-import { Badge, buttonVariants, Card, CardContent, EmptyState } from "@jkr/ui";
-import { Bot, Plus } from "lucide-react";
+import { buttonVariants, EmptyState } from "@jkr/ui";
+import { AlertCircle, Bot, Plus } from "lucide-react";
 import { cookies } from "next/headers";
 import Link from "next/link";
 
@@ -8,67 +8,54 @@ import { getServerSession } from "@/lib/session";
 import { AgentPromptCreator } from "@/components/agent-prompt-creator";
 import { AgentCardList } from "@/components/agent-card-list";
 
-const STATUS_VARIANT: Record<string, "success" | "secondary" | "warning"> = {
-  active: "success",
-  draft: "secondary",
-  archived: "warning",
-};
-
 export default async function AgentsPage() {
   const me = await getServerSession();
   const cookieHeader = cookies().toString();
-  const workspaces = await workspacesApi.list({ cookieHeader }).catch(() => []);
-  const active = workspaces.find((w) => w.id === me?.active_workspace_id) ?? workspaces[0];
+  const workspaces = await workspacesApi.list({ cookieHeader }).catch(() => null);
+  if (workspaces === null) {
+    return <div className="p-4 sm:p-8"><EmptyState icon={AlertCircle} title="Workspace unavailable" description="Could not load your workspaces. Refresh the page to try again." /></div>;
+  }
+  const active = workspaces.find(w => w.id === me?.active_workspace_id) ?? workspaces[0];
 
   if (!active) {
     return (
-      <div className="p-8">
-        <EmptyState icon={Bot} title="No workspace yet" description="Create a workspace from the dashboard first." />
+      <div className="p-4 sm:p-8">
+        <EmptyState icon={Bot} title="No workspace yet" description="Create a workspace from the dashboard first." action={<Link href="/app/dashboard" className={buttonVariants({ variant: "default" })}>Open dashboard</Link>} />
       </div>
     );
   }
 
-  const agents = await agentsApi.list(active.id, { cookieHeader }).catch(() => []);
-
+  const agents = await agentsApi.list(active.id, { cookieHeader }).catch(() => null);
   return (
-    <div className="space-y-8 p-6 sm:p-8 max-w-7xl">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Voice AI Assistants</h1>
-        <p className="text-sm text-muted-foreground mt-1">
-          Create, train, and manage multilingual voice agents for your business calls.
-        </p>
-      </div>
+    <div className="mx-auto max-w-[1440px] space-y-6 p-4 sm:p-6 lg:p-8">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">Your agents</h1>
+          <p className="mt-1.5 text-sm text-muted-foreground">Build and test multilingual calling assistants for your business.</p>
+        </div>
+        <Link href="/app/agents/new" className={buttonVariants({ variant: "default" })}>
+          <Plus className="mr-1.5 h-4 w-4" /> Create agent
+        </Link>
+      </header>
 
-      {/* Pattern 5b: Describe to create box */}
       <AgentPromptCreator workspaceId={active.id} />
 
-      {/* Existing Agent List Section */}
-      <div className="space-y-4 pt-2">
-        <div className="flex items-center justify-between border-b border-border/40 pb-3">
-          <div>
-            <h2 className="text-lg font-bold tracking-tight text-foreground">My Voice AI Assistants</h2>
-            <p className="text-xs text-muted-foreground">Active calling assistants in this workspace</p>
-          </div>
-          <Link href="/app/agents/new" className={buttonVariants({ variant: "outline", size: "sm" })}>
-            <Plus className="mr-1 h-3.5 w-3.5" /> Manual Wizard
-          </Link>
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-xl font-semibold">Workspace agents</h2>
+          {agents && <span className="text-sm text-muted-foreground tabular-nums">{agents.length} {agents.length === 1 ? "agent" : "agents"}</span>}
         </div>
-
-      {agents.length === 0 ? (
-        <EmptyState
-          icon={Bot}
-          title="No agents yet"
-          description="Create your first agent from a persona template."
-          action={
-            <Link href="/app/agents/new" className={buttonVariants({ variant: "default" })}>
-              <Plus className="h-4 w-4" /> New agent
-            </Link>
-          }
-        />
-      ) : (
-        <AgentCardList workspaceId={active.id} initialAgents={agents} />
-      )}
-      </div>
+        {agents === null ? (
+          <EmptyState icon={AlertCircle} title="Agent list unavailable" description="Could not load your agents. Refresh the page to try again." />
+        ) : agents.length === 0 ? (
+          <EmptyState
+            icon={Bot}
+            title="No agents yet"
+            description="Create your first agent, add business knowledge, and open its Test Lab."
+            action={<Link href="/app/agents/new" className={buttonVariants({ variant: "outline" })}>Create your first agent</Link>}
+          />
+        ) : <AgentCardList workspaceId={active.id} initialAgents={agents} />}
+      </section>
     </div>
   );
 }
