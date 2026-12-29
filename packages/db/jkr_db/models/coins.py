@@ -16,6 +16,9 @@ class CoinWallet(Base, TenantMixin):
         UniqueConstraint("workspace_id", name="uq_coin_wallets_workspace_id"),
     )
 
+    trial_seconds_remaining: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reserved_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reserved_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     balance_coins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_recharged_coins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_spent_coins: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

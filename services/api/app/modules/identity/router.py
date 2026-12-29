@@ -211,6 +211,7 @@ async def verify_otp(
                 full_name=full_name,
                 password_hash=password_hash,
             )
+            await service.provision_initial_workspace(db, user, verified_new=True)
         else:
             # Login
             result = await db.execute(select(User).where(User.email == payload.email.lower()))

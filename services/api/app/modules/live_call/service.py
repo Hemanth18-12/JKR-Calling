@@ -57,7 +57,7 @@ from jkr_db.models.calls import (
 )
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
-from jkr_db.models.tools import Appointment
+from jkr_db.appointment_slots import slot_available as _slot_available
 from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
 from jkr_db.session import workspace_scoped_session
 from jkr_db.tools_engine import REAL_SIDE_EFFECT_TOOLS, ToolNotDefinedError, ToolNotEnabledError, execute_tool
@@ -411,6 +411,9 @@ async def start_live_test_call(
         write_db.add(call_session)
         await write_db.flush()
         call_session_id = call_session.id
+        from app.modules.coins.service import reserve_call
+        reserved_seconds = await reserve_call(write_db, workspace_id=workspace_id, call_id=call_session_id)
+        call_session.state = {**conversation_state, "reserved_seconds": reserved_seconds}
         write_db.add(
             CallParticipant(
                 workspace_id=workspace_id, call_session_id=call_session_id, role="agent",
@@ -452,6 +455,8 @@ async def start_live_test_call(
                 if failed_session is not None:
                     failed_session.status = "failed"
                     failed_session.end_reason = "error"
+                    from app.modules.coins.service import deduct_call_coins
+                    await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                                 "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.")
     state = {
@@ -471,6 +476,7 @@ async def start_live_test_call(
         "tts_speaker": tts_speaker,
         "tts_pace": tts_pace,
         "greeted": False,
+        "reserved_seconds": reserved_seconds,
         "recent_turns": [{"speaker": "agent", "text": greeting}],
         "agent_turns": 1,
         "next_sequence_index": 0,
@@ -480,23 +486,27 @@ async def start_live_test_call(
         "greeting_content": greeting_content,
     }
     state["objective"] = version.primary_objective
-    await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
-
     try:
+        await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
         # Use the same Twilio transport that owns our signed callbacks and state.
         # A separate Dograh workflow cannot be assumed to use JKR's agent engine.
         async with workspace_scoped_session(workspace_id) as write_db:
             dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
             if dialing_session is not None:
                 dialing_session.status = "dialing"
-        call_sid = await telephony.create_call(to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url)
+        call_sid = await telephony.create_call(
+            to=to_e164, webhook_url=webhook_url, status_callback_url=status_callback_url,
+            time_limit=reserved_seconds,
+        )
     except Exception as exc:
-        await redis.delete(_redis_key(token))
         async with workspace_scoped_session(workspace_id) as write_db:
             failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
             if failed_session is not None and failed_session.status in {"queued", "dialing"}:
                 failed_session.status = "failed"
                 failed_session.end_reason = "error"
+                from app.modules.coins.service import deduct_call_coins
+                await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
+        await redis.delete(_redis_key(token))
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Twilio call creation failed") from exc
     async with workspace_scoped_session(workspace_id) as write_db:
         dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
@@ -671,16 +681,6 @@ def _silence_closing(language_code: str) -> str:
     return "We seem to have lost your response. Thank you for your time, goodbye."
 
 
-async def _slot_available(db: AsyncSession, workspace_id: uuid.UUID, slot: datetime) -> bool:
-    # Advisory only. The booking transaction must recheck the requested slot.
-    conflict = await db.scalar(select(Appointment.id).where(
-        Appointment.workspace_id == workspace_id,
-        Appointment.status == "scheduled",
-        Appointment.scheduled_for == slot,
-    ).limit(1))
-    return conflict is None
-
-
 def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -775,7 +775,7 @@ async def _finalize_call(
     had_exchange: bool, language_code: str = FALLBACK_LANGUAGE, settings: Settings | None = None,
     provider_duration: int | None = None,
 ) -> None:
-    session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
+    session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id).with_for_update())
     call_session = session_result.scalar_one_or_none()
     if call_session is None or call_session.status in {"completed", "failed", "no_answer", "busy", "abandoned"}:
         return
@@ -851,16 +851,12 @@ async def _finalize_call(
                 quantity=call_session.duration_seconds, unit="seconds", occurred_at=now,
             )
         )
-        try:
-            from app.modules.coins.service import deduct_call_coins
-            await deduct_call_coins(
-                db,
-                workspace_id=workspace_id,
-                call_id=call_session_id,
-                duration_seconds=call_session.duration_seconds,
-            )
-        except Exception as exc:
-            logger.warning("Could not deduct coins for live call %s: %s", call_session_id, exc)
+    if call_session.duration_seconds or (getattr(call_session, "state", None) or {}).get("reserved_seconds"):
+        from app.modules.coins.service import deduct_call_coins
+        await deduct_call_coins(
+            db, workspace_id=workspace_id, call_id=call_session_id,
+            duration_seconds=call_session.duration_seconds,
+        )
 
     await db.flush()
     try:
@@ -1114,7 +1110,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
         now_ts = datetime.now(UTC)
         elapsed_s = int((now_ts - call_session.answered_at).total_seconds()) if call_session and call_session.answered_at else 0
-        if wallet.balance_coins <= elapsed_s or wallet.balance_coins <= 0:
+        if state.get("reserved_seconds", wallet.balance_coins) <= elapsed_s:
             logger.info("Balance exhausted mid-call for session %s (balance: %s, elapsed: %ss)", call_session_id, wallet.balance_coins, elapsed_s)
             reply = "Your account balance has run out. Thank you for speaking with us. Goodbye."
             force_close = True

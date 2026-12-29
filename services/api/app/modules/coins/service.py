@@ -13,7 +13,7 @@ from jkr_db.models.coins import CoinTopupRequest, CoinTransaction, CoinWallet
 from jkr_db.models.identity import User
 from jkr_db.models.tenancy import Workspace
 from jkr_db.session import get_session
-from sqlalchemy import desc, select
+from sqlalchemy import desc, event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -64,18 +64,48 @@ def _to_topup_out(topup: CoinTopupRequest, ws_name: str | None, u_email: str | N
 
 
 async def get_or_create_wallet(db: AsyncSession, *, workspace_id: uuid.UUID) -> CoinWallet:
-    res = await db.execute(select(CoinWallet).where(CoinWallet.workspace_id == workspace_id))
-    wallet = res.scalar_one_or_none()
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+
+        await db.execute(insert(CoinWallet).values(workspace_id=workspace_id).on_conflict_do_nothing(
+            index_elements=[CoinWallet.workspace_id],
+        ))
+    query = select(CoinWallet).where(CoinWallet.workspace_id == workspace_id).with_for_update()
+    wallet = await db.scalar(query.execution_options(populate_existing=True))
     if wallet is None:
-        wallet = CoinWallet(
-            workspace_id=workspace_id,
-            balance_coins=0,
-            total_recharged_coins=0,
-            total_spent_coins=0,
-        )
+        wallet = CoinWallet(workspace_id=workspace_id)
         db.add(wallet)
         await db.flush()
     return wallet
+
+
+async def grant_welcome_trial(db: AsyncSession, *, user_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
+    from sqlalchemy.dialects.postgresql import insert
+
+    wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
+    grant = insert(CoinTransaction).values(
+        user_id=user_id, workspace_id=workspace_id, amount_coins=0,
+        transaction_type="welcome_trial", reference_id=str(user_id),
+        description="120 free calling seconds", balance_after=wallet.balance_coins,
+    ).on_conflict_do_nothing().returning(CoinTransaction.id)
+    if await db.scalar(grant) is not None:
+        wallet.trial_seconds_remaining += 120
+        await db.flush()
+
+
+async def reserve_call(db: AsyncSession, *, workspace_id: uuid.UUID, call_id: uuid.UUID) -> int:
+    wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
+    if wallet.reserved_call_id == call_id:
+        return wallet.reserved_seconds
+    if wallet.reserved_call_id is not None:
+        raise HTTPException(409, "A call is already using this wallet.")
+    seconds = wallet.trial_seconds_remaining + wallet.balance_coins
+    if seconds <= 0:
+        raise HTTPException(402, "No calling seconds available.")
+    wallet.reserved_seconds = seconds
+    wallet.reserved_call_id = call_id
+    await db.flush()
+    return seconds
 
 
 async def get_wallet_balance(db: AsyncSession, *, workspace_id: uuid.UUID) -> CoinWalletOut:
@@ -83,6 +113,9 @@ async def get_wallet_balance(db: AsyncSession, *, workspace_id: uuid.UUID) -> Co
     return CoinWalletOut(
         workspace_id=wallet.workspace_id,
         balance_coins=wallet.balance_coins,
+        trial_seconds_remaining=wallet.trial_seconds_remaining,
+        reserved_seconds=wallet.reserved_seconds,
+        available_seconds=0 if wallet.reserved_call_id else wallet.balance_coins + wallet.trial_seconds_remaining,
         total_recharged_coins=wallet.total_recharged_coins,
         total_spent_coins=wallet.total_spent_coins,
     )
@@ -90,13 +123,13 @@ async def get_wallet_balance(db: AsyncSession, *, workspace_id: uuid.UUID) -> Co
 
 async def check_call_allowed(db: AsyncSession, *, workspace_id: uuid.UUID) -> tuple[bool, int, str]:
     wallet = await get_or_create_wallet(db, workspace_id=workspace_id)
-    if wallet.balance_coins <= 0:
+    if wallet.reserved_call_id or wallet.balance_coins + wallet.trial_seconds_remaining <= 0:
         return (
             False,
             wallet.balance_coins,
             "Insufficient coin balance. Your balance is 0 coins. Please top up your wallet to make calls (1 coin = 1 second of AI talk time).",
         )
-    return True, wallet.balance_coins, ""
+    return True, wallet.balance_coins + wallet.trial_seconds_remaining, ""
 
 
 async def create_topup_request(
@@ -113,6 +146,10 @@ async def create_topup_request(
             f"Invalid tier_id '{payload.tier_id}'. Valid options: {[t.id for t in COIN_TIERS]}",
         )
 
+    utr_clean = (payload.utr_reference or "").strip()
+    if len(utr_clean) < 4:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A valid payment reference is required.")
+
     # Duplicate prevention: Check if identical pending request was created in the last 10 minutes
     from datetime import timedelta
     ten_mins_ago = datetime.now(UTC) - timedelta(minutes=10)
@@ -124,6 +161,7 @@ async def create_topup_request(
             CoinTopupRequest.workspace_id == workspace_id,
             CoinTopupRequest.user_id == user_id,
             CoinTopupRequest.tier_id == tier.id,
+            func.lower(func.trim(CoinTopupRequest.utr_reference)) == utr_clean.lower(),
             CoinTopupRequest.status == "pending",
             CoinTopupRequest.created_at >= ten_mins_ago,
         )
@@ -146,13 +184,6 @@ async def create_topup_request(
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "Invalid screenshot base64 encoding."
         ) from exc
-
-    utr_clean = (payload.utr_reference or "").strip()
-    if not utr_clean or len(utr_clean) < 4:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "UTR / UPI Transaction ID is required to verify your payment (minimum 4 characters).",
-        )
 
     req_id = uuid.uuid4()
     req_code = generate_short_request_code(req_id)
@@ -193,11 +224,15 @@ async def create_topup_request(
                     topup_id=t_id,
                     settings=get_settings(),
                 )
-                await bg_db.commit()
         except Exception as alert_err:
-            logger.error("Background WhatsApp alert dispatch error for topup %s: %s", t_id, alert_err)
+            logger.error("Background WhatsApp alert dispatch error for topup %s: %s", t_id, type(alert_err).__name__)
 
-    asyncio.create_task(_bg_dispatch_alert(topup.id))
+    # A separate session cannot see the request until this transaction
+    # commits. A failed transaction must never send an approval prompt.
+    def after_commit(_session):
+        asyncio.create_task(_bg_dispatch_alert(req_id))
+
+    event.listen(db.sync_session, "after_commit", after_commit, once=True)
 
     return _to_topup_out(topup, ws_name, u_email)
 
@@ -311,6 +346,8 @@ async def admin_approve_topup(
         .join(Workspace, Workspace.id == CoinTopupRequest.workspace_id)
         .join(User, User.id == CoinTopupRequest.user_id)
         .where(CoinTopupRequest.id == request_id)
+        .with_for_update(of=CoinTopupRequest)
+        .execution_options(populate_existing=True)
     )
     row = res.first()
     if row is None:
@@ -322,6 +359,20 @@ async def admin_approve_topup(
             status.HTTP_400_BAD_REQUEST,
             f"Cannot approve request with status '{topup.status}'. Only pending requests can be approved.",
         )
+
+    reference = (topup.utr_reference or "").strip().lower()
+    if len(reference) < 4 or topup.total_coins <= 0:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Invalid payment reference or amount.")
+    if db.get_bind().dialect.name == "postgresql":
+        # Serialize approvals across workspaces for the same payment, even
+        # when two distinct request IDs were submitted concurrently.
+        await db.execute(select(func.pg_advisory_xact_lock(func.hashtext("topup:" + reference))))
+    duplicate = await db.scalar(select(CoinTopupRequest.id).where(
+        CoinTopupRequest.status == "approved",
+        func.lower(func.trim(CoinTopupRequest.utr_reference)) == reference,
+    ).limit(1))
+    if duplicate is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Payment reference already credited.")
 
     wallet = await get_or_create_wallet(db, workspace_id=topup.workspace_id)
     wallet.balance_coins += topup.total_coins
@@ -362,6 +413,8 @@ async def admin_reject_topup(
         .join(Workspace, Workspace.id == CoinTopupRequest.workspace_id)
         .join(User, User.id == CoinTopupRequest.user_id)
         .where(CoinTopupRequest.id == request_id)
+        .with_for_update(of=CoinTopupRequest)
+        .execution_options(populate_existing=True)
     )
     row = res.first()
     if row is None:
@@ -403,7 +456,7 @@ async def resend_admin_notification(
         return ResendNotificationResponse(
             success=True,
             notification_status=status_str,
-            message=f"Notification dispatched successfully to {settings.admin_notify_whatsapp} & admin email.",
+            message=f"Notification status is {status_str}.",
         )
     else:
         return ResendNotificationResponse(
@@ -436,11 +489,19 @@ async def deduct_call_coins(
         # Already charged — return current balance without charging twice
         return wallet.balance_coins
 
+    if wallet.reserved_call_id == call_id:
+        coins_to_deduct = min(coins_to_deduct, wallet.reserved_seconds)
+        wallet.reserved_call_id = None
+        wallet.reserved_seconds = 0
+    elif wallet.reserved_call_id is not None:
+        raise HTTPException(409, "Wallet reserved by another call.")
     if coins_to_deduct == 0:
         return wallet.balance_coins
 
-    # 2. Charge strictly from customer pickup to hangup (never let balance go negative)
-    wallet.balance_coins = max(0, wallet.balance_coins - coins_to_deduct)
+    trial_used = min(wallet.trial_seconds_remaining, coins_to_deduct)
+    wallet.trial_seconds_remaining -= trial_used
+    coins_to_deduct = min(wallet.balance_coins, coins_to_deduct - trial_used)
+    wallet.balance_coins -= coins_to_deduct
     wallet.total_spent_coins += coins_to_deduct
 
     tx = CoinTransaction(
@@ -449,7 +510,7 @@ async def deduct_call_coins(
         amount_coins=-coins_to_deduct,
         transaction_type="call_deduction",
         reference_id=str(call_id),
-        description=f"Call usage: {duration_seconds}s connected AI conversation ({coins_to_deduct} coins)",
+        description=f"Call usage: {duration_seconds}s connected AI conversation ({trial_used} trial seconds, {coins_to_deduct} coins)",
         balance_after=wallet.balance_coins,
     )
     db.add(tx)
@@ -480,7 +541,7 @@ async def reconcile_stuck_calls(
     if workspace_id is not None:
         query = query.where(CallSession.workspace_id == workspace_id)
 
-    res = await db.execute(query)
+    res = await db.execute(query.with_for_update(skip_locked=True))
     stuck_calls = res.scalars().all()
     reconciled: list[dict[str, Any]] = []
 
@@ -501,13 +562,10 @@ async def reconcile_stuck_calls(
             elapsed = int((now - cs.answered_at).total_seconds())
             cs.duration_seconds = min(300, max(0, elapsed))
 
-            # Deduct coins idempotently
-            await deduct_call_coins(
-                db,
-                workspace_id=cs.workspace_id,
-                call_id=cs.id,
-                duration_seconds=cs.duration_seconds,
-            )
+        # Zero-duration calls also need to release reservations.
+        await deduct_call_coins(
+            db, workspace_id=cs.workspace_id, call_id=cs.id, duration_seconds=cs.duration_seconds,
+        )
 
         reconciled.append({
             "call_id": str(cs.id),
