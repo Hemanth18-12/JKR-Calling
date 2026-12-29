@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
+from fastapi import Request, APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -175,3 +175,20 @@ async def download_appointment_ics(
         },
     )
 
+
+
+@router.post("/appointments/whatsapp/status/{workspace_id}/{task_id}", status_code=204)
+async def whatsapp_delivery_status(
+    workspace_id: uuid.UUID, task_id: uuid.UUID, request: Request, settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.live_providers.twilio_telephony import validate_twilio_signature
+    from app.modules.operations.whatsapp import status_url, update_delivery
+
+    form = {key: str(value) for key, value in (await request.form()).items()}
+    if not settings.twilio_auth_token or not validate_twilio_signature(
+        auth_token=settings.twilio_auth_token, url=status_url(settings, workspace_id, task_id),
+        params=form, signature=request.headers.get("X-Twilio-Signature", ""),
+    ):
+        raise HTTPException(403, "Invalid Twilio signature")
+    await update_delivery(workspace_id, task_id, form.get("MessageSid", ""), form.get("MessageStatus", ""))
+    return Response(status_code=204)

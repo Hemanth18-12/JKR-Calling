@@ -25,7 +25,9 @@ logger = logging.getLogger("jkr.coins.whatsapp")
 
 
 def _get_signing_key(settings: Settings) -> bytes:
-    key_str = settings.whatsapp_webhook_secret or settings.credentials_encryption_key or settings.session_secret or "jkr_fallback_signing_secret"
+    key_str = settings.whatsapp_webhook_secret or settings.credentials_encryption_key or settings.session_secret
+    if not key_str or (settings.app_env == "production" and key_str.startswith("change_me_")):
+        raise ValueError("Screenshot signing requires a configured secret")
     return key_str.encode("utf-8")
 
 
@@ -57,7 +59,7 @@ def verify_signed_screenshot_token(token: str) -> tuple[bool, uuid.UUID | None, 
             return False, None, "Invalid token signature"
         return True, uuid.UUID(req_id_str), ""
     except Exception as exc:
-        return False, None, f"Token validation error: {exc}"
+        return False, None, f"Token validation error: {type(exc).__name__}"
 
 
 def normalize_phone_number(phone: str) -> str:
@@ -90,7 +92,9 @@ def verify_meta_signature(raw_body: bytes, signature_header: str, app_secret: st
     """Validates the X-Hub-Signature-256 header on inbound Meta WhatsApp Cloud API webhooks."""
     if not app_secret or not signature_header:
         return False
-    clean_sig = signature_header.replace("sha256=", "").strip()
+    if not signature_header.startswith("sha256="):
+        return False
+    clean_sig = signature_header.removeprefix("sha256=")
     computed = hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(clean_sig, computed)
 
@@ -150,8 +154,8 @@ async def send_whatsapp_admin_alert(
         f"• Coins to Credit: *{topup.total_coins} coins*\n"
         f"• UTR / Reference: *{utr_str}*\n"
         f"• Submitted: {time_str}\n\n"
-        f"👉 *To Approve:* Reply `APPROVE {topup.request_code}` (or `YES` / `1`)\n"
-        f"👉 *To Reject:* Reply `REJECT {topup.request_code} <reason>` (or `NO <reason>` / `2`)"
+        f"👉 *To Approve:* Reply `APPROVE {topup.request_code}`\n"
+        f"👉 *To Reject:* Reply `REJECT {topup.request_code} <reason>`"
     )
 
     whatsapp_sent = False
@@ -190,13 +194,13 @@ async def send_whatsapp_admin_alert(
                     res_json = resp.json()
                     message_sid = res_json.get("sid")
                     whatsapp_sent = True
-                    logger.info("WhatsApp topup alert sent via Twilio SID: %s to %s", message_sid, admin_whatsapp)
+                    logger.info("WhatsApp topup alert accepted via Twilio")
                 else:
-                    whatsapp_error = f"Twilio HTTP {resp.status_code}: {resp.text[:200]}"
+                    whatsapp_error = f"Twilio HTTP {resp.status_code}"
                     logger.warning("Twilio WhatsApp alert failed: %s", whatsapp_error)
         except Exception as exc:
-            whatsapp_error = f"Twilio dispatch exception: {exc}"
-            logger.error("Twilio WhatsApp error: %s", exc)
+            whatsapp_error = f"Twilio dispatch exception: {type(exc).__name__}"
+            logger.error("Twilio WhatsApp error: %s", type(exc).__name__)
 
     # 2. Dispatch via Meta WhatsApp Cloud API
     elif provider == "meta" and settings.meta_whatsapp_phone_number_id and settings.meta_whatsapp_access_token:
@@ -223,28 +227,23 @@ async def send_whatsapp_admin_alert(
                     res_json = resp.json()
                     message_sid = (res_json.get("messages") or [{}])[0].get("id")
                     whatsapp_sent = True
-                    logger.info("WhatsApp topup alert sent via Meta WABA ID: %s", message_sid)
+                    logger.info("WhatsApp topup alert accepted via Meta")
                 else:
-                    whatsapp_error = f"Meta HTTP {resp.status_code}: {resp.text[:200]}"
+                    whatsapp_error = f"Meta HTTP {resp.status_code}"
                     logger.warning("Meta WhatsApp alert failed: %s", whatsapp_error)
         except Exception as exc:
-            whatsapp_error = f"Meta dispatch exception: {exc}"
-            logger.error("Meta WhatsApp error: %s", exc)
+            whatsapp_error = f"Meta dispatch exception: {type(exc).__name__}"
+            logger.error("Meta WhatsApp error: %s", type(exc).__name__)
 
-    # 3. Mock / Local / Test Mode
-    else:
+    elif provider == "mock":
         whatsapp_sent = True
         message_sid = f"mock-wa-{uuid.uuid4().hex[:12]}"
-        logger.info(
-            "[MOCK WHATSAPP ALERT] Sent to %s: Code=%s, Amount=Rs.%s, Media=%s",
-            admin_whatsapp,
-            topup.request_code,
-            topup.price_inr,
-            signed_img_url,
-        )
+        logger.info("Simulated admin notification")
+    else:
+        whatsapp_error = "WhatsApp provider is not configured"
 
     # 4. Email Backup Alert via Brevo / Resend to platform admin
-    email_sent = await _send_email_admin_backup(
+    email_sent = provider != "mock" and await _send_email_admin_backup(
         topup=topup,
         ws_name=ws_name,
         user_email=user_email,
@@ -254,7 +253,9 @@ async def send_whatsapp_admin_alert(
     )
 
     # Update database record status
-    topup.notification_status = "sent" if whatsapp_sent else ("fallback_email_sent" if email_sent else "failed")
+    topup.notification_status = "simulated" if provider == "mock" else (
+        "sent" if whatsapp_sent else ("fallback_email_sent" if email_sent else "failed")
+    )
     topup.notify_error = whatsapp_error
     topup.whatsapp_message_sid = message_sid
     await db.flush()
@@ -279,8 +280,11 @@ async def _send_email_admin_backup(
     admin_dest = "jkrcalling4@gmail.com"
 
     if not brevo_key:
-        logger.info("[MOCK EMAIL ALERT] Brevo key not set; simulated email alert to %s", admin_dest)
-        return True
+        return False
+    from html import escape
+    ws_name = escape(ws_name)
+    user_email = escape(user_email)
+    user_display = escape(user_display)
 
     html_content = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
@@ -293,7 +297,7 @@ async def _send_email_admin_backup(
             <tr><td style="padding: 8px 0; color: #64748b;"><strong>Tier:</strong></td><td style="padding: 8px 0; color: #0f172a;">{topup.tier_id}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;"><strong>Amount:</strong></td><td style="padding: 8px 0; font-size: 16px; font-weight: bold; color: #16a34a;">₹{topup.price_inr}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;"><strong>Coins to Credit:</strong></td><td style="padding: 8px 0; font-weight: bold; color: #4f46e5;">{topup.total_coins} coins</td></tr>
-            <tr><td style="padding: 8px 0; color: #64748b;"><strong>UTR Reference:</strong></td><td style="padding: 8px 0; color: #0f172a;">{topup.utr_reference or 'None'}</td></tr>
+            <tr><td style="padding: 8px 0; color: #64748b;"><strong>UTR Reference:</strong></td><td style="padding: 8px 0; color: #0f172a;">{escape(topup.utr_reference or 'None')}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;"><strong>Submitted:</strong></td><td style="padding: 8px 0; color: #0f172a;">{time_str}</td></tr>
         </table>
         <div style="margin: 20px 0; text-align: center;">
@@ -321,7 +325,7 @@ async def _send_email_admin_backup(
             resp = await client.post(url, json=payload, headers=headers)
             return resp.status_code in (200, 201)
     except Exception as exc:
-        logger.warning("Brevo admin notification email error: %s", exc)
+        logger.warning("Brevo admin notification email error: %s", type(exc).__name__)
         return False
 
 
@@ -334,63 +338,20 @@ async def process_inbound_whatsapp_webhook(
     button_payload: str | None = None,
 ) -> tuple[int, str]:
     """Processes incoming WhatsApp replies from the admin, executing approvals or rejections idempotently."""
-    clean_sender = normalize_phone_number(from_phone)
-    admin_phone = normalize_phone_number(settings.admin_notify_whatsapp)
 
-    # 1. Enforce strict admin-only security gate
-    if clean_sender != admin_phone:
-        logger.warning(
-            "[SECURITY GATE] Blocked unauthorized WhatsApp inbound from %s (Expected admin: %s). Message: %s",
-            clean_sender,
-            admin_phone,
-            message_text[:100],
-        )
+    if not is_admin_sender(from_phone, settings):
+        logger.warning("Blocked unauthorized WhatsApp admin command")
         return 200, "Sender not authorized for platform administration."
 
+    # Require a named request. Replaying a generic YES must never approve
+    # a different pending payment.
     text = (button_payload or message_text).strip()
-    logger.info("Processing authorized admin WhatsApp command from %s: '%s'", clean_sender, text)
-
-    # 2. Parse command and request code
-    # Patterns:
-    # "APPROVE TP-4821", "APPROVE TP4821", "YES", "1", "APPROVE"
-    # "REJECT TP-4821 Invalid UTR", "NO reason", "2 reason"
-    parts = text.split()
-    if not parts:
-        return 200, "Empty message received."
-
-    first_word = parts[0].upper()
-    action = None
-    target_code = None
-    reason = None
-
-    if first_word in ("APPROVE", "YES", "1", "CONFIRM", "OK"):
-        action = "approve"
-        if len(parts) > 1 and parts[1].upper().startswith("TP"):
-            target_code = parts[1].upper()
-    elif first_word in ("REJECT", "NO", "2", "DENY", "CANCEL"):
-        action = "reject"
-        if len(parts) > 1 and parts[1].upper().startswith("TP"):
-            target_code = parts[1].upper()
-            reason = " ".join(parts[2:]) if len(parts) > 2 else "Rejected by admin via WhatsApp"
-        else:
-            reason = " ".join(parts[1:]) if len(parts) > 1 else "Rejected by admin via WhatsApp"
-    else:
-        # Check if message contains TP-XXXX anywhere
-        match = re.search(r"TP-[0-9A-F]{4,8}", text, re.IGNORECASE)
-        if match:
-            target_code = match.group(0).upper()
-            if "APPROVE" in text.upper():
-                action = "approve"
-            elif "REJECT" in text.upper():
-                action = "reject"
-
-    if not action:
-        help_msg = (
-            "ℹ️ Unrecognized command. Reply:\n"
-            "• `APPROVE TP-XXXX` (or `YES`)\n"
-            "• `REJECT TP-XXXX <reason>` (or `NO <reason>`)"
-        )
-        return 200, help_msg
+    match = re.fullmatch(r"(APPROVE|REJECT)\s+(TP-[0-9A-F]{4,8})(?:\s+(.+))?", text, re.I)
+    if not match or (match[1].upper() == "APPROVE" and match[3]):
+        return 200, "Reply APPROVE TP-XXXX or REJECT TP-XXXX with an optional reason."
+    action = match[1].lower()
+    target_code = match[2].upper()
+    reason = match[3]
 
     # 3. Find topup request
     query = (
@@ -399,11 +360,7 @@ async def process_inbound_whatsapp_webhook(
         .join(User, User.id == CoinTopupRequest.user_id)
     )
 
-    if target_code:
-        query = query.where(CoinTopupRequest.request_code == target_code)
-    else:
-        # If code not specified, pick the latest pending request
-        query = query.where(CoinTopupRequest.status == "pending").order_by(desc(CoinTopupRequest.created_at)).limit(1)
+    query = query.where(CoinTopupRequest.request_code == target_code)
 
     res = await db.execute(query)
     row = res.first()
@@ -416,9 +373,11 @@ async def process_inbound_whatsapp_webhook(
 
     # 4. Find super admin user ID for audit assignment
     admin_user_res = await db.execute(
-        select(User.id).where(User.email == "jkrcalling4@gmail.com")
+        select(User.id).where(User.email == "jkrcalling4@gmail.com", User.is_platform_super_admin, User.is_active)
     )
-    admin_user_id = admin_user_res.scalar_one_or_none() or topup.user_id
+    admin_user_id = admin_user_res.scalar_one_or_none()
+    if admin_user_id is None:
+        return 200, "An active platform administrator is required."
 
     # 5. Execute Action
     from app.modules.coins import service as coin_service
@@ -436,7 +395,7 @@ async def process_inbound_whatsapp_webhook(
             db,
             request_id=topup.id,
             reviewer_id=admin_user_id,
-            notes=f"Approved via WhatsApp by {clean_sender}",
+            notes="Approved via WhatsApp",
         )
         topup.approved_via = "whatsapp"
         await db.flush()
@@ -458,7 +417,7 @@ async def process_inbound_whatsapp_webhook(
             f"✅ *Approved {topup.request_code}*\n"
             f"🪙 *{topup.total_coins} coins* credited to *{ws_name}* (₹{topup.price_inr}).\n"
             f"💰 New Wallet Balance: *{wallet_out.balance_coins} coins*.\n"
-            f"User ({user_email}) has been notified."
+
         )
         logger.info("Successfully approved topup %s via WhatsApp", topup.request_code)
         return 200, reply
@@ -490,7 +449,7 @@ async def process_inbound_whatsapp_webhook(
             f"❌ *Rejected {topup.request_code}*\n"
             f"Workspace: *{ws_name}*\n"
             f"Reason: {reason or 'Payment verification failed'}.\n"
-            f"User ({user_email}) has been notified."
+
         )
         logger.info("Successfully rejected topup %s via WhatsApp", topup.request_code)
         return 200, reply
@@ -515,6 +474,9 @@ async def _notify_user_resolution(
 
     if not brevo_key or not user_email:
         return
+    from html import escape
+    workspace_name = escape(workspace_name)
+    reason = escape(reason or "")
 
     subject = (
         f"🪙 Coins Credited: Your top-up for {workspace_name} is approved!"
@@ -556,4 +518,4 @@ async def _notify_user_resolution(
         async with httpx.AsyncClient(timeout=8.0) as client:
             await client.post(url, json=payload, headers=headers)
     except Exception as exc:
-        logger.warning("Failed to send user resolution email: %s", exc)
+        logger.warning("Failed to send user resolution email: %s", type(exc).__name__)

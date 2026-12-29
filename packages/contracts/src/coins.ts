@@ -21,6 +21,9 @@ export const COIN_TIERS: CoinTier[] = [
 export const CoinWalletOutSchema = z.object({
   workspace_id: z.string().uuid(),
   balance_coins: z.number().int(),
+  trial_seconds_remaining: z.number().int().min(0).max(120),
+  reserved_seconds: z.number().int().nonnegative(),
+  available_seconds: z.number().int().nonnegative(),
   total_recharged_coins: z.number().int(),
   total_spent_coins: z.number().int(),
 });

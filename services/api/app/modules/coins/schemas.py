@@ -25,6 +25,9 @@ COIN_TIERS: list[CoinTier] = [
 class CoinWalletOut(BaseModel):
     workspace_id: uuid.UUID
     balance_coins: int
+    trial_seconds_remaining: int
+    reserved_seconds: int
+    available_seconds: int
     total_recharged_coins: int
     total_spent_coins: int
 

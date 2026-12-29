@@ -389,6 +389,8 @@ async def process_known_transcript_turn(
     )
 
     if call_session is not None:
+        if redis_state.get("reserved_seconds"):
+            result.state["reserved_seconds"] = redis_state["reserved_seconds"]
         call_session.state = result.state
 
     if result.state.get("language"):

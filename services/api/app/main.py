@@ -64,7 +64,16 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Ensure voice-worker is running in background if on localhost/Render container
     asyncio.create_task(ensure_voice_worker_running(settings))
 
-    yield
+    worker = None
+    if settings.appointment_whatsapp_enabled:
+        from app.modules.operations.whatsapp import run
+        worker = asyncio.create_task(run(settings))
+    try:
+        yield
+    finally:
+        if worker:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
     event_loop_lag_monitor.stop()
     stop_voice_worker()
 
@@ -240,7 +249,7 @@ app.include_router(internal_tools_router)
 @app.api_route("/webhooks/whatsapp", methods=["GET", "POST"])
 async def root_whatsapp_webhook(request: Request):
     """Mounts WhatsApp webhook at root level /webhooks/whatsapp for standard provider webhook URLs."""
-    from app.db import platform_db
+    from jkr_db.session import get_session
     from app.modules.coins.router import whatsapp_webhook, whatsapp_webhook_verification
 
     if request.method == "GET":
@@ -250,6 +259,6 @@ async def root_whatsapp_webhook(request: Request):
             hub_verify_token=request.query_params.get("hub.verify_token"),
             hub_challenge=request.query_params.get("hub.challenge"),
         )
-    async for db in platform_db():
+    async with get_session() as db:
         return await whatsapp_webhook(request, db=db)
 

@@ -68,7 +68,8 @@ def test_template_sees_workspace_local_date_and_time(monkeypatch, appointment, w
     assert msg["content_sid"] == _SID
     assert msg["content_variables"] == {
         "1": "Example Practice", "2": "04-01-2027", "3": "02:00 AM IST",
-        "4": "Clinic Reception",
+        "4": "Clinic Reception", "5": str(appointment.id), "6": "Customer",
+        "7": "Reply to this message to reschedule.",
     }
     assert "04-01-2027" in msg["body"] and "02:00 AM IST" in msg["body"]
 
@@ -263,3 +264,35 @@ async def test_followup_missing_booked_slot_never_sends(monkeypatch, appointment
                                        follow_up_task=task, category="appointment_booked")
     assert task.status == "failed"
     send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_retries_only_twice_and_includes_callback(twilio, monkeypatch):
+    monkeypatch.setattr(tools_engine.asyncio, "sleep", AsyncMock())
+    twilio.side_effect = [_response(429), _response(429), _response(201, sid="SMfake", status="delivered")]
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test", content_sid=_SID,
+        callback_url="https://example.test/status",
+    )
+    assert result == ("delivered", "SMfake", None)
+    assert twilio.await_count == 3
+    assert twilio.await_args.kwargs["data"]["StatusCallback"] == "https://example.test/status"
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_timeout_does_not_retry(twilio):
+    twilio.side_effect = httpx.ReadTimeout("timeout")
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test", content_sid=_SID,
+    )
+    assert result[0] == "failed"
+    assert twilio.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_invalid_destination_never_sent(twilio):
+    result = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="123", body="Test", content_sid=_SID,
+    )
+    assert result[0] == "failed"
+    twilio.assert_not_awaited()

@@ -40,6 +40,8 @@ def parse_confirmed_slot(date_text: str, time_text: str, *, timezone: str, now: 
             raise ValueError("An exact appointment time is required")
         hour, minute = int(match[1]), int(match[2])
     slot = datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone)
+    if slot.utcoffset() != slot.replace(fold=1).utcoffset():
+        raise ValueError("Ambiguous or nonexistent local time")
     if slot <= current:
         raise ValueError("Appointment must be in the future")
     return slot
