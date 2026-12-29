@@ -115,6 +115,12 @@ export const CallDetail = z.object({
       notes: z.string().nullable(),
     })
     .nullable(),
+  is_mock: z.boolean().optional(),
+  end_reason: z.string().nullable().optional(),
+  audio_input_diagnostics: z.array(z.object({
+    status: z.string(),
+    recorded_at: z.string(),
+  })).optional(),
   recording_url: z.string().nullable().optional(),
   transcript_url: z.string().nullable().optional(),
 });
@@ -127,4 +133,3 @@ export const SupervisorActionOut = z.object({
   detail: z.record(z.unknown()).nullable().optional(),
 });
 export type SupervisorActionOut = z.infer<typeof SupervisorActionOut>;
-

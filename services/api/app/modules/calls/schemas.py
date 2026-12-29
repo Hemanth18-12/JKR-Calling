@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TestCallCreate(BaseModel):
@@ -90,6 +90,11 @@ class CallListItem(BaseModel):
     campaign_id: uuid.UUID | None = None
 
 
+class AudioInputDiagnosticOut(BaseModel):
+    status: str
+    recorded_at: datetime
+
+
 class CallDetail(BaseModel):
     call_id: uuid.UUID
     status: str
@@ -104,6 +109,9 @@ class CallDetail(BaseModel):
     interruptions: list[InterruptionEventOut]
     latency_metrics: list[CallLatencyMetricOut]
     outcome: CallOutcomeOut | None
+    is_mock: bool = False
+    end_reason: str | None = None
+    audio_input_diagnostics: list[AudioInputDiagnosticOut] = Field(default_factory=list)
     recording_url: str | None = None
     transcript_url: str | None = None
 
@@ -131,4 +139,3 @@ class SupervisorActionOut(BaseModel):
     status: str
     action: str | None = None
     detail: dict | None = None
-

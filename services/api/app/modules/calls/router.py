@@ -16,6 +16,7 @@ from app.config import Settings, get_settings
 from app.deps import AuthContext, require_permission, workspace_db_for
 from app.modules.calls import service
 from app.modules.calls.schemas import (
+    AudioInputDiagnosticOut,
     BargeCreate,
     CallDetail,
     CallLatencyMetricOut,
@@ -140,7 +141,16 @@ async def get_call(
             if data["outcome"]
             else None
         ),
-        recording_url=f"/api/v1/calls/{cs.id}/recording",
+        is_mock=cs.is_mock,
+        end_reason=cs.end_reason,
+        audio_input_diagnostics=[
+            AudioInputDiagnosticOut(
+                status=str(event.payload.get("status", "unknown")),
+                recorded_at=event.created_at,
+            )
+            for event in data.get("audio_input_events", [])
+        ],
+        recording_url=f"/api/v1/calls/{cs.id}/recording" if data.get("has_recording") and not cs.is_mock else None,
         transcript_url=f"/api/v1/calls/{cs.id}/transcript",
     )
 
@@ -149,12 +159,20 @@ async def get_call(
 async def get_call_recording_endpoint(
     call_id: uuid.UUID,
     auth: AuthContext = Depends(require_permission("calls:view")),
+    db: AsyncSession = Depends(workspace_db_for("calls:view")),
 ) -> Response:
-    from jkr_db.storage import generate_synthesized_call_audio, get_call_recording
+    from jkr_db.storage import get_call_recording
 
-    audio_bytes = get_call_recording(workspace_id=auth.workspace_id, call_id=call_id)
-    if audio_bytes is None:
-        audio_bytes = generate_synthesized_call_audio(duration_seconds=12)
+    data = await service.get_call_detail(db, workspace_id=auth.workspace_id, call_id=call_id)
+    # Never present synthetic mock tones as a customer recording.
+    if data["call_session"].is_mock or not data.get("has_recording"):
+        raise HTTPException(status_code=404, detail="Real call recording is unavailable")
+    try:
+        audio_bytes = await asyncio.to_thread(get_call_recording, workspace_id=auth.workspace_id, call_id=call_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Recording storage is unavailable") from exc
+    if not audio_bytes:
+        raise HTTPException(status_code=404, detail="Call recording is unavailable")
 
     return Response(
         content=audio_bytes,
@@ -162,7 +180,7 @@ async def get_call_recording_endpoint(
         headers={
             "Content-Type": "audio/wav",
             "Content-Disposition": f'inline; filename="recording-{call_id}.wav"',
-            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-store",
             "Content-Length": str(len(audio_bytes)),
         },
     )
@@ -373,4 +391,3 @@ async def terminate_call(
         action="terminate",
         detail=result,
     )
-
