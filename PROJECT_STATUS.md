@@ -56,7 +56,7 @@ Provider references include [Twilio Record](https://www.twilio.com/docs/voice/tw
 
 ## Account 2 handoff to Account 3
 
-Branch `phase/backend-integrations-v2` stacked on [voice PR 24](https://github.com/Hemanth18-12/JKR-Calling/pull/24) at `4abfda0`. Commits `e78e6ca` wallet and reservation, `cb60bff` calendar, `76311f0` WhatsApp, `d08fbc0` payment and registration safeguards, `4d67960` Firebase fixtures. Changes span API identity, coins, live calls, operations, DB tools and pipeline, TS contracts and tests. See `git diff --name-only 4abfda0 HEAD`.
+[Draft PR 25](https://github.com/Hemanth18-12/JKR-Calling/pull/25) on branch `phase/backend-integrations-v2` stacked on [voice PR 24](https://github.com/Hemanth18-12/JKR-Calling/pull/24) at `4abfda0`. Commits `e78e6ca` wallet and reservation, `cb60bff` calendar, `76311f0` WhatsApp, `d08fbc0` payment and registration safeguards, `4d67960` Firebase fixtures. Changes span API identity, coins, live calls, operations, DB tools and pipeline, TS contracts and tests. See `git diff --name-only 4abfda0 HEAD`.
 
 Migration `b71c8200ad14` adds wallet counters, a reservation ID, balance checks and a unique welcome ledger index. Existing wallets retain paid balances and start with zero trial seconds. Only verified new Google and OTP signup paths grant 120 seconds. Trial usage precedes paid usage. A live call reserves all available seconds exclusively until settlement. Twilio receives a time limit. Zero-duration calls release the hold. Reconciliation is available for missing callbacks.
 
