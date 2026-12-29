@@ -123,6 +123,7 @@ async def test_timeout_marks_failure_without_another_provider_call(monkeypatch):
     result = await dispatch(redis)
     assert "<Hangup/>" in result and "technical issue" in result
     assert json.loads(redis.data[service._redis_key(TOKEN)])["audio_failure_seen"] is True
+    assert json.loads(redis.data[service._redis_key(TOKEN)])["deferred_processing_failed"] is True
 
 
 async def test_poll_expires_if_worker_disappeared(monkeypatch):
@@ -232,3 +233,89 @@ async def test_provider_terminal_marker_prevents_processing(monkeypatch):
     monkeypatch.setattr(service, "handle_recording_webhook", unexpected)
     assert "<Hangup/>" in await dispatch(redis)
     assert await service._call_has_ended(redis, TOKEN)
+
+
+async def test_provider_ended_marker_wins_over_cached_recording_reply():
+    redis = FakeRedis()
+    turn_id = record_turns._turn_id(FORM, {}, grace=False)
+    redis.data[record_turns._job_key(TOKEN, turn_id)] = json.dumps({"twiml": "<Response><Record/></Response>"})
+    redis.data[service._ended_redis_key(TOKEN)] = "1"
+    result = await poll(redis)
+    assert "<Hangup/>" in result and "<Record" not in result
+
+
+async def test_normal_finalize_deleting_session_can_still_deliver_cached_closing_line():
+    redis = FakeRedis()
+    turn_id = record_turns._turn_id(FORM, {}, grace=False)
+    response = "<Response><Say>Goodbye</Say><Hangup/></Response>"
+    redis.data[record_turns._job_key(TOKEN, turn_id)] = json.dumps({"twiml": response})
+    del redis.data[service._redis_key(TOKEN)]
+    assert await poll(redis) == response
+
+
+async def test_recording_turn_persists_customer_speech_and_replies(monkeypatch):
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    import uuid
+    from jkr_db.models.calls import CallEvent, CallTurn
+    workspace_id, call_id = uuid.uuid4(), uuid.uuid4()
+    redis = FakeRedis()
+    redis.data[service._redis_key(TOKEN)] = json.dumps({
+        "workspace_id": str(workspace_id), "call_session_id": str(call_id),
+        "language_code": "te-IN", "next_sequence_index": 1,
+        "recent_turns": [{"speaker": "agent", "text": "నమస్కారం"}],
+        "agent_turns": 1,
+    })
+    session = SimpleNamespace(status="in_progress", state={}, agent_id=uuid.uuid4(), answered_at=datetime.now(UTC))
+    captured = []
+    class Result:
+        def scalar_one_or_none(self):
+            return session
+    class DB:
+        async def execute(self, _query):
+            return Result()
+        def add(self, obj):
+            captured.append(obj)
+    @asynccontextmanager
+    async def scoped(_workspace_id):
+        yield DB()
+    async def fetch(**kwargs):
+        return b"fake phone audio"
+    def prepare(audio_bytes):
+        assert audio_bytes == b"fake phone audio"
+        return b"normalized speech", 100.0
+    class STT:
+        def __init__(self, **kwargs):
+            pass
+        async def transcribe(self, **kwargs):
+            assert kwargs["audio_bytes"] == b"normalized speech" and kwargs["language_code"] == "te-IN"
+            return SimpleNamespace(text="అవును, interested", detected_language_code="te-IN", language_probability=0.99)
+    async def engine(*args, **kwargs):
+        assert kwargs["customer_utterance"] == "అవును, interested"
+        return SimpleNamespace(
+            latency_ms={}, state={}, reply_text="Great అండి, మీకు ఏది కావాలి?",
+            call_should_end=False, planner_action="ASK_QUESTION",
+        )
+    async def no_tools(*args, **kwargs):
+        return False
+    async def speak(*args, **kwargs):
+        return "play", "https://voice.example.test/fake-audio.wav"
+    async def wallet(*args, **kwargs):
+        return SimpleNamespace(balance_coins=100)
+    monkeypatch.setattr(service, "workspace_scoped_session", scoped)
+    monkeypatch.setattr(service, "fetch_recording", fetch)
+    monkeypatch.setattr("app.modules.live_call.audio_quality.prepare_recording", prepare)
+    monkeypatch.setattr(service, "SarvamSTT", STT)
+    monkeypatch.setattr(service, "process_turn", engine)
+    monkeypatch.setattr(service, "_execute_tool_calls", no_tools)
+    monkeypatch.setattr(service, "_speak", speak)
+    monkeypatch.setattr("app.modules.coins.service.get_or_create_wallet", wallet)
+    result = await dispatch(redis)
+    turns = [obj for obj in captured if isinstance(obj, CallTurn)]
+    diagnostics = [obj for obj in captured if isinstance(obj, CallEvent) and obj.event_type == "audio_input_diagnostic"]
+    assert [(turn.speaker, turn.text) for turn in turns] == [
+        ("customer", "అవును, interested"), ("agent", "Great అండి, మీకు ఏది కావాలి?")
+    ]
+    assert diagnostics[0].payload["status"] == "recognized"
+    assert "<Play>" in result and "<Record" in result

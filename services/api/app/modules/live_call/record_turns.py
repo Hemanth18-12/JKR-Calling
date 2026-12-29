@@ -69,6 +69,7 @@ async def _flag_failure(redis: Any, token: str) -> None:
         return
     state = json.loads(raw)
     state["audio_failure_seen"] = True
+    state["deferred_processing_failed"] = True
     # xx prevents recreating a session deleted by the status callback.
     await redis.set(key, json.dumps(state), xx=True, ex=service.REDIS_TTL_SECONDS)
 
@@ -136,6 +137,8 @@ async def dispatch_recording_turn(
 
 
 async def _poll(*, token: str, turn_id: str, settings: Settings, redis: Any) -> str:
+    if await redis.get(service._ended_redis_key(token)) is not None:
+        return service._twiml_hangup_only()
     raw = await redis.get(_job_key(token, turn_id))
     if raw is None:
         return service._twiml_hangup_only()

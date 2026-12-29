@@ -1134,31 +1134,34 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
 
     speech_result = ""
     stt_metadata: dict = {}
+    audio_status = "recording_missing"
     if twilio_recording_url:
         try:
+            audio_status = "recording_fetch_failed"
             audio_bytes = await fetch_recording(
                 account_sid=settings.twilio_account_sid, auth_token=settings.twilio_auth_token, recording_url=twilio_recording_url
             )
-            has_speech_vad, audio_rms = analyze_audio_vad(audio_bytes)
-            if not has_speech_vad:
-                speech_result = ""
+            audio_status = "audio_invalid"
+            from app.modules.live_call.audio_quality import prepare_recording
+            stt_audio, audio_rms = prepare_recording(audio_bytes)
+            stt_metadata["stt_audio_rms"] = audio_rms
+            if audio_rms < 8.0:
+                audio_status = "silence"
             else:
-                stt_audio = ensure_16k_wav(audio_bytes)
+                audio_status = "stt_failed"
                 stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
                 transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
                 raw_text = transcript.text.strip()
-                if is_hallucinatory_transcript(raw_text):
-                    speech_result = ""
-                else:
+                if not is_hallucinatory_transcript(raw_text):
                     speech_result = raw_text
-                stt_metadata = {
+                audio_status = "recognized" if speech_result else "unrecognized"
+                stt_metadata.update({
                     "stt_detected_language_code": transcript.detected_language_code,
                     "stt_language_probability": transcript.language_probability,
                     "stt_requested_language_code": language_code,
-                }
-        except Exception as exc:  # noqa: BLE001 — log error, never kill the call over a transcription hiccup
-            logger.warning("Closing grace audio input failed for call %s (%s)", call_session_id, type(exc).__name__)
-            speech_result = ""
+                })
+        except Exception as exc:
+            logger.warning("Closing grace audio input failed for call %s at %s (%s)", call_session_id, audio_status, type(exc).__name__)
 
     if await _call_has_ended(redis, token):
         return _twiml_hangup_only()
@@ -1166,9 +1169,10 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         active_session = (await db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
         if active_session is None or active_session.status != "in_progress":
             return _twiml_hangup_only()
+        db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="audio_input_diagnostic", payload={"status": audio_status, "peak_rms": stt_metadata.get("stt_audio_rms")}))
         if not speech_result:
-            # Silence within the grace window — the closing already fully
-            # played; now really end the call.
+            # Closing already played. End gracefully on silence or technical
+            # input failure; the diagnostic distinguishes the two outcomes.
             await _finalize_call(
                 db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
                 end_reason=state.get("pending_end_reason", "completed"), had_exchange=True, language_code=language_code,
@@ -1276,6 +1280,11 @@ async def handle_status_webhook(*, token: str, form: dict[str, str], signature: 
         provider_dur_raw = form.get("CallDuration")
         provider_duration = int(provider_dur_raw) if provider_dur_raw and provider_dur_raw.isdigit() else None
         async with workspace_scoped_session(workspace_id) as db:
+            if state.get("deferred_processing_failed"):
+                db.add(CallEvent(
+                    workspace_id=workspace_id, call_session_id=call_session_id,
+                    event_type="audio_input_diagnostic", payload={"status": "turn_processing_failed"},
+                ))
             await _finalize_call(
                 db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="failed" if state.get("audio_failure_seen") else "completed",
                 end_reason="audio_input_failed" if state.get("audio_failure_seen") else state.get("pending_end_reason", "completed"), had_exchange=state["agent_turns"] > 1,
