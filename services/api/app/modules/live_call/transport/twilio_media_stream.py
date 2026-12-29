@@ -111,7 +111,7 @@ async def _save_redis_state(redis: Any, redis_state_token: str, state: dict) -> 
 
     from app.modules.live_call.service import REDIS_TTL_SECONDS, _redis_key
 
-    await redis.set(_redis_key(redis_state_token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+    await redis.set(_redis_key(redis_state_token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
 
 
 async def _send_pcm_reply(
@@ -153,6 +153,11 @@ async def _receive_loop(websocket: WebSocket, session: RealtimeMediaSession, str
         parsed = parse_twilio_event(raw)
 
         if isinstance(parsed, TwilioStartEvent):
+            fmt = parsed.start.mediaFormat
+            if (parsed.start.callSid != session.twilio_call_sid
+                    or parsed.start.streamSid != parsed.streamSid
+                    or (fmt.encoding, fmt.sampleRate, fmt.channels) != ("audio/x-mulaw", 8000, 1)):
+                raise ValueError("Unexpected Twilio stream identity or format")
             session.handle_twilio_start(
                 stream_sid=parsed.start.streamSid,
                 media_format={
@@ -163,6 +168,8 @@ async def _receive_loop(websocket: WebSocket, session: RealtimeMediaSession, str
             )
             streaming_started.set()
         elif isinstance(parsed, TwilioMediaEvent):
+            if parsed.streamSid != session.twilio_stream_sid or parsed.media.track != "inbound":
+                continue
             pcm16 = decode_twilio_media_payload(parsed.media.payload)
             frame = AudioFrame(
                 data=pcm16, codec="pcm16", sample_rate=TWILIO_SAMPLE_RATE,  # fixed by Twilio's own contract — see audio_codec.py
@@ -364,6 +371,7 @@ async def _run_batch_turn_loop(
 
         if in_grace_period:
             if turn_buffer.is_turn_complete():
+                session.reply_started_at = time.monotonic()
                 feed = await begin_response_feed(session.pipeline_coordinator, turn_id=f"turn_{uuid.uuid4().hex[:8]}")
                 async with workspace_scoped_session(workspace_id) as db:
                     session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
@@ -405,6 +413,7 @@ async def _run_batch_turn_loop(
                     return
         else:
             if turn_buffer.is_turn_complete():
+                session.reply_started_at = time.monotonic()
                 feed = await begin_response_feed(session.pipeline_coordinator, turn_id=f"turn_{uuid.uuid4().hex[:8]}")
                 async with workspace_scoped_session(workspace_id) as db:
                     turn_result = await process_transitional_turn(
@@ -519,6 +528,10 @@ async def _send_loop(websocket: WebSocket, session: RealtimeMediaSession, settin
         else:
             payload_b64 = encode_twilio_media_payload(chunk.data, sample_rate=chunk.sample_rate)
         await websocket.send_json(build_outbound_media_message(stream_sid=session.twilio_stream_sid or "", payload_b64=payload_b64))
+        if session.reply_started_at is not None:
+            log_event("turn_to_first_media", call_session_id=session.call_session_id,
+                      duration_ms=round((time.monotonic() - session.reply_started_at) * 1000, 1))
+            session.reply_started_at = None
         session.metrics.outbound_frames += 1
         session.metrics.outbound_bytes += len(chunk.data)
         if settings.voice_media_debug:
@@ -632,8 +645,7 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
     finally:
         failed = failed or session.status == MediaSessionStatus.FAILED
         session.close(failed=failed)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await session.wait_for_shutdown()
         if session.tts_streaming_session is not None:
             try:
                 await asyncio.wait_for(session.tts_streaming_session.close(), timeout=1.0)

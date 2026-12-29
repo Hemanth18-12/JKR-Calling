@@ -27,6 +27,12 @@ def prepare_recording(audio_bytes: bytes) -> tuple[bytes, float]:
         data = audioop.tomono(data, 2, 0.5, 0.5)
     window = max(2, (rate // 50) * 2)
     peak_rms = float(max(audioop.rms(data[i:i + window], 2) for i in range(0, len(data), window)))
+    # Retain the original RMS for diagnostics. Lift quiet speech within a
+    # bounded gain and leave headroom for the loudest sample in the turn.
+    if 8 <= peak_rms < 1000:
+        gain = min(8.0, 1000 / peak_rms, 28000 / audioop.max(data, 2))
+        if gain > 1.0:
+            data = audioop.mul(data, 2, gain)
     if rate != 16000:
         data, _ = audioop.ratecv(data, 2, 1, rate, 16000, None)
     if not data:

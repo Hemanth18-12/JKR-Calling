@@ -184,6 +184,7 @@ class Settings(BaseSettings):
     # transport=record it's silently ignored — see effective_stt_mode.
     # Batch fallback endpointing: a staging deployment may tune this without changing code.
     voice_short_turns_enabled: bool = False
+    sarvam_realtime_v4_enabled: bool = False
     batch_turn_silence_seconds: float = Field(default=2.0, ge=0.5, le=4.0)
     stt_mode: str = "batch"  # "batch" | "streaming"
     # What to do if the persistent Sarvam streaming connection fails to

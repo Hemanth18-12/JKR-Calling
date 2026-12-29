@@ -73,6 +73,7 @@ class RealtimeMediaSession:
     connected_at: datetime | None = None
     last_twilio_event_at: float | None = None  # time.monotonic() — for the watchdog, never wall-clock (spec §39)
     last_media_at: float | None = None
+    reply_started_at: float | None = None
 
     current_response_sequence_id: str | None = None
     current_response_chunk_index: int = 0
@@ -139,6 +140,11 @@ class RealtimeMediaSession:
 
     def register_task(self, task: asyncio.Task) -> None:
         self._tasks.append(task)
+
+    async def wait_for_shutdown(self) -> None:
+        # Include response tasks and provider children. They can still hold
+        # a database transaction when the receive loop observes Twilio stop.
+        await asyncio.gather(*self._tasks, return_exceptions=True)
 
     def touch_twilio_event(self) -> None:
         self.last_twilio_event_at = time.monotonic()

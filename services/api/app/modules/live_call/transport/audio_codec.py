@@ -52,7 +52,7 @@ def audio_duration_ms(*, byte_length: int, codec: str, sample_rate: int, channel
 
 def decode_twilio_media_payload(payload_b64: str) -> bytes:
     """Twilio's `media.payload` (base64 mu-law) -> raw PCM16 mono @ 8kHz."""
-    mulaw_bytes = base64.b64decode(payload_b64)
+    mulaw_bytes = base64.b64decode(payload_b64, validate=True)
     return audioop.ulaw2lin(mulaw_bytes, _PCM16_SAMPLE_WIDTH)
 
 

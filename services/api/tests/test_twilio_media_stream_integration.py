@@ -382,6 +382,9 @@ async def test_signed_recording_round_trip_with_real_persistence(monkeypatch):
                 token=token, form=form, signature=signed(voice_url), settings=settings, redis=redis,
             )
             assert xml.fromstring(greeting).find("Record").get("action") == record_url
+            await service.handle_voice_webhook(
+                token=token, form=form, signature=signed(voice_url), settings=settings, redis=redis,
+            )
             sid = "RE" + "c" * 32
             form.update(RecordingSid=sid, RecordingUrl=(
                 f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Recordings/{sid}"

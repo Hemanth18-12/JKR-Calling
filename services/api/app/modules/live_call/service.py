@@ -913,10 +913,11 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
     async with workspace_scoped_session(workspace_id) as db:
         greeting = state["recent_turns"][0]["text"]
         if state.get("greeted"):
-            return _twiml_speak_and_record(
-                state.get("greeting_kind") or "say", state.get("greeting_content") or greeting,
-                action_url=recording_url,
-            )
+            if state.get("greeting_content"):
+                return _twiml_speak_and_record(
+                    state["greeting_kind"], state["greeting_content"], action_url=recording_url,
+                )
+            return _twiml_speak_and_record("say", greeting, action_url=recording_url)
         await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=greeting)
         session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
         call_session = session_result.scalar_one_or_none()
@@ -924,7 +925,7 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
             call_session.status = "in_progress"
             call_session.answered_at = datetime.now(UTC)
         state["greeted"] = True
-        await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
 
     # Normally already synthesized during dialing (start_live_test_call) —
     # this only re-synthesizes as a defensive fallback (e.g. redis state
@@ -935,6 +936,8 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         kind, content = greeting_kind, greeting_content
     else:
         kind, content = await _speak(greeting, language_code=language_code, settings=settings, redis=redis, speaker=state.get("tts_speaker"), pace=state.get("tts_pace", 1.0))
+        state.update(greeting_kind=kind, greeting_content=content)
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
     return _twiml_speak_and_record(kind, content, action_url=recording_url)
 
 

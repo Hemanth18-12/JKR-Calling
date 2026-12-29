@@ -499,7 +499,8 @@ async def _dispatch_commit(
             return
         exc = t.exception()
         if exc is not None:
-            log_event("streaming_response_task_failed", call_session_id=call_session_id, error=str(exc))
+            log_event("streaming_response_task_failed", call_session_id=call_session_id, error_type=type(exc).__name__)
+            session.close(failed=True)
             return
         turn_state.last_response_outcome = t.result()
         if turn_state.awaiting_recovery_response:
@@ -597,6 +598,7 @@ async def _commit_turn_to_engine(
     ConversationEngine, TTS, grace-period bookkeeping."""
     from app.modules.live_call.service import _reopen_conversation_state
 
+    session.reply_started_at = time.monotonic()
     stt_metadata = {
         # Most recent segment's own detected-language evidence — see
         # _TurnTrackingState's own docstring for why this is a "most
@@ -893,7 +895,7 @@ async def _run_one_streaming_generation(
                 event = await asyncio.wait_for(event_queue.get(), timeout=poll_timeout)
             except TimeoutError:
                 event = None
-            if forward_task.done():
+            if forward_task.done() and event is None:
                 error = forward_task.exception() if not forward_task.cancelled() else None
                 log_event("stt_stream_send_stopped", call_session_id=call_session_id,
                           error_type=type(error).__name__ if error else None)
@@ -913,6 +915,8 @@ async def _run_one_streaming_generation(
                 )
                 if outcome is _CALL_ENDED:
                     return True
+                if isinstance(event, STTError) and event.is_fatal:
+                    return False
 
             if turn_manager.policy.mode != "provider":
                 timer_decision = turn_manager.on_timer_tick(now=time.monotonic())
@@ -990,6 +994,8 @@ async def run_streaming_turn_loop(
     vad = EnergyVAD() if settings.local_vad_enabled and turn_policy.mode != "provider" else None
     reconnect_attempts = 0
     config = StreamingSTTConfig(language_code=language_code)
+    if settings.sarvam_realtime_v4_enabled:
+        config.model = "saaras:v4"
     if settings.voice_short_turns_enabled:
         config.min_speech_duration_ms = 120
         config.silence_duration_ms = 400
@@ -1021,6 +1027,8 @@ async def run_streaming_turn_loop(
         if remaining <= 0:
             return await _give_up_on_streaming(session, settings=settings, workspace_id=workspace_id,
                                                 call_session_id=call_session_id, reason="connect_budget_exhausted")
+        config.language_code = redis_state.get("language_code", language_code)
+        language_code = config.language_code
         turn_state.generation_id += 1
         # Utterance indices restart on a new socket. Preserve the call's turn
         # counter but never discard a fresh "yes" on a new connection.

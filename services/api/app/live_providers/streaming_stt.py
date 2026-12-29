@@ -30,6 +30,7 @@ class StreamingSTTConfig(BaseModel):
     own wire format, same as `StreamingSTTConfig` -> Sarvam query string
     translation happens entirely inside `sarvam_streaming_stt.py`."""
 
+    model: Literal["saaras:v3-realtime", "saaras:v4"] = "saaras:v3-realtime"
     language_code: str  # pinned, e.g. "te-IN" — never "auto" (see sarvam_stt.py's own "never unknown" policy)
     mode: Literal["transcribe", "translate", "verbatim", "translit", "codemix"] = "codemix"
     stream_type: Literal["fast", "balanced", "simulated"] = "fast"

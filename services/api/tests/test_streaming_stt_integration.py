@@ -223,7 +223,10 @@ async def _delete_redis_key(redis_state_token: str) -> None:
     await get_redis().delete(_redis_key(redis_state_token))
 
 
-def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
+def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="jkr.live_call.media_stream")
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTT)
     monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
@@ -274,6 +277,9 @@ def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch):
             while ws.receive()["type"] != "websocket.close":
                 pass
 
+        timing = [entry.getMessage() for entry in caplog.records if "turn_to_first_media" in entry.getMessage()]
+        assert len(timing) == 1
+        print("Simulated streaming", timing[0])
         assert len(received_media_messages) >= 1, "never received the greeting over the WebSocket"
         assert reply_seen, "never received a reply to the simulated customer speech"
 
