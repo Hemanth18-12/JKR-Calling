@@ -302,7 +302,6 @@ async def test_execute_tool_calls_is_idempotent_across_repeated_webhook_retries(
 
 
 async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
-    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
     from app.config import Settings
@@ -316,18 +315,23 @@ async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
     workspace = seeded["workspace_id"]
     call = seeded["call_session"]
 
-    # Hold the public lookup to this fixture's workspace under RLS.
-    @asynccontextmanager
-    async def lookup(engine):
-        async with workspace_scoped_session(workspace) as db:
-            yield db
-
-    monkeypatch.setattr(widget, "AsyncSession", lookup)
     monkeypatch.setattr(widget, "_speak", AsyncMock(return_value=("say", "")))
     monkeypatch.setattr("jkr_conversation.engine.get_default_client", lambda: None)
     settings = Settings(_env_file=None)
     payload = widget.StartWidgetSessionRequest(agent_id=call.agent_id)
     try:
+        config = await widget.get_widget_config(call.agent_id)
+        assert config.business_identity == "Aaha Dental Care"
+        from jkr_db.session import get_session
+        from sqlalchemy import text
+        async with get_session() as db:
+            if await db.scalar(text("SELECT current_user")) == "jkr_app":
+                assert not await db.scalar(text("SELECT id FROM widget_agent_routes"))
+                assert not await db.scalar(text("SELECT id FROM agents"))
+                assert not await db.scalar(text("SELECT has_table_privilege('jkr_app','widget_agent_routes','INSERT')"))
+        with pytest.raises(HTTPException) as unknown:
+            await widget.get_widget_config(uuid.uuid4())
+        assert unknown.value.status_code == 404
         with pytest.raises(HTTPException) as denied:
             await widget.start_widget_session(payload, settings)
         assert denied.value.status_code == 402
