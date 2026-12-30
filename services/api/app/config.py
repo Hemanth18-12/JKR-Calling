@@ -185,6 +185,8 @@ class Settings(BaseSettings):
     # persistent audio connection that <Record> mode doesn't have); with
     # transport=record it's silently ignored — see effective_stt_mode.
     # Batch fallback endpointing: a staging deployment may tune this without changing code.
+    twilio_inbound_routes: str = "[]"
+    voice_greeting_cache_enabled: bool = False
     voice_short_turns_enabled: bool = False
     sarvam_realtime_v4_enabled: bool = False
     groq_api_key: str = ""

@@ -74,6 +74,15 @@ class RealtimeMediaSession:
     last_twilio_event_at: float | None = None  # time.monotonic() — for the watchdog, never wall-clock (spec §39)
     last_media_at: float | None = None
     reply_started_at: float | None = None
+    greeting_ready: asyncio.Event | None = None
+    cached_greeting_mark: str | None = None
+    answer_at: float | None = None
+    greeting_started_at: float | None = None
+    speech_ended_at: float | None = None
+    timing_samples: list[tuple[str, int, str]] = field(default_factory=list)
+    voice_routes: dict[str, str] = field(default_factory=dict)
+    timing_turn: str = "greeting"
+    mark_turns: dict[str, str] = field(default_factory=dict)
 
     current_response_sequence_id: str | None = None
     current_response_chunk_index: int = 0
@@ -153,7 +162,11 @@ class RealtimeMediaSession:
     def touch_media(self) -> None:
         self.last_media_at = time.monotonic()
 
+    def record_timing(self, stage: str, elapsed_ms: float, *, turn: str | None = None) -> None:
+        self.timing_samples.append((stage, max(0, round(elapsed_ms)), turn or self.timing_turn))
+
     def handle_twilio_start(self, *, stream_sid: str, media_format: dict) -> None:
+        self.greeting_started_at = time.monotonic()
         self.twilio_stream_sid = stream_sid
         self.media_format = media_format
         self.transition_to(MediaSessionStatus.STREAMING)
@@ -250,6 +263,7 @@ class RealtimeMediaSession:
     def record_mark_sent(self, name: str) -> None:
         self.metrics.marks_sent.append(name)
         self._mark_sent_at[name] = time.monotonic()
+        self.mark_turns[name] = self.timing_turn
         self.playback_state = PlaybackState.PLAYING
         log_event("media_mark_sent", call_session_id=self.call_session_id, mark_name=name)
 
@@ -261,6 +275,11 @@ class RealtimeMediaSession:
         if waiter is not None:
             waiter.set()
         sent_at = self._mark_sent_at.pop(name, None)
+        turn = self.mark_turns.pop(name, None)
+        if sent_at is not None:
+            self.record_timing("playback_mark_ack", (time.monotonic() - sent_at) * 1000, turn=turn)
+        if self.cached_greeting_mark == name:
+            self.cached_greeting_mark = None
         log_event("media_mark_received", call_session_id=self.call_session_id, mark_name=name,
                   elapsed_ms=round((time.monotonic() - sent_at) * 1000, 1) if sent_at is not None else None)
         if self.on_mark_acknowledged is not None:
@@ -387,10 +406,13 @@ class MediaSessionRegistry:
         self._sessions: dict[str, RealtimeMediaSession] = {}
         self._lock = asyncio.Lock()
 
-    async def add(self, session: RealtimeMediaSession) -> None:
+    async def add(self, session: RealtimeMediaSession) -> bool:
         async with self._lock:
+            if str(session.call_session_id) in self._sessions:
+                return False
             self._sessions[str(session.call_session_id)] = session
         global_metrics.record_connect()
+        return True
 
     async def get(self, call_session_id: uuid.UUID | str) -> RealtimeMediaSession | None:
         async with self._lock:

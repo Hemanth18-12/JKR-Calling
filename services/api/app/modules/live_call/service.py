@@ -209,6 +209,43 @@ async def get_cached_audio(redis: Any, *, audio_id: str) -> bytes | None:
         return None
 
 
+async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, language_code, text,
+                                   speaker, pace, settings) -> str | None:
+    """Cache only the final, approved script. A miss has one synthesis owner."""
+    import hashlib
+    from app.live_providers._speech_common import select_tts_provider, require_wav
+    from app.live_providers.tts_recovery import synthesize_with_recovery
+
+    provider = select_tts_provider(settings)
+    key_data = (str(workspace_id), str(version_id), profile, language_code, provider,
+                settings.cartesia_model, settings.cartesia_voice_id, "bulbul:v3", speaker, pace, text)
+    digest = hashlib.sha256(json.dumps(key_data).encode()).hexdigest()
+    key = f"jkr:voice:greeting:v1:{digest}"
+    lock = key + ":loading"
+    owner = uuid.uuid4().hex
+    try:
+        cached = await redis.get(key)
+        if cached:
+            require_wav(base64.b64decode(cached, validate=True))
+            return key
+        if not await redis.set(lock, owner, nx=True, ex=12):
+            # Let the other dial finish warming the cache. Never race it.
+            return key
+        try:
+            if not await redis.get(key):
+                audio = await synthesize_with_recovery(
+                    text=text, language_code=language_code, settings=settings, speaker=speaker, pace=pace,
+                )
+                require_wav(audio)
+                await redis.set(key, base64.b64encode(audio).decode("ascii"), ex=3600)
+            return key
+        finally:
+            await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end", 1, lock, owner)
+    except Exception as exc:
+        logger.warning("Greeting preparation failed (%s)", type(exc).__name__)
+        return None
+
+
 async def _speak(
     text: str, *, language_code: str, settings: Settings, redis: Any, speaker: str | None = None, pace: float = 1.0
 ) -> tuple[str, str]:
@@ -355,7 +392,7 @@ async def start_live_test_call(
     if not biz_name or any(p in biz_name.lower() for p in ["hackathon", "test biz", "original name"]):
         biz_name = agent.name.strip() if agent.name else "Our Business"
 
-    from jkr_conversation.sales_flow import SALES_OBJECTIVES, product_label, sales_opening
+    from jkr_conversation.sales_flow import SALES_OBJECTIVES, outbound_opening, product_label
     sales = version.primary_objective in SALES_OBJECTIVES
     product = product_label(agent.description)
     if sales:
@@ -376,6 +413,9 @@ async def start_live_test_call(
         objective=version.primary_objective, language=language_profile,
     )
     conversation_state["live_real_call"] = True
+    profile = (getattr(version, "escalation_policy", None) or {}).get("business_profile")
+    if isinstance(profile, dict):
+        conversation_state["business_profile"] = profile
     timezone = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id))
     conversation_state["timezone"] = timezone or "Asia/Kolkata"
     conversation_state["business_identity"] = biz_name
@@ -388,6 +428,13 @@ async def start_live_test_call(
 
     async with workspace_scoped_session(workspace_id) as write_db:
         contact = await _get_or_create_contact(write_db, workspace_id=workspace_id, phone_e164=to_e164)
+        from jkr_db.models.contacts import SuppressionEntry
+
+        blocked = await write_db.scalar(select(SuppressionEntry.id).where(
+            SuppressionEntry.workspace_id == workspace_id, SuppressionEntry.phone_e164 == to_e164,
+        ))
+        if blocked or contact.is_suppressed or contact.consent_status in {"revoked", "opted_out", "denied"}:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This number is excluded from outbound calls")
         if resolved_cust_name:
             contact.full_name = resolved_cust_name
             conversation_state["customer_name"] = resolved_cust_name
@@ -430,12 +477,11 @@ async def start_live_test_call(
         write_db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="call_started", payload={"live_real_call": True}))
 
     # Live calls use a single opening; do not concatenate two stored scripts.
-    from app.modules.live_call.audio_quality import support_opening
     from app.modules.agents.safety import detect_abusive_content
     from jkr_conversation.formatter import clean_spoken_text
-    greeting = sales_opening(biz_name, product, language_profile) if sales else support_opening(biz_name, language_profile)
+    greeting = outbound_opening(biz_name, version.primary_objective, product, language_profile)
     if detect_abusive_content(greeting):
-        greeting = support_opening("our company", language_profile)
+        greeting = outbound_opening("our company", version.primary_objective, None, language_profile)
     greeting = clean_spoken_text(greeting, language=language_code)
 
     token = uuid.uuid4().hex
@@ -443,8 +489,14 @@ async def start_live_test_call(
 
     # Publish call state before the provider can invoke the answer webhook.
     # Pre-synthesize before dialing: an immediate answer must never race Redis.
+    greeting_key = None
+    prepare_at = time.monotonic()
     if settings.twilio_voice_transport == "media_stream":
-        # The streaming transport synthesizes its own greeting; do not pay twice.
+        if settings.voice_greeting_cache_enabled:
+            greeting_key = await _prepare_stream_greeting(
+                redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
+                language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace, settings=settings,
+            )
         greeting_kind, greeting_content = None, None
     else:
         greeting_kind, greeting_content = await _speak(
@@ -483,6 +535,8 @@ async def start_live_test_call(
         "next_sequence_index": 0,
         # Pre-synthesized above — handle_voice_webhook uses this directly
         # instead of calling _speak() again once the customer answers.
+        "greeting_cache_key": greeting_key,
+        "greeting_prepare_ms": int((time.monotonic() - prepare_at) * 1000) if greeting_key else None,
         "greeting_kind": greeting_kind,
         "greeting_content": greeting_content,
     }
@@ -927,6 +981,8 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         from app.modules.live_call.transport.media_tokens import create_media_session_token
         from app.modules.live_call.transport.twilio_media_stream import build_media_stream_twiml
 
+        state["answered_webhook_at"] = datetime.now(UTC).isoformat()
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
         session_token = create_media_session_token(
             secret=settings.session_secret, call_session_id=call_session_id, workspace_id=workspace_id,
             twilio_call_sid=form.get("CallSid", ""), redis_state_token=token,

@@ -106,6 +106,7 @@ class _PendingResponse:
     failure_message: str | None = None
     chunks_sent: int = 0
     bytes_sent: int = 0
+    first_text_at: float | None = None
     first_audio_at: float | None = None
     started_at: float = field(default_factory=time.monotonic)
     sent_chunks: list[SentAudioChunkInfo] = field(default_factory=list)
@@ -311,7 +312,13 @@ class TTSStreamingSession:
                 pending.failed = True
                 pending.failure_message = "timeout_waiting_for_completion"
                 pending.event.set()
-        first_audio_ms = int((pending.first_audio_at - pending.started_at) * 1000) if pending.first_audio_at else None
+        origin = pending.first_text_at or pending.started_at
+        first_audio_ms = int((pending.first_audio_at - origin) * 1000) if pending.first_audio_at else None
+        if pending.first_text_at is not None:
+            stage = "tts_failed" if pending.failed else "tts_synthesize"
+            if self._media_session.timing_turn == "greeting":
+                stage = "greeting_" + stage
+            self._media_session.record_timing(stage, (time.monotonic() - origin) * 1000)
         return TTSTurnOutcome(
             response_id=response_id, failed=pending.failed, failure_message=pending.failure_message,
             chunks_sent=pending.chunks_sent, bytes_sent=pending.bytes_sent,
@@ -344,6 +351,8 @@ class TTSStreamingSession:
                 continue
             try:
                 if item.kind == "text":
+                    if pending.first_text_at is None:
+                        pending.first_text_at = time.monotonic()
                     async with asyncio.timeout(FIRST_AUDIO_TIMEOUT_SECONDS):
                         await self._provider.send_text(text=item.text, response_id=item.response_id, chunk_index=item.chunk_index)
                 else:
@@ -409,7 +418,7 @@ class TTSStreamingSession:
                 if pending.first_audio_at is None:
                     pending.first_audio_at = time.monotonic()
                     log_event("tts_first_audio", call_session_id=self._media_session.call_session_id,
-                              duration_ms=round((pending.first_audio_at - pending.started_at) * 1000, 1))
+                              duration_ms=round((pending.first_audio_at - (pending.first_text_at or pending.started_at)) * 1000, 1))
                 mark_name = self._media_session.next_mark_name()
                 self._last_mark_name_by_response[event.response_id] = mark_name
                 pending.chunks_sent += 1

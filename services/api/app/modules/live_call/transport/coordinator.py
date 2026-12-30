@@ -929,6 +929,10 @@ class CoordinatedResponseHandle:
         )
         await self._coordinator.submit_speakable_chunk(self._ctx.response_id, chunk)
 
+    @property
+    def superseded(self) -> bool:
+        return self._ctx.state in (ResponseState.INTERRUPTED, ResponseState.CANCELLED, ResponseState.SUPERSEDED)
+
     async def finish(self) -> TTSTurnOutcome:
         ctx = await self._coordinator.complete_generation(self._ctx.response_id)
         return TTSTurnOutcome(
