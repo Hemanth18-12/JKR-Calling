@@ -22,6 +22,7 @@ for the pure, fake-clock InterruptionPolicy/TurnManager unit tests).
 from __future__ import annotations
 
 import asyncio
+import pytest
 import json
 import os
 import time
@@ -373,7 +374,8 @@ def _drain_greeting_and_ack_its_marks(ws, *, stream_sid: str) -> None:
     raise AssertionError("greeting's media/mark pair never arrived")
 
 
-def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(monkeypatch):
+@pytest.mark.parametrize("interrupt_greeting", [False, True])
+def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(monkeypatch, interrupt_greeting):
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTTInterrupt)
     monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeBatchTTS)
     monkeypatch.setattr("app.live_providers.sarvam_streaming_tts.SarvamStreamingTTS", _FakeStreamingTTS)
@@ -410,11 +412,17 @@ def test_customer_barge_in_stops_reply_clears_twilio_and_answers_new_question(mo
             ws.send_json(build_connected_event())
             ws.send_json(build_start_event(stream_sid="MZ_TEST_BARGEIN", call_sid="CA_TEST_BARGEIN"))
 
-            _drain_greeting_and_ack_its_marks(ws, stream_sid="MZ_TEST_BARGEIN")
+            if interrupt_greeting:
+                assert ws.receive_json()["event"] == "media"
+                assert ws.receive_json()["event"] == "mark"
+            else:
+                _drain_greeting_and_ack_its_marks(ws, stream_sid="MZ_TEST_BARGEIN")
 
             for event in build_speech_and_silence_sequence(stream_sid="MZ_TEST_BARGEIN", speech_frames=60, silence_frames=10):
                 ws.send_json(event)
 
+            if interrupt_greeting:
+                assert ws.receive_json()["event"] == "clear"
             # Drain until we see: the FIRST reply's media (proves the
             # original response really did start streaming before the
             # interruption), then a `clear` event (proves a real Twilio

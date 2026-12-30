@@ -767,6 +767,8 @@ def _confirmed_booking_reply(receipt: dict, state: dict) -> str:
     day = slot.strftime("%d %B")
     clock = slot.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
     language = state.get("language", "en-IN")
+    if slot.date() == datetime.now(zone).date():
+        day = "ఈ రోజు" if language.startswith("te") else "आज" if language.startswith("hi") else "today"
     if language == "te-en-IN":
         return f"మీ appointment {day}, {clock}కి confirm అయింది అండి."
     if language == "hi-en-IN":

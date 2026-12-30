@@ -74,6 +74,7 @@ def vad(model, samples):
     import numpy as np
     import onnxruntime as ort
     from app.modules.live_call.turns.vad import EnergyVAD
+    from app.modules.live_call.turns.silero import SileroVAD
 
     options = ort.SessionOptions()
     options.intra_op_num_threads = options.inter_op_num_threads = 1
@@ -86,6 +87,7 @@ def vad(model, samples):
         x = np.frombuffer(raw, dtype="<i2").astype(float)
         fixtures[path.stem] = x
         fixtures[path.stem + "-quiet"] = x * .025
+        fixtures[path.stem + "-loud"] = np.clip(x * 3, -32768, 32767)
     for word in ("yes", "no"):
         with tempfile.TemporaryDirectory() as folder:
             file = str(Path(folder) / "word.aiff")
@@ -111,7 +113,10 @@ def vad(model, samples):
             context = current[-32:]
             probabilities.append(float(score.item()))
         cpu = time.process_time() - start
-        print(name, "energy_ms", hits[:2], "silero_peak", round(max(probabilities), 3),
+        detector = SileroVAD(session)
+        edges = [i / 8 for i in range(0, len(samples16), 160)
+                 if detector.process_frame(samples16[i:i+160].tobytes(), sample_rate=8000, now=i / 8000)]
+        print(name, "energy_ms", hits[:2], "silero_ms", edges[:2], "silero_peak", round(max(probabilities), 3),
               "cpu_ms_per_second", round(energy_cpu * 8e6 / len(samples16), 3),
               round(cpu * 8e6 / len(samples16), 3))
     print("peak_rss", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)

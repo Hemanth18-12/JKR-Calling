@@ -249,6 +249,7 @@ class Settings(BaseSettings):
     # likely production direction after benchmarking, never auto-enabled.
     turn_detection_mode: str = "provider"  # "provider" | "vad" | "hybrid"
     turn_profile: str = "balanced"  # "fast" | "balanced" | "patient" — informational under "provider"
+    silero_onnx_path: str = ""
     local_vad_enabled: bool = False  # only meaningful under "vad"/"hybrid"; forwarding audio through EnergyVAD is skipped entirely otherwise
 
     @property
