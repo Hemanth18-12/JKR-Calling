@@ -48,3 +48,15 @@ test("duration uses recorded time only and formats minutes correctly", () => {
   assert.equal(formatDuration(65),"1:05");
   assert.equal(formatDuration(0),"0:00");
 });
+
+test("streaming timings distinguish answer, endpoint and reply", () => {
+  const result = summarizeLatency([
+    metric("engine_llm_ttft", 340), metric("answer_to_first_media", 550),
+    metric("turn_to_first_media", 690), metric("speech_end_to_media", 1350)
+  ]);
+  assert.equal(result.firstToken, 340);
+  assert.equal(result.greeting, 550);
+  assert.equal(result.media, 690);
+  assert.equal(result.onset, 1350);
+  assert.equal(result.total, null);
+});

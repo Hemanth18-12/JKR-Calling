@@ -1,0 +1,55 @@
+const {chromium}=require('@playwright/test')
+const http=require('node:http'),fs=require('node:fs')
+const web='http://127.0.0.1:18981', api='http://127.0.0.1:18980'
+const id='00000000-0000-4000-a000-000000000001'
+const session={user:{id,full_name:'Local Owner',email:'local@example.test'},active_workspace_id:id}
+const server=http.createServer((req,res)=>{
+  const path=req.url.split('?')[0]
+  const wallet={available_seconds:120,reserved_seconds:0,trial_seconds_remaining:120,balance_coins:0,total_recharged_coins:0,total_spent_coins:0}
+  const usage={total_calls:0,total_call_seconds:0,usage_by_type:[],campaign_budgets:[]}
+  const agent={id,name:'Local test agent',status:'draft',primary_language:'te-en-IN',business_identity:'Example store',versions:[{id}]}
+  const call={call_id:id,direction:'inbound',status:'completed',language:'te-en-IN',is_mock:true,turns:[],latency_metrics:[],audio_input_diagnostics:[]}
+  const body=path.endsWith("/versions/"+id)?{id,status:"draft",escalation_policy:{},version_number:1,primary_objective:"book_appointment",greeting_text:"Example only"}:path.endsWith('/agents/'+id)?agent:path.endsWith('/calls/'+id)?call:path.endsWith('/coins/wallet')?wallet:path.endsWith('/billing/usage')?usage:path.endsWith('/auth/me')?session:path.endsWith('/workspaces')?[{id,name:'Local workspace',role:'owner',slug:'local'}]:[]
+  res.writeHead(200,{'Access-Control-Allow-Origin':web,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'*','Content-Type':'application/json'})
+  res.end(JSON.stringify(body))
+})
+async function run(){
+  const dir=process.cwd()+'/../JKR-v3-screens'
+  fs.mkdirSync(dir,{recursive:true})
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true})
+  try {
+    for(const width of [360,390,768,1024,1440]){
+      const ctx=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'})
+      await ctx.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort())
+      await ctx.addCookies([{name:'session',value:'mock',url:web}])
+      const page=await ctx.newPage()
+      let errors=[]
+      page.on('pageerror',e=>errors.push(e.message))
+      for(const path of ['/','/signup','/app/dashboard','/app/agents','/app/agents/new','/app/agents/'+id+'/test','/app/agents/'+id+'/business','/app/contacts','/app/calls/'+id,'/app/knowledge/documents','/app/appointments','/app/billing','/app/calls','/app/integrations','/account-deletion']){
+        errors=[]
+        const result=await page.goto(web+path)
+        await page.waitForTimeout(350)
+        const summary=await page.evaluate(()=>[document.documentElement.scrollWidth,document.body.innerText.slice(0,50)])
+        console.log(width,path,result.status(),page.url().slice(web.length),summary,errors)
+        if(result.status()!==200 || summary[0]>width || errors.length || page.url()!==web+path) throw new Error(path)
+        if(path.endsWith('/business')){
+          await page.getByText('1. Business details').waitFor({timeout:3000})
+          await page.keyboard.press('Tab')
+          await page.getByRole('textbox').first().fill('Sample store')
+        }
+        if(path.endsWith('/test')) await page.getByRole('heading',{name:'Test Lab'}).waitFor({timeout:3000})
+        if(path.endsWith('/calls/'+id)) {
+          await page.getByText('No conversation recorded.').waitFor({timeout:3000})
+          if(await page.locator('audio').count()) throw new Error('Unexpected audio')
+        }
+        if(path.endsWith('billing')) await page.getByText('120 / 120 sec').waitFor({timeout:3000})
+        await page.screenshot({path:dir+'/'+(path.slice(1).replaceAll('/','-')||'landing')+'-'+width+'.png',fullPage:true})
+      }
+      await page.goto(web+'/')
+      await page.getByRole('link',{name:'Get started',exact:true}).first().click()
+      await page.waitForURL('**/signup')
+      await ctx.close()
+    }
+  }finally{await browser.close();server.close()}
+}
+server.listen(18980,'127.0.0.1',()=>run().catch(e=>{console.error(e);process.exit(1)}))

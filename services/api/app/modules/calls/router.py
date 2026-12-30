@@ -128,8 +128,9 @@ async def get_call(
             InterruptionEventOut(classification=i.classification, stop_latency_ms=i.stop_latency_ms, occurred_at=i.occurred_at)
             for i in data["interruptions"]
         ],
+        voice_timings=data.get("voice_timings", []),
         latency_metrics=[
-            CallLatencyMetricOut(stage=m.stage, duration_ms=m.duration_ms, is_simulated=m.is_simulated, recorded_at=m.recorded_at)
+            CallLatencyMetricOut(provider=m.provider, stage=m.stage, duration_ms=m.duration_ms, is_simulated=m.is_simulated, recorded_at=m.recorded_at)
             for m in data["latency_metrics"]
         ],
         outcome=(
