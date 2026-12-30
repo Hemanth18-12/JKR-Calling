@@ -1,0 +1,15 @@
+# WhatsApp delivery
+
+A successful booking creates a pending task in the same transaction. The assistant confirms only a valid slot receipt and does not ask a second WhatsApp question. The worker checks existing permission before sending. A caller's booking by itself grants no messaging permission.
+
+1. Enable send_whatsapp for the workspace and published agent. Confirm a valid E.164 recipient and record actual WhatsApp opt-in under Contacts. Transactional, service or appointment reminder consent is required for appointments. A requested map requires service consent. Revoked, expired or suppressed recipients must stay blocked.
+2. Configure TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM and the public HTTPS webhook base. Use an approved sender and Content SID for each action. Replace LANG below with EN, TE or HI. Missing local templates fall back only to configured English for the same action.
+3. Use TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_LANG for confirmations. The seven fields in order are business, date, local time, location, reference, customer and instructions. Use TWILIO_WHATSAPP_APPOINTMENT_RESCHEDULED_CONTENT_SID_LANG, TWILIO_WHATSAPP_APPOINTMENT_CANCELLED_CONTENT_SID_LANG and TWILIO_WHATSAPP_APPOINTMENT_REMINDER_CONTENT_SID_LANG for changes and reminders. Their final field is the action label. Review template wording, replies and language with staff. Do not imply an unattended reply will change a booking.
+4. TWILIO_WHATSAPP_LOCATION_CONTENT_SID_LANG uses branch name, public address and Maps link. The owner must verify the pin. A plain address question produces a spoken answer. A direct request naming WhatsApp and the location can queue the selected branch once per call. Repeat the full request after resolving an ambiguous branch.
+5. Enable APPOINTMENT_WHATSAPP_ENABLED only after authorization. APPOINTMENT_REMINDERS_ENABLED queues a reminder 24 hours before an upcoming slot if still in the future when booked or moved. Enable before scheduling. Reconcile old queued tasks before starting a worker.
+
+The signed status URL is POST /api/v1/appointments/whatsapp/status/{workspace_id}/{task_id}. The worker claims tasks before provider I/O. Queued and sending are local states. Submitted means provider acceptance. Sent, delivered, failed and mock_sent remain separate. Replaced slots supersede queued updates. Reconcile a sending task against the provider before any retry. Never assume a timeout means the provider rejected the request.
+
+An earlier post-call rule could attempt WhatsApp after inferred interest or qualification. Inferred marketing is now blocked. A confirmed appointment follows the dedicated receipt path. For an actual failure, check the follow-up and tool record, workspace and version enablement, consent source and expiry, sender, content approval, HTTPS callback signature and matching message ID. No production log established the historical cause. Product catalogues, promotional templates and a general inbound messaging assistant remain outside this delivery path.
+
+See [appointment readiness](APPOINTMENT_WHATSAPP_READINESS.md) for the original integration contract.

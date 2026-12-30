@@ -11,7 +11,7 @@
 
 The existing workspace-scoped version update accepts `escalation_policy.business_profile`. Existing profiles are optional. Cloning copies the snapshot. No migration, geocoding or map request is required. Only public data belongs here. The profile is visible to workspace users with agent access.
 
-Category-specific fields supplement the approved service and price text. Only supported question intents can read these facts directly. Keep expiring promotions in the offer field and remove expired statements from uploaded files separately. Multiple branches describe locations and services. Staff calendars, availability, automatic nearest-branch distance calculations, live stock, automatic map delivery and verification of uploaded claims require separate integrations. The saved greeting is a script preview. Outbound speech can vary by objective and provider.
+Category-specific fields supplement the approved service and price text. Only supported question intents can read these facts directly. Keep expiring promotions in the offer field and remove expired statements from uploaded files separately. Multiple branches describe locations and services. Staff calendars, availability, automatic nearest-branch distance calculations, live stock, proactive map delivery and verification of uploaded claims require separate integrations. Direct requests can queue an approved map under the [messaging rules](WHATSAPP_SETUP.md). The saved greeting is a script preview. Outbound speech can vary by objective and provider.
 
 ## Add authorized contacts
 
