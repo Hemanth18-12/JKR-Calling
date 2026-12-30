@@ -32,6 +32,45 @@ import { useForm } from "react-hook-form";
 
 import { ContactProfilePanel } from "./contact-profile";
 
+function ContactImportForm({ workspaceId }: { workspaceId: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = React.useState(false);
+  const [message, setMessage] = React.useState("");
+  const upload = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const file = data.get("file");
+    if (!(file instanceof File) || !file.size || file.size > 100000) {
+      setMessage("Choose a UTF-8 CSV file up to 100 KB.");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await contactsApi.importCsv(workspaceId, await file.text(), data.get("authorized") === "on");
+      setMessage(`Added ${result.added}. Skipped ${result.duplicates} duplicates. No consent was granted.`);
+      form.reset();
+      router.refresh();
+    } catch (err) {
+      setMessage(err instanceof ApiClientError ? err.message : "Import failed. Check the file and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <details className="min-w-0 rounded-xl border border-border bg-surface p-4 text-sm">
+    <summary className="cursor-pointer font-semibold">Import contacts from CSV</summary>
+    <form onSubmit={upload} className="mt-3 space-y-3">
+      <p>Up to 200 contacts. Begin with <code>full_name,phone</code>. Optional columns are <code>preferred_language</code> and <code>lead_source</code>.</p>
+      <p>Existing numbers are skipped. Importing grants no calling or messaging permission.</p>
+      <input name="file" aria-label="Contacts CSV" className="w-full" type="file" accept=".csv,text/csv" required />
+      <label className="block"><input name="authorized" type="checkbox" required /> I am authorized to add these contacts.</label>
+      <Button size="sm" type="submit" loading={busy}>Import CSV</Button>
+      <p role="status">{message}</p>
+    </form>
+  </details>;
+}
+
 function NewContactForm({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -299,8 +338,9 @@ export function ContactsPage({
           )}
         </CardContent>
       </Card>
-      <div className="space-y-6">
+      <div className="min-w-0 space-y-6">
         <NewContactForm workspaceId={workspaceId} />
+        <ContactImportForm workspaceId={workspaceId} />
         <SuppressForm workspaceId={workspaceId} />
         {suppressionEntries.length > 0 ? (
           <Card>

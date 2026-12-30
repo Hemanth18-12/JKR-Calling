@@ -3,7 +3,13 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+
+class ContactImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    authorized: StrictBool
+    csv_text: str = Field(min_length=1, max_length=100000)
 
 
 class ContactCreate(BaseModel):

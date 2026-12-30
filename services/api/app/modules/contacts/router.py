@@ -7,12 +7,13 @@ from jkr_db.phone import mask_for_display
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import AuthContext, require_permission, workspace_db_for
-from app.modules.contacts import profile, service
+from app.modules.contacts import importer, profile, service
 from app.modules.contacts.schemas import (
     ConsentEventCreate,
     ConsentEventOut,
     ContactCreate,
     ContactDetail,
+    ContactImport,
     ContactOut,
     ProfileEdit,
     ProfileOut,
@@ -45,6 +46,15 @@ async def list_contacts(
 ) -> list[ContactOut]:
     contacts = await service.list_contacts(db, workspace_id=auth.workspace_id)
     return [ContactOut(**service.contact_out(c)) for c in contacts]
+
+
+@router.post("/import/csv")
+async def import_contacts_csv(
+    payload: ContactImport,
+    auth: AuthContext = Depends(require_permission("contacts:create")),
+    db: AsyncSession = Depends(workspace_db_for("contacts:create")),
+) -> dict[str, int]:
+    return await importer.import_contacts(db, auth.workspace_id, payload)
 
 
 @router.get("/export/csv")

@@ -7,16 +7,17 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from jkr_db.models.agents import Agent
-from jkr_db.models.contacts import Contact
+from jkr_db.models.contacts import Contact, SuppressionEntry
 from jkr_db.models.tenancy import Organization, Workspace
 from jkr_db.models.tools import Message
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.modules.contacts.profile import read_profile, update_profile
-from app.modules.contacts.schemas import ProfileEdit
+from app.modules.contacts.schemas import ContactImport, ProfileEdit
+from app.modules.contacts.importer import import_contacts, parse_contacts
 from app.modules.contacts.service import export_contacts_csv
 
 DATA = dict(notes="Follow up in May", interests="Samples", assigned_agent_id=None,
@@ -72,6 +73,52 @@ async def test_profile_and_history_isolation_and_masked_export():
             assert contact.phone_e164 not in masked
             assert list(csv.reader(io.StringIO(masked)))[1][1] == "' =2+2"
             assert contact.phone_e164 in await export_contacts_csv(db, workspace_id=workspace_id, unmasked=True)
+            db.add(SuppressionEntry(workspace_id=workspace_id, phone_e164="+12025550155", reason="manual_block"))
+            await db.flush()
+            upload = ContactImport(
+                csv_text="full_name,phone,preferred_language\nSame,+12025550143,hi-IN\nBlocked,+12025550155,te-IN\nRepeat,+1 202-555-0155,",
+                authorized=False,
+            )
+            with pytest.raises(HTTPException):
+                await import_contacts(db, workspace_id, upload)
+            upload.authorized = True
+            assert await import_contacts(db, workspace_id, upload) == {"added": 1, "duplicates": 2}
+            assert await import_contacts(db, workspace_id, upload) == {"added": 0, "duplicates": 3}
+            imported = await db.scalar(select(Contact).where(Contact.phone_e164 == "+12025550155"))
+            assert imported.is_suppressed and imported.consent_status == "none"
+            assert imported.full_name == "Blocked"
             await db.rollback()
     finally:
         await engine.dispose()
+
+@pytest.mark.parametrize("source", [
+    "full_name,phone,consent_status\nA,+12025550143,granted",
+    "full_name,phone,phone\nA,+12025550143,+12025550144",
+    "name,phone\nA,+12025550143",
+    "full_name,phone\nA,private",
+    "full_name,phone,preferred_language\nA,+12025550143,en-GB",
+    "full_name,phone\n" + "A,+12025550143\n" * 201,
+])
+def test_import_rejects_unsupported_or_invalid_data(source):
+    with pytest.raises(HTTPException) as error:
+        parse_contacts(source)
+    assert error.value.status_code == 422 and "private" not in error.value.detail
+
+
+def test_import_requires_create_permission_before_opening_session():
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from app.deps import with_workspace
+    from app.modules.contacts.router import router
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[with_workspace] = lambda: SimpleNamespace(
+        user=SimpleNamespace(is_platform_super_admin=False), workspace_id=uuid4(), permissions={"contacts:view"},
+    )
+    with TestClient(app) as client:
+        result = client.post("/contacts/import/csv", json={
+            "authorized": True, "csv_text": "full_name,phone\nFixture,+12025550143",
+        })
+        assert result.status_code == 403

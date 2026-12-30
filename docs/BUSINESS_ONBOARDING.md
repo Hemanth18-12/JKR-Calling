@@ -12,3 +12,11 @@
 The existing workspace-scoped version update accepts `escalation_policy.business_profile`. Existing profiles are optional. Cloning copies the snapshot. No migration, geocoding or map request is required. Only public data belongs here. The profile is visible to workspace users with agent access.
 
 Category-specific fields supplement the approved service and price text. Only supported question intents can read these facts directly. Keep expiring promotions in the offer field and remove expired statements from uploaded files separately. Multiple branches describe locations and services. Staff calendars, availability, automatic nearest-branch distance calculations, live stock, automatic map delivery and verification of uploaded claims require separate integrations. The saved greeting is a script preview. Outbound speech can vary by objective and provider.
+
+## Add authorized contacts
+
+In **Contacts**, add an individual or import a UTF-8 CSV with the header `full_name,phone`. Optional columns are `preferred_language` and `lead_source`. Use international numbers including the country prefix or Indian national numbers. Supported language codes are `en-IN`, `hi-IN`, `te-IN`, `hi-en-IN` and `te-en-IN`.
+
+The import accepts up to 200 rows per upload and requires contact creation access and authorization to store the data. The web file limit is 100 KB. Invalid rows stop the import. Existing normalized numbers remain untouched. Imported contacts start with no consent and retain applicable suppression. Record actual consent separately. Removing or changing a lead label never overrides suppression.
+
+Use **Profile** to review consent history and, with call viewing access, up to 20 recent records per activity type. Agent assignment and lead stages are team labels. They do not redirect traffic or trigger actions. Do not enter sensitive data in notes. Use **Suppress a number** to block contact. Search and filter the list before exporting. Web exports mask phone numbers, so they cannot be reimported as a source of phone numbers.

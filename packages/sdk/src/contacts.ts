@@ -21,6 +21,10 @@ function qs(workspaceId: string) {
 export const contactsApi = {
   list: (workspaceId: string, opts?: ApiFetchOptions) =>
     apiFetch<ContactOut[]>(`/contacts${qs(workspaceId)}`, { ...opts, method: "GET" }),
+  importCsv: (workspaceId: string, csv_text: string, authorized: boolean) =>
+    apiFetch<{ added: number; duplicates: number }>(`/contacts/import/csv${qs(workspaceId)}`, {
+      method: "POST", body: { csv_text, authorized },
+    }),
   create: (workspaceId: string, data: ContactCreate, opts?: ApiFetchOptions) =>
     apiFetch<ContactOut>(`/contacts${qs(workspaceId)}`, { ...opts, method: "POST", body: data }),
   get: (workspaceId: string, contactId: string, opts?: ApiFetchOptions) =>
