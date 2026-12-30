@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, time
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, AliasPath, AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class CampaignCreate(BaseModel):
@@ -17,6 +17,7 @@ class CampaignCreate(BaseModel):
     stop_conditions: list[str] = Field(default_factory=list)
     max_attempts: int = Field(default=3, ge=1, le=10)
     daily_budget_paise: int | None = Field(default=None, ge=0)
+    daily_call_limit: int = Field(default=100, ge=1, le=10000)
 
 
 class CampaignOut(BaseModel):
@@ -32,6 +33,7 @@ class CampaignOut(BaseModel):
     mode: str
     max_attempts: int
     daily_budget_paise: int | None
+    daily_call_limit: int = Field(default=100, validation_alias=AliasChoices("daily_call_limit", AliasPath("retry_policy", "daily_call_limit")))
     legal_reviewed_at: datetime | None
     created_at: datetime
 
@@ -43,12 +45,16 @@ class CampaignScheduleOut(BaseModel):
     calling_window_end: time
     days_of_week: list[int]
     timezone: str
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
 
 class CampaignScheduleUpdate(BaseModel):
     calling_window_start: time | None = None
     calling_window_end: time | None = None
     days_of_week: list[int] | None = None
+    starts_at: AwareDatetime | None = None
+    ends_at: AwareDatetime | None = None
 
 
 class CampaignContactSummary(BaseModel):

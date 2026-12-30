@@ -125,3 +125,63 @@ async def test_campaign_rejects_unverified_live_session(monkeypatch):
     )
     assert outcome is None
     assert client.post.await_count == 1
+
+
+async def test_dispatch_live_unsupported_before_provider_work(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app import dialer
+
+    db, redis = AsyncMock(), AsyncMock()
+    db.scalar.return_value = SimpleNamespace(status="active", mode="live")
+    provider = AsyncMock()
+    monkeypatch.setattr(dialer, "_run_mock_call", provider)
+    result = await dialer.run_dispatch_batch(db, redis, dialer.Settings(_env_file=None, enable_live_calls=True),
+                                             campaign_id=uuid.uuid4(), workspace_id=uuid.uuid4())
+    assert result == {"completed": False, "reschedule_in_seconds": None}
+    provider.assert_not_called()
+    db.get.assert_not_called()
+
+
+async def test_daily_limit_and_invalid_zone_block_dispatch(monkeypatch):
+    from datetime import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app import dialer
+
+    for timezone, limit, count, expected in [
+        ("Asia/Kolkata", 3, 3, 300),
+        ("BadTimezone", 3, 0, None),
+        ("Asia/Kolkata", 0, 0, None),
+    ]:
+        db, redis = AsyncMock(), AsyncMock()
+        campaign = SimpleNamespace(mode="dry_run", status="active", agent_id=uuid.uuid4(), agent_version_id=uuid.uuid4(),
+                                   retry_policy={"daily_call_limit": limit}, daily_budget_paise=100)
+        schedule = SimpleNamespace(timezone=timezone, starts_at=None, ends_at=None,
+                                   calling_window_start=time.min, calling_window_end=time.max, days_of_week=list(range(7)))
+        db.scalar.side_effect = [campaign, schedule, campaign.agent_version_id, count]
+        fetch = AsyncMock()
+        monkeypatch.setattr(dialer, "_fetch_work_items", fetch)
+        result = await dialer.run_dispatch_batch(db, redis, dialer.Settings(_env_file=None),
+                                                 campaign_id=uuid.uuid4(), workspace_id=uuid.uuid4())
+        assert result["reschedule_in_seconds"] == expected
+        fetch.assert_not_called()
+
+
+async def test_suppressed_retry_is_cancelled_without_dispatch(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from app import dialer
+
+    campaign = SimpleNamespace(id=uuid.uuid4())
+    cc = SimpleNamespace(id=uuid.uuid4(), attempt_count=1, status="retry_scheduled")
+    retry = SimpleNamespace(cancelled_at=None, executed_at=None)
+    db = MagicMock(flush=AsyncMock())
+    redis = AsyncMock()
+    monkeypatch.setattr(dialer, "run_safety_gate", AsyncMock(return_value=[{"check": "not_suppressed", "passed": False}]))
+    await dialer._process_item(db, redis, dialer.Settings(_env_file=None), campaign=campaign,
+                               workspace=SimpleNamespace(id=uuid.uuid4()), schedule=None,
+                               campaign_contact=cc, contact=SimpleNamespace(), retry_job=retry)
+    assert cc.status == "suppressed" and retry.cancelled_at and not retry.executed_at
+    assert not db.add.call_args.args[0].dispatched
+    redis.set.assert_not_called()
