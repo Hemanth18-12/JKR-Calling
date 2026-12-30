@@ -33,7 +33,7 @@ export default async function AgentTestLabTabPage({ params }: { params: { agentI
           <ArrowDownRight className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary" />
         </a>
       </nav>
-      <LiveRealCallCard workspaceId={workspace.id} agentId={params.agentId} />
+      <LiveRealCallCard key={workspace.id} workspaceId={workspace.id} agentId={params.agentId} />
       <TestLabChat workspaceId={workspace.id} agentId={params.agentId} />
     </div>
   );
