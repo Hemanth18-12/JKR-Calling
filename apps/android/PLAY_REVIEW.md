@@ -31,3 +31,7 @@ For each group, verify collection and sharing, optionality, purpose, encryption 
 - Provide a reviewer test account and staging procedure with mock calls. Do not publish credentials.
 - Check the current Play target, developer account and testing requirements. Confirm the required listing assets, permissions, content rating, audience and billing policy.
 - Confirm the deletion request queue is monitored and completed within the published timeline. Provide the public deletion URL and privacy policy URL in the Play listing.
+
+## V3 release evidence still needed
+
+Capture real screenshots of agent setup, the branch editor, consent history, appointments and wallet using fictional data. Exercise the Back button, onscreen keyboard, airplane mode, reauthentication, logout and account deletion on a physical device or emulator. Confirm the Play signing fingerprint and public Digital Asset Links file. Include uploaded customer CSVs, branch addresses and opt-in message delivery records in the data inventory. Map sharing uses owner-supplied links. The launcher does not need phone, microphone, contacts or location access.

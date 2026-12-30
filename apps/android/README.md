@@ -38,3 +38,9 @@ Account deletion requests are accessible under Settings and at `/account-deletio
 - [Play target SDK requirements](https://developer.android.com/google/play/requirements/target-sdk)
 - [Data safety](https://support.google.com/googleplay/android-developer/answer/10787469)
 - [Account deletion](https://support.google.com/googleplay/android-developer/answer/13327111)
+
+## V3 review build
+
+Run `./gradlew :app:assembleDebug :app:lintDebug :app:bundleRelease` from this directory using JDK 17 and SDK 36. Check `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/bundle/release/app-release.aab`. The release bundle is unsigned without the upload keystore. Version code 2 is for review. Check the actual Play version history before signing. This shell loads the configured HTTPS origin. Installing an APK alone does not deploy the V3 web branch.
+
+Verify the business tab, branch selector, customer activity and reschedule flow with the shared mobile web interface. A browser toolbar means the origin has not been verified or the browser is using a fallback. Register the matching SHA-256 fingerprint for the debug package only on a test origin. Keep debug certificates off the public association file.
