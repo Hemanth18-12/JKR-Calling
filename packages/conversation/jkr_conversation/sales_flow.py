@@ -102,3 +102,24 @@ def guard_sales(decision, *, state: dict, extraction, utterance: str):
     # Questions and concerns remain eligible for grounded answers, never booking.
     return replace(decision, action="ASK_FIELD", reason="sales_wait_" + stage, target_field=None)
 
+
+
+def outbound_opening(business: str, objective: str, product: str | None, language: str) -> str:
+    """Use only public, stable speech in greetings. Save personal context for verified callers."""
+    if objective in SALES_OBJECTIVES:
+        return sales_opening(business, product, language)
+    subjects = {
+        "collect_feedback": ("your feedback", "మీ అభిప్రాయం", "आपकी राय", "మీ feedback", "आपके feedback"),
+        "renewal_reminder": ("renewal options", "పునరుద్ధరణ అవకాశాలు", "नवीनीकरण के विकल्प", "renewal options", "renewal options"),
+        "callback": ("your callback request", "మీరు కోరిన తిరుగు పిలుపు", "आपके अनुरोध", "మీ callback request", "आपकी callback request"),
+    }
+    en, te, hi, te_mix, hi_mix = subjects.get(
+        objective, ("our support services", "మా సహాయ సేవలు", "हमारी सहायता सेवाओं", "మా support services", "हमारी support services")
+    )
+    return {
+        "en-IN": f"Hi, I'm an AI assistant from {business}. I'm calling about {en}. Is this a good time?",
+        "te-IN": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {te} గురించి మాట్లాడాలని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "hi-IN": f"नमस्कार, मैं {business} का एआई सहायक हूँ। {hi} के बारे में फ़ोन किया है। क्या अभी बात कर सकते हैं?",
+        "te-en-IN": f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. {te_mix} గురించి call చేశాను. ఇప్పుడు మాట్లాడటానికి time ఉందా?",
+        "hi-en-IN": f"नमस्ते, मैं {business} की AI assistant हूँ। {hi_mix} के बारे में call किया है। क्या अभी बात करना convenient है?",
+    }[get_language_profile(language).code]

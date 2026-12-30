@@ -19,9 +19,10 @@ from jkr_db.models.knowledge import (
     KnowledgeChunk,
     KnowledgeDocument,
     KnowledgeDocumentAgent,
+    KnowledgeDocumentVersion,
     RetrievalEvent,
 )
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_conversation.schemas import RagChunk
@@ -86,10 +87,32 @@ async def search_knowledge_with_timing(
     distance_expr = KnowledgeChunk.embedding.cosine_distance(query_embedding)
     t0 = time.perf_counter()
 
+    # Legacy single-version documents may predate current_version_id.
+    # If no revision is selected, never guess between conflicting versions.
+    revisions = (
+        select(func.count(KnowledgeDocumentVersion.id))
+        .where(KnowledgeDocumentVersion.document_id == KnowledgeDocument.id,
+               KnowledgeDocumentVersion.workspace_id == workspace_id)
+        .correlate(KnowledgeDocument)
+        .scalar_subquery()
+    )
     stmt = (
         select(KnowledgeChunk, KnowledgeDocument.title, distance_expr.label("distance"))
         .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
-        .where(KnowledgeChunk.workspace_id == workspace_id, KnowledgeChunk.approval_state == "approved")
+        .join(KnowledgeDocumentVersion, KnowledgeDocumentVersion.id == KnowledgeChunk.document_version_id)
+        .where(
+            KnowledgeDocument.workspace_id == workspace_id,
+            KnowledgeDocumentVersion.workspace_id == workspace_id,
+            KnowledgeDocumentVersion.document_id == KnowledgeDocument.id,
+            KnowledgeChunk.workspace_id == workspace_id,
+            KnowledgeChunk.approval_state == "approved",
+            KnowledgeDocument.approval_state == "approved",
+            or_(KnowledgeDocument.expiry_at.is_(None), KnowledgeDocument.expiry_at > func.now()),
+            or_(
+                KnowledgeDocument.current_version_id == KnowledgeChunk.document_version_id,
+                and_(KnowledgeDocument.current_version_id.is_(None), revisions == 1),
+            ),
+        )
     )
 
     if agent_id is not None:
@@ -103,9 +126,12 @@ async def search_knowledge_with_timing(
         stmt = stmt.where(
             or_(
                 KnowledgeDocument.scope == "workspace",
-                KnowledgeDocument.id.in_(agent_subq),
+                and_(KnowledgeDocument.scope == "agent", KnowledgeDocument.id.in_(agent_subq)),
             )
         )
+
+    else:
+        stmt = stmt.where(KnowledgeDocument.scope == "workspace")
 
     stmt = stmt.order_by(distance_expr).limit(top_k)
     result = await db.execute(stmt)

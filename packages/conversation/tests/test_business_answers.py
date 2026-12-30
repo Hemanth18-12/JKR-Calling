@@ -1,0 +1,114 @@
+"""Fictional business examples. None of these fixtures describe an actual merchant."""
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+
+from jkr_conversation.engine import process_turn
+from jkr_conversation.sales_flow import outbound_opening
+from jkr_conversation.schemas import ConversationPolicySnapshot
+from jkr_conversation.state import new_conversation_state
+
+NOW = datetime(2026, 12, 30, 4, tzinfo=UTC)
+PROFILES = ("en-IN", "te-IN", "te-en-IN", "hi-IN", "hi-en-IN")
+
+
+class NoInference:
+    def __getattr__(self, name):
+        pytest.fail(f"Unexpected provider call {name}")
+
+
+def conversation(profile, language="en-IN", business="Aaha Dental Care"):
+    return {
+        **new_conversation_state(objective="book_appointment", language=language),
+        "live_real_call": True, "business_identity": business, "sales_stage": "permission",
+        "business_profile": {"timezone": "Asia/Kolkata", **profile}, "started_at": NOW.isoformat(),
+    }
+
+
+async def turn(state, text, mode="legacy", now=NOW):
+    result = await process_turn(
+        None, workspace_id=uuid4(), call_session_id=uuid4(), state=state, now=now,
+        customer_utterance=text, conversation_policy=ConversationPolicySnapshot(max_call_duration_seconds=86400),
+        llm_client=NoInference(), engine_mode=mode,
+    )
+    assert "extraction" not in result.latency_ms
+    assert not result.tool_calls_requested
+    return result
+
+
+@pytest.mark.parametrize("language,text,marker", [
+    ("en-IN", "Where is your hospital?", "address"),
+    ("te-IN", "మీ ఆసుపత్రి ఎక్కడ ఉంది?", "చిరునామా"),
+    ("te-en-IN", "మీ hospital ఎక్కడ ఉంది?", "address"),
+    ("hi-IN", "आपका अस्पताल कहाँ है?", "पता"),
+    ("hi-en-IN", "आपका hospital कहाँ है?", "address"),
+])
+async def test_branch_selection_and_memory(language, text, marker):
+    state = conversation({"branches": [
+        {"name": "East", "address": "Garden Road", "hours": "Daily", "landmark": "Post office"},
+        {"name": "West", "address": "Lake Road", "hours": "Friday"},
+    ]}, language)
+    first = await turn(state, text)
+    assert "Road" not in first.reply_text
+    second = await turn(first.state, "East")
+    assert marker in second.reply_text and "Garden Road" in second.reply_text
+    assert "Post office" in second.reply_text and "Lake Road" not in second.reply_text
+    third = await turn(second.state, "Hours?")
+    assert "Daily" in third.reply_text and "Friday" not in third.reply_text
+    assert third.state["last_turn_debug"]["business_source"] == "branches.hours"
+
+
+@pytest.mark.parametrize("mode", ["legacy", "fast"])
+@pytest.mark.parametrize("business,profile,question,answer", [
+    ("Aaha Dental Care", {"prices": "Consultation one hundred rupees"}, "Tell me the price first", "one hundred"),
+    ("Crazy Cloths", {"offer": "Free scarf with a coat", "offer_expires": "2026-12-30"}, "Any discounts?", "Free scarf"),
+    ("Test Academy", {"facts": {"Admission deadlines": "July first"}}, "Admission deadline?", "July first"),
+    ("Test Estates", {"facts": {"Amenities": "Gym and pool"}}, "What amenities are there?", "Gym and pool"),
+    ("Test Online", {"facts": {"Warranty": "Two years"}}, "Warranty कितनी है?", "Two years"),
+    ("Test Repairs", {"facts": {"Service areas": "North only"}}, "What areas do you cover?", "North only"),
+])
+async def test_verified_answers_without_llm_or_embedding(mode, business, profile, question, answer):
+    result = await turn(conversation(profile, business=business), question, mode)
+    assert answer in result.reply_text
+    assert result.state["last_turn_debug"]["business_source"]
+    assert not result.call_should_end and result.state["known_fields"] == {}
+
+
+@pytest.mark.parametrize("expires", ["2026-12-30", "", "pending"])
+async def test_expiry_is_checked_at_business_midnight(expires):
+    state = conversation({"offer": "Free bag", "offer_expires": expires})
+    result = await turn(state, "Any offers?", now=datetime(2026, 12, 30, 18, 30, tzinfo=UTC))
+    assert "Free bag" not in result.reply_text
+    assert "verify" in result.reply_text
+
+
+async def test_question_interrupts_slot_confirmation_without_erasing_fields():
+    state = conversation({"prices": "Consultation five hundred rupees"})
+    recap = await turn(state, "Book my appointment for today at 5 PM")
+    assert recap.state["pending_slot_iso"]
+    answer = await turn(recap.state, "Tell me the price first")
+    assert "five hundred" in answer.reply_text
+    assert answer.state["known_fields"] == recap.state["known_fields"]
+    assert "pending_slot_iso" not in answer.state
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("Don't call again", "do_not_call"), ("ఫోన్ చేయకండి", "do_not_call"),
+    ("कॉल मत करो", "do_not_call"), ("Wrong number", "wrong_number"),
+])
+async def test_stop_overrides_sales_and_pending_confirmation(text, reason):
+    state = conversation({"services": "Repairs"})
+    state["pending_confirmation"] = {"field": "reason_for_visit", "candidate_value": "Repairs"}
+    answer = await turn(state, text)
+    assert answer.end_reason == reason and answer.call_should_end
+
+
+@pytest.mark.parametrize("language", PROFILES)
+def test_objective_specific_outbound_opening(language):
+    openings = {
+        outbound_opening("Fictional Shop", objective, None, language)
+        for objective in ("collect_feedback", "renewal_reminder", "qualify_and_route", "qualify_lead")
+    }
+    assert len(openings) == 4
+    assert all("Fictional Shop" in text and "?" in text and "How can I help" not in text for text in openings)

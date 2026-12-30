@@ -266,3 +266,41 @@ async def test_agent_scoping_isolation():
                 await db.execute(text(f"DELETE FROM {table} WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
         await _cleanup_workspace(workspace_id)
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["expired", "rejected", "unscoped", "superseded", "ambiguous_version"])
+async def test_old_approved_chunk_is_insufficient_on_its_own(mode):
+    from datetime import UTC, datetime, timedelta
+    from jkr_conversation.rag import search_knowledge
+    from jkr_db.models.knowledge import KnowledgeDocument, KnowledgeDocumentVersion
+    from jkr_db.session import workspace_scoped_session
+    from sqlalchemy import select
+
+    workspace_id = await _seed_workspace_with_one_approved_chunk()
+    try:
+        async with workspace_scoped_session(workspace_id) as db:
+            document = (await db.execute(select(KnowledgeDocument).where(
+                KnowledgeDocument.workspace_id == workspace_id
+            ))).scalar_one()
+            if mode == "expired":
+                document.expiry_at = datetime.now(UTC) - timedelta(days=1)
+            elif mode == "rejected":
+                document.approval_state = "rejected"
+            elif mode == "unscoped":
+                document.scope = "agent"
+            else:
+                revision = KnowledgeDocumentVersion(
+                    workspace_id=workspace_id, document_id=document.id, version_number=2,
+                )
+                db.add(revision)
+                await db.flush()
+                if mode == "superseded":
+                    document.current_version_id = revision.id
+            await db.flush()
+            chunks, matched = await search_knowledge(
+                db, workspace_id=workspace_id, query="root canal treatment costs between 8000 and 12000 rupees",
+            )
+            assert chunks == [] and matched is False
+    finally:
+        await _cleanup_workspace(workspace_id)

@@ -22,6 +22,7 @@ from jkr_db.models.calls import TranscriptCorrectionEvent
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_conversation import (
+    business_answers,
     domain_vocabulary,
     extractor,
     fast_router,
@@ -265,9 +266,20 @@ async def process_turn(
         (new_state.get("ambiguous_clock") and answer in {"am", "pm", "morning", "evening", "ఉదయం", "సాయంత్రం", "सुबह", "शाम"})
         or (new_state.get("pending_appointment_slot") and answer in {"yes", "yes please", "yes book it", "confirm it", "అవును", "हाँ", "हां"})
     )
-    if booking_request or no_more or finish or goodbye or slot_response:
-        # Neither phrase is a field value, a callback request or consent.
-        extraction = ExtractionResult(turn_intent="answer", turn_path="fast_path")
+    from jkr_conversation.sales_flow import YES, NO
+
+    sales_response = live and new_state.get("sales_stage") in {"permission", "interest", "offer"} and answer in YES | NO
+    safety = live and (policy.detect_do_not_call(answer) or policy.detect_wrong_number(answer)
+                       or policy.detect_human_handoff(answer))
+    business_answer = None
+    if not (safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
+        business_answer = business_answers.answer_question(new_state, customer_utterance, now)
+    if business_answer:
+        extraction = ExtractionResult(turn_intent="question", detected_question=True, is_mock=False, turn_path="fast_path")
+        fast_path_hit = True
+    elif safety or sales_response or booking_request or no_more or finish or goodbye or slot_response:
+        # Safety flags are applied by the unconditional policy backstop below.
+        extraction = ExtractionResult(turn_intent="answer", is_mock=False, turn_path="fast_path")
         fast_path_hit = True
     elif not live and policy.detect_appointment_confirmation(customer_utterance):
         extraction = ExtractionResult(turn_intent="answer", appointment_confirmed=True, turn_path="fast_path")
@@ -281,10 +293,7 @@ async def process_turn(
     latency_ms["fast_router"] = int((time.perf_counter() - t0) * 1000)
 
     domain_terms: list[DomainTermSnapshot] = []
-    if fast_path_hit:
-        latency_ms["domain_vocabulary"] = 0
-        latency_ms["extraction"] = 0
-    else:
+    if not fast_path_hit:
         t0 = time.perf_counter()
         if agent_id is not None:
             domain_terms = await domain_vocabulary.load_domain_terms(db, workspace_id=workspace_id, agent_id=agent_id)
@@ -471,6 +480,13 @@ async def process_turn(
                     known_fields.pop("preferred_time")
                     new_state["missing_fields"].append("preferred_time")
                     decision = replace(decision, reason="appointment_slot_unavailable", target_field="preferred_time")
+    if business_answer and decision.answer_question_first:
+        # A branch answer or fee enquiry cannot authorize the pending appointment.
+        new_state.pop("pending_appointment_slot", None)
+        new_state.pop("pending_slot_iso", None)
+        decision = PlannerDecision(action="DEFER_QUESTION", reason="business_profile_answer", answer_question_first=True)
+    else:
+        business_answer = None
     latency_ms["planning"] = int((time.perf_counter() - t0) * 1000)
 
     rag_chunks: list = []
@@ -572,7 +588,7 @@ async def process_turn(
         new_state["pending_confirmation"] = None
 
     t0 = time.perf_counter()
-    raw_reply = await prompt_builder.generate(
+    raw_reply = business_answer.text if business_answer else await prompt_builder.generate(
         decision=decision, extraction=extraction, state=new_state, rag_chunks=rag_chunks,
         conversation_policy=conversation_policy, business_identity=business_identity,
         language=new_state.get("language", "en-IN"), recent_turns=recent_turns, llm_client=client,
@@ -580,7 +596,8 @@ async def process_turn(
         on_speakable_chunk=on_speakable_chunk, latency_sink=latency_ms, cancellation_token=cancellation_token,
         recent_interrupt_count=recent_interrupt_count,
     )
-    latency_ms["generation"] = int((time.perf_counter() - t0) * 1000)
+    if not business_answer:
+        latency_ms["generation"] = int((time.perf_counter() - t0) * 1000)
 
     # For free LLM generation, the model naturally contextualizes and acknowledges the customer.
     # Mechanical canned acknowledgement prepending is only applied when using canned fallbacks.
@@ -659,6 +676,7 @@ async def process_turn(
         # distribution this enables measuring.
         "turn_path": extraction.turn_path,
         "rag_ran": bool(decision.rag_query),
+        "business_source": business_answer.source if business_answer else None,
     }
 
     return ConversationTurnResult(
