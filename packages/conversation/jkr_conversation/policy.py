@@ -193,3 +193,20 @@ def fallback_text(*, kind: str, language: str) -> str:
     to say *something* safe)."""
     table = _FALLBACK_TABLES[kind]
     return table.get(lang_prefix(language), table["en"])
+
+
+def requests_callback(text: str) -> bool:
+    """Match affirmative requests. Never use speech as a forwarding destination."""
+    import re
+
+    words = text.casefold().strip().rstrip("?.!।")
+    if re.search(r"\b(?:no|not|never|don't|don’t|cancel|stop|instead of|why|if)\b|వద్దు|చేయకండి|नहीं|मत", words):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:please|can you|could you|would you|can someone|could someone|please can you)\s+)?"
+        r"(?:call me(?: back)?|call back|(?:i (?:need|want)|schedule|arrange|request) a callback)"
+        r"(?: (?:please|today|tomorrow|later|next week|in the (?:morning|evening)|at \d{1,2}(?::\d{2})?\s*(?:am|pm)?))*"
+        r"|(?:నాకు )?(?:రేపు |తర్వాత |మళ్లీ )?(?:call|కాల్|ఫోన్) చేయండి(?: అండి)?"
+        r"|(?:मुझे )?(?:कल |बाद में |फिर )?(?:call|कॉल|फोन|फ़ोन) (?:करें|करना|कीजिए|कर दीजिए)",
+        words,
+    ))

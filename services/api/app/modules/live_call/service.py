@@ -659,6 +659,11 @@ _END_REASON_BY_PLANNER_REASON = {
 
 
 def _end_reason_for(result: ConversationTurnResult) -> str:
+    # Pending callback requests never imply an established transfer.
+    if result.planner_reason in {"callback_requested", "handoff_unavailable"} or any(
+        tool.tool_name == "create_human_callback" for tool in getattr(result, "tool_calls_requested", ())
+    ):
+        return "completed"
     return _END_REASON_BY_PLANNER_REASON.get(
         result.planner_reason, "transferred" if result.planner_action == "HUMAN_HANDOFF" else "completed"
     )
@@ -774,6 +779,26 @@ def _confirmed_booking_reply(receipt: dict, state: dict) -> str:
 
 
 def _spoken_tool_reply(result: ConversationTurnResult, failed: bool, language_code: str) -> str:
+    if getattr(result, "planner_action", None) == "HUMAN_HANDOFF":
+        receipt = result.state.get("tool_results", {}).get("create_human_callback") or {}
+        try:
+            saved = not failed and bool(uuid.UUID(str(receipt["handoff_id"])).int)
+        except (ValueError, KeyError, TypeError):
+            saved = False
+        lang = result.state.get("language", language_code)
+        if saved:
+            return {
+                "te-IN": "మా సిబ్బంది మీకు ఫోన్ చేయాలన్న అభ్యర్థన నమోదు చేశాను అండి.",
+                "hi-IN": "हमारी टीम से फ़ोन के लिए आपका अनुरोध दर्ज हो गया है।",
+                "te-en-IN": "మీ callback request నమోదు చేశాను అండి.",
+                "hi-en-IN": "आपकी callback request दर्ज हो गई है।",
+            }.get(lang, "I've recorded your request for a call from our team.")
+        return {
+            "te-IN": "క్షమించండి, మీ అభ్యర్థనను నమోదు చేయలేకపోయాను. దయచేసి మా కార్యాలయాన్ని సంప్రదించండి.",
+            "hi-IN": "क्षमा करें, आपका अनुरोध दर्ज नहीं हो सका। कृपया सीधे हमारी टीम से संपर्क करें।",
+            "te-en-IN": "మీ callback request save కాలేదు అండి. మా team ని నేరుగా contact చేయండి.",
+            "hi-en-IN": "आपकी callback request save नहीं हुई। कृपया सीधे हमारी team से संपर्क करें।",
+        }.get(lang, "I couldn't record a callback request. Please contact our team directly.")
     if failed:
         return _tool_failure_reply(language_code)
     if any(t.tool_name == "book_appointment" and t.tool_input.get("require_exact_slot")

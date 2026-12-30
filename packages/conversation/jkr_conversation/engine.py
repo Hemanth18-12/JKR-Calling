@@ -271,13 +271,14 @@ async def process_turn(
     sales_response = live and new_state.get("sales_stage") in {"permission", "interest", "offer"} and answer in YES | NO
     safety = live and (policy.detect_do_not_call(answer) or policy.detect_wrong_number(answer)
                        or policy.detect_human_handoff(answer))
+    callback = (live or new_state.get("is_mock")) and not safety and policy.requests_callback(customer_utterance)
     business_answer = None
-    if not (safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
+    if not (callback or safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
         business_answer = business_answers.answer_question(new_state, customer_utterance, now)
     if business_answer:
         extraction = ExtractionResult(turn_intent="question", detected_question=True, is_mock=False, turn_path="fast_path")
         fast_path_hit = True
-    elif safety or sales_response or booking_request or no_more or finish or goodbye or slot_response:
+    elif callback or safety or sales_response or booking_request or no_more or finish or goodbye or slot_response:
         # Safety flags are applied by the unconditional policy backstop below.
         extraction = ExtractionResult(turn_intent="answer", is_mock=False, turn_path="fast_path")
         fast_path_hit = True
@@ -326,7 +327,7 @@ async def process_turn(
         new_state.pop("pending_appointment_slot", None)
         new_state.pop("pending_slot_iso", None)
         new_state.pop("reopened_from_closing", None)
-    if live and new_state.get("objective") == "book_appointment":
+    if live and not callback and new_state.get("objective") == "book_appointment":
         from jkr_conversation.appointment_confirmation import extract_slot
         if new_state.get("ambiguous_clock") and booking_request and not any(c.isdigit() for c in customer_utterance):
             # A restatement of the same booking intent is not a new slot.
@@ -453,10 +454,17 @@ async def process_turn(
 
     t0 = time.perf_counter()
     decision = planner.decide(extraction=extraction, state=new_state, conversation_policy=conversation_policy, now=now)
-    if new_state.get("live_real_call"):
+    if live or callback:
         from jkr_conversation.appointment_confirmation import guard_live_booking
         from jkr_conversation.sales_flow import guard_sales
-        if (finish or goodbye) and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"} and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+        if callback and decision.action != "SAFETY_STOP" and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+            new_state["callback_requested"] = True
+            new_state["customer_requested_human"] = True
+            decision = PlannerDecision(action="HUMAN_HANDOFF", reason="callback_requested")
+        elif (extraction.wants_human and not conversation_policy.human_transfer_enabled
+              and decision.action != "SAFETY_STOP" and decision.reason not in {"max_turns_reached", "max_duration_reached"}):
+            decision = PlannerDecision(action="HUMAN_HANDOFF", reason="handoff_unavailable")
+        elif (finish or goodbye) and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"} and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
             decision = PlannerDecision(action="COMPLETE_OBJECTIVE", reason="appointment_declined")
         elif (no_more and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"}
                 and decision.reason not in {"max_turns_reached", "max_duration_reached"}
@@ -627,11 +635,18 @@ async def process_turn(
         new_state["last_acknowledgement"] = formatted.acknowledgement_used
 
     tool_calls: list[ToolCallRequest] = []
-    if decision.action == "HUMAN_HANDOFF":
+    if decision.action == "HUMAN_HANDOFF" and live:
+        new_state["handoff_attempted"] = True
+    if decision.action == "HUMAN_HANDOFF" and conversation_policy.human_transfer_enabled:
+        # The handoff is a pending staff request. The requested window is
+        # preserved verbatim, never parsed as an appointment or a target phone.
+        packet = {"known_fields": known_fields, "last_customer_utterance": customer_utterance}
+        if callback:
+            packet = {"callback_request": customer_utterance, "timezone": new_state.get("timezone")}
         tool_calls.append(
             ToolCallRequest(
                 tool_name="create_human_callback",
-                tool_input={"reason": "customer_requested", "packet": {"known_fields": known_fields, "last_customer_utterance": customer_utterance}},
+                tool_input={"reason": "customer_requested", "packet": packet},
                 idempotency_suffix="human_handoff",
             )
         )

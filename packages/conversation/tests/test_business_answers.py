@@ -112,3 +112,36 @@ def test_objective_specific_outbound_opening(language):
     }
     assert len(openings) == 4
     assert all("Fictional Shop" in text and "?" in text and "How can I help" not in text for text in openings)
+
+
+@pytest.mark.parametrize("utterance", [
+    "Call me tomorrow at 5 PM", "రేపు కాల్ చేయండి", "రేపు call చేయండి",
+    "कल फोन कीजिए", "कल call कर दीजिए",
+])
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_callback_window_never_replaces_a_pending_slot(utterance, enabled):
+    state = conversation({"services": "Fictional consultation"})
+    recap = await turn(state, "Book my appointment for today at 5 PM")
+    result = await process_turn(
+        None, workspace_id=uuid4(), call_session_id=uuid4(), state=recap.state, now=NOW,
+        customer_utterance=utterance, conversation_policy=ConversationPolicySnapshot(human_transfer_enabled=enabled),
+        llm_client=NoInference(),
+    )
+    assert result.planner_reason == "callback_requested"
+    assert result.state["known_fields"] == recap.state["known_fields"]
+    assert not result.state.get("pending_slot_iso")
+    if enabled:
+        tool, = result.tool_calls_requested
+        assert tool.tool_name == "create_human_callback"
+        assert tool.tool_input["packet"]["callback_request"] == utterance
+    else:
+        assert not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("text", [
+    "Do not call me tomorrow", "Don't call me", "Call my manager", "Call me at +10000000000",
+    "Call me to book an appointment", "Why did you call me?", "నాకు కాల్ చేయకండి", "मुझे कॉल मत करो",
+])
+def test_callback_parser_rejects_negation_and_forwarding(text):
+    from jkr_conversation.policy import requests_callback
+    assert not requests_callback(text)

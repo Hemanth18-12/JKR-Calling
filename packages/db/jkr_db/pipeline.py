@@ -79,6 +79,11 @@ async def _dispatch_follow_up(
     idempotency_key = f"followup-{follow_up_task.id}-{channel}"
 
     if channel == "whatsapp":
+        if category in {"interested", "qualified"}:
+            # This also protects older queued jobs created before the request gate.
+            follow_up_task.status = "failed"
+            follow_up_task.payload = {**follow_up_task.payload, "error": "No explicit marketing request"}
+            return
         try:
             if category == "appointment_booked":
                 # Confirmation must refer to this exact customer/call and a real
@@ -151,7 +156,16 @@ async def _dispatch_follow_up(
 
 
 def _should_dispatch_follow_up(call_session: CallSession, category: str) -> bool:
-    """Test Lab must not create production follow-ups or suppress real contacts."""
+    """A model-inferred lead category is never permission to send marketing."""
+    state = getattr(call_session, "state", None) or {}
+    if category in {"qualified", "interested"}:
+        # Generic lead scoring carries no explicit marketing request. Use
+        # the separate consented message flow for requested follow-ups.
+        return False
+    if category == "callback_requested" or (category == "needs_human" and state.get("handoff_attempted")):
+        # The live tool has its own idempotency key and authorization.
+        # A post-call retry must not create another handoff or bypass denial.
+        return False
     return (
         not call_session.is_mock
         and call_session.contact_id is not None
@@ -203,6 +217,12 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
     category, lead_score, reasons = _classify_outcome(
         objective=objective, objective_status=objective_status, known_fields=known_fields, transcript_text=full_transcript_text,
     )
+    if state.get("do_not_call") or objective_status == "do_not_call":
+        category, lead_score, reasons = "do_not_call", "not_qualified", ["Customer opted out"]
+    elif state.get("wrong_number") or objective_status == "wrong_number":
+        category, lead_score, reasons = "wrong_number", "not_qualified", ["Customer reported a wrong number"]
+    elif state.get("callback_requested") and category not in {"do_not_call", "wrong_number"}:
+        category, lead_score, reasons = "callback_requested", "warm", ["Customer requested a callback"]
     apt_check = await db.execute(
         select(Appointment).where(Appointment.call_session_id == call_id, Appointment.workspace_id == workspace_id, Appointment.status.in_(["scheduled", "confirmed"])).order_by(Appointment.created_at.desc()).limit(1)
     )
