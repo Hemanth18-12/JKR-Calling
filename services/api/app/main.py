@@ -127,6 +127,8 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     from fastapi.encoders import jsonable_encoder
 
     errors = exc.errors()
+    if "/live-call" in request.url.path:
+        errors = [{k: item[k] for k in ("loc", "msg", "type") if k in item} for item in errors]
     if errors:
         first_err = errors[0]
         msg = str(first_err.get("msg", "Validation failed"))
@@ -152,6 +154,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    if "/live-call" in request.url.path:
+        # DB exceptions may include bound OTP digests or phone numbers.
+        logger.error("Live call request failed (%s)", type(exc).__name__)
+        return JSONResponse(status_code=500, content={
+            "error": {"code": 500, "message": "Test call service unavailable. Please retry later.", "details": {}}
+        })
     logger.error("Unhandled exception processing %s %s: %s", request.method, request.url.path, exc, exc_info=True)
     return JSONResponse(
         status_code=500,

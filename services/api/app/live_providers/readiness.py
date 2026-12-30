@@ -97,10 +97,11 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
 
     if not settings.enable_live_calls:
         call_blockers.append("ENABLE_LIVE_CALLS is disabled.")
+    destination_issues = warnings if settings.testlab_verified_numbers_enabled else call_blockers
     if not settings.authorized_test_numbers_list:
-        call_blockers.append("AUTHORIZED_TEST_NUMBERS is empty.")
+        destination_issues.append("AUTHORIZED_TEST_NUMBERS is empty.")
     elif not settings.authorized_test_numbers_valid:
-        call_blockers.append("AUTHORIZED_TEST_NUMBERS requires explicit E.164 destinations without wildcards.")
+        destination_issues.append("AUTHORIZED_TEST_NUMBERS requires explicit E.164 destinations without wildcards.")
     for attribute, variable in (("twilio_account_sid", "TWILIO_ACCOUNT_SID"),
                                 ("twilio_auth_token", "TWILIO_AUTH_TOKEN"),
                                 ("twilio_from_number", "TWILIO_FROM_NUMBER")):

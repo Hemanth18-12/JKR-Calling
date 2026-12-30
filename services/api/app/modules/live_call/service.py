@@ -59,7 +59,6 @@ from jkr_db.models.calls import (
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
 from jkr_db.appointment_slots import slot_available as _slot_available
-from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
 from jkr_db.session import workspace_scoped_session
 from jkr_db.tools_engine import REAL_SIDE_EFFECT_TOOLS, ToolNotDefinedError, ToolNotEnabledError, execute_tool
 from jkr_messaging import enqueue
@@ -304,22 +303,16 @@ async def _get_or_create_contact(db: AsyncSession, *, workspace_id: uuid.UUID, p
 
 
 async def start_live_test_call(
-    db: AsyncSession, redis: Any, *, settings: Settings, workspace_id: uuid.UUID, agent_id: uuid.UUID, to_number: str,
+    db: AsyncSession, redis: Any, *, settings: Settings, workspace_id: uuid.UUID, agent_id: uuid.UUID, to_number: str | None,
+    destination_id: uuid.UUID | None = None,
     customer_name: str | None = None,
 ) -> dict:
     if not settings.enable_live_calls:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Live calls are disabled — set ENABLE_LIVE_CALLS=true to enable this")
 
-    try:
-        to_e164 = normalize_e164(to_number)
-    except InvalidPhoneNumberError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    from .destinations import authorize, limit
 
-    if not settings.is_authorized_test_number(to_e164):
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            f"{to_e164} is not in AUTHORIZED_TEST_NUMBERS — add your own verified number there before dialing it",
-        )
+    to_e164 = await authorize(db, settings, workspace_id, to_number, destination_id)
 
     agent_result = await db.execute(select(Agent).where(Agent.id == agent_id, Agent.workspace_id == workspace_id))
     agent = agent_result.scalar_one_or_none()
@@ -388,6 +381,12 @@ async def start_live_test_call(
             "Live call configuration incomplete; no phone call was placed. " + " ".join(blockers),
         )
 
+    await limit(redis, settings.session_secret, [
+        (f"dial-cooldown:{to_e164}", 1, 30),
+        (f"dial-hour:{to_e164}", 10, 3600),
+        (f"dial-workspace:{workspace_id}", 30, 3600),
+    ])
+
     biz_name = (agent.business_identity or "").strip()
     if not biz_name or any(p in biz_name.lower() for p in ["hackathon", "test biz", "original name"]):
         biz_name = agent.name.strip() if agent.name else "Our Business"
@@ -435,6 +434,12 @@ async def start_live_test_call(
         ))
         if blocked or contact.is_suppressed or contact.consent_status in {"revoked", "opted_out", "denied"}:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "This number is excluded from outbound calls")
+        if await write_db.scalar(select(CallSession.id).where(
+            CallSession.workspace_id == workspace_id, CallSession.contact_id == contact.id,
+            CallSession.direction == "outbound", CallSession.is_mock.is_(False),
+            CallSession.status.in_(["queued", "dialing", "ringing", "in_progress"]),
+        )):
+            raise HTTPException(409, "There is already a live call for this destination.")
         if resolved_cust_name:
             contact.full_name = resolved_cust_name
             conversation_state["customer_name"] = resolved_cust_name
