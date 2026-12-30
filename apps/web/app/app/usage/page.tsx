@@ -32,8 +32,7 @@ export default async function UsagePage() {
         };
 
   const wallet = walletResult.status === "fulfilled" ? walletResult.value : null;
-  const balanceCoins = wallet?.balance_coins ?? 0;
-  const balanceMinutes = Math.floor(balanceCoins / 60);
+
 
   return (
     <div className="space-y-6 p-6 sm:p-8 max-w-7xl">
@@ -57,8 +56,7 @@ export default async function UsagePage() {
           <div className="flex items-center gap-1.5">
             <Coins className="h-4 w-4 text-primary" />
             <span>
-              Balance: 🪙 <strong>{balanceCoins.toLocaleString()}</strong>{" "}
-              <span className="text-muted-foreground">({balanceMinutes}m talk time)</span>
+              {wallet ? `${wallet.available_seconds}s available · ${wallet.trial_seconds_remaining}s free · ${wallet.balance_coins} paid coins` : "Wallet unavailable"}
             </span>
           </div>
 
@@ -76,7 +74,7 @@ export default async function UsagePage() {
           <div className="flex items-center gap-1.5">
             <Zap className="h-4 w-4 text-amber-400" />
             <span>
-              Concurrency: <strong className="text-foreground">5 simultaneous channels</strong>
+              {wallet?.reserved_seconds ? `${wallet.reserved_seconds}s reserved` : "One live call per wallet"}
             </span>
           </div>
         </div>

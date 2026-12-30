@@ -157,3 +157,25 @@ h1, h2, h3, .font-display {
     max-height: calc(100dvh - 9rem - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Keep the application canvas quiet behind call records and forms. */
+html[data-theme] body {
+  background-image: none;
+}
+
+.jkr-app-main :where(input, select, textarea) {
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  .jkr-app-main :where(input, select, textarea) {
+    font-size: 1rem;
+  }
+  .jkr-app-main {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

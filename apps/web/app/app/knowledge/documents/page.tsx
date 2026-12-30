@@ -14,9 +14,9 @@ export default async function KnowledgeDocumentsPage() {
   ]);
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-6 p-4 sm:p-8">
       <div>
-        <h1 className="text-xl font-semibold">Knowledge</h1>
+        <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">Knowledge</h1>
         <p className="text-sm text-muted-foreground">
           Content agents can draw from during calls. Everything needs review before it&apos;s used in a live conversation.
         </p>

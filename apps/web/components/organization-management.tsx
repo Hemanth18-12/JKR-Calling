@@ -93,8 +93,7 @@ export function OrganizationManagement({
 
   // Concurrency limit for standard workspace tier
   const maxConcurrency = 5;
-  const balanceCoins = wallet?.balance_coins ?? 0;
-  const balanceMinutes = Math.floor(balanceCoins / 60);
+
 
   const {
     register,
@@ -296,9 +295,9 @@ export function OrganizationManagement({
             <span>
               Balance:{" "}
               <strong className="text-foreground">
-                🪙 {balanceCoins.toLocaleString()}
+                {wallet ? `${wallet.balance_coins} paid coins` : "Wallet unavailable"}
               </strong>{" "}
-              <span className="text-muted-foreground">({balanceMinutes} minutes)</span>
+              <span className="text-muted-foreground">{wallet && `${wallet.available_seconds}s available`}</span>
             </span>
           </div>
 

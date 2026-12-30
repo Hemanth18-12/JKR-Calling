@@ -17,9 +17,9 @@ export default async function BillingPage() {
   ]);
 
   return (
-    <div className="space-y-8 p-6 sm:p-8">
+    <div className="space-y-8 p-4 sm:p-8">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Coin Wallet &amp; Billing</h1>
+        <h1 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">Wallet &amp; billing</h1>
         <p className="text-sm text-muted-foreground">
           Top up AI calling coins via UPI QR payment, track usage deductions, and monitor campaign telemetry.
         </p>
