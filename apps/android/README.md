@@ -4,7 +4,7 @@ The Android shell opens the current PWA in a Trusted Web Activity using Android 
 
 ## Local build
 
-Use JDK 17, Android SDK Platform 35 and Build Tools 35.0.0. Set ANDROID_HOME and JAVA_HOME for your machine. From this directory run:
+Use JDK 17, Android SDK Platform 36 and Build Tools 35.0.0. Set ANDROID_HOME and JAVA_HOME for your machine. From this directory run:
 
 ```sh
 ./gradlew :app:assembleDebug :app:lintDebug

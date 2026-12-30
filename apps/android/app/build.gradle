@@ -9,7 +9,7 @@ if (!(origin ==~ /https:\/\/[a-z0-9.-]+/)) {
 def signingPath = System.getenv('JKR_ANDROID_KEYSTORE')
 android {
     namespace 'ai.jkr.calling'
-    compileSdk 35
+    compileSdk 36
     defaultConfig {
         applicationId 'ai.jkr.calling'
         minSdk 26
