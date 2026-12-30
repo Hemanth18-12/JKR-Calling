@@ -220,12 +220,16 @@ async def test_widget_check_installed_endpoint():
       </body>
     </html>
     """
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
+    with patch("asyncio.BaseEventLoop.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]), \
+            patch("httpx.AsyncClient.send", new_callable=AsyncMock) as mock_get:
         mock_get.return_value = httpx.Response(200, text=html_with_widget)
         res = await check_widget_installed(
             CheckInstallRequest(url="https://myclinic.com")
         )
         assert res.installed is True
+        request = mock_get.await_args.kwargs["request"]
+        assert request.url.host == "8.8.8.8" and request.headers["host"] == "myclinic.com"
+        assert request.extensions["sni_hostname"] == "myclinic.com"
         assert "successfully detected" in res.message
 
     # 2. Page without widget
@@ -235,7 +239,8 @@ async def test_widget_check_installed_endpoint():
       <body><h1>Welcome</h1></body>
     </html>
     """
-    with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:
+    with patch("asyncio.BaseEventLoop.getaddrinfo", return_value=[(0, 0, 0, "", ("8.8.8.8", 443))]), \
+            patch("httpx.AsyncClient.send", new_callable=AsyncMock) as mock_get:
         mock_get.return_value = httpx.Response(200, text=html_without_widget)
         res = await check_widget_installed(
             CheckInstallRequest(url="https://myclinic.com")
@@ -454,3 +459,14 @@ async def test_manual_appointment_without_contact_never_fabricates_phone(memory_
             memory_db, workspace_id=ws.id, scheduled_for=datetime.now(UTC) + timedelta(days=1),
         )
     assert (await memory_db.execute(select(Contact))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_widget_check_revalidates_redirect_and_rejects_private_destination():
+    answers = [[(0, 0, 0, "", ("8.8.8.8", 443))], [(0, 0, 0, "", ("127.0.0.1", 443))]]
+    with patch("asyncio.BaseEventLoop.getaddrinfo", side_effect=answers), \
+            patch("httpx.AsyncClient.send", new_callable=AsyncMock) as send:
+        send.return_value = httpx.Response(302, headers={"location": "https://internal.invalid/"})
+        result = await check_widget_installed(CheckInstallRequest(url="https://website.invalid"))
+        assert not result.installed and send.await_count == 1
+        assert "127.0.0.1" not in result.message

@@ -444,40 +444,67 @@ class CheckInstallResponse(BaseModel):
     details: dict[str, Any] = {}
 
 
+async def _check_public_page(raw_url: str) -> tuple[int, bool]:
+    """Resolve and pin each hop. No proxy, private network or unchecked redirects."""
+    import asyncio
+    import ipaddress
+    import socket
+
+    import httpx
+
+    url = httpx.URL(raw_url)
+    for _ in range(4):
+        if (url.scheme not in {"http", "https"} or not url.host or url.userinfo
+                or url.port not in {None, 80, 443} or "%" in url.host):
+            raise ValueError("Invalid public URL")
+        addresses = await asyncio.get_running_loop().getaddrinfo(
+            url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
+        ips = [ipaddress.ip_address(row[4][0]) for row in addresses]
+        if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+            raise ValueError("Public web addresses only")
+        # Pin to a verified address while retaining both Host and TLS
+        # hostname verification. A fresh client avoids cross-host reuse.
+        headers = {"Host": url.netloc.decode("ascii"), "User-Agent": "JKR-Widget-Checker/1.0",
+                   "Accept-Encoding": "identity"}
+        async with httpx.AsyncClient(timeout=6.0, trust_env=False, follow_redirects=False) as client:
+            async with client.stream(
+                "GET", url.copy_with(host=str(ips[0])), headers=headers,
+                extensions={"sni_hostname": url.raw_host.decode("ascii")},
+            ) as response:
+                if response.has_redirect_location:
+                    url = url.join(response.headers["location"])
+                    continue
+                if not response.is_success or response.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError("Unsupported page")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(content) + len(chunk) > 2_000_000:
+                        raise ValueError("Page too large")
+                    content.extend(chunk)
+                return response.status_code, b"jkr-widget.js" in content
+    raise ValueError("Too many redirects")
+
+
 @router.post("/check-install", response_model=CheckInstallResponse)
 async def check_widget_installed(payload: CheckInstallRequest) -> CheckInstallResponse:
-    """Verifies whether the embed snippet is present on a given target URL."""
+    import asyncio
     import httpx
 
     target_url = payload.url.strip()
     if not target_url.startswith(("http://", "https://")):
         target_url = f"https://{target_url}"
-
     try:
-        async with httpx.AsyncClient(
-            timeout=8.0, follow_redirects=True, headers={"User-Agent": "JKR-Widget-Checker/1.0"}
-        ) as client:
-            resp = await client.get(target_url)
-            html = resp.text
-
-            if "jkr-widget.js" in html:
-                return CheckInstallResponse(
-                    installed=True,
-                    url=target_url,
-                    message="Widget script successfully detected on your website!",
-                    details={"status_code": resp.status_code, "has_script": True},
-                )
-            else:
-                return CheckInstallResponse(
-                    installed=False,
-                    url=target_url,
-                    message="Widget script was not found in the HTML of this page. Ensure you pasted the script tag right before the closing </body> tag.",
-                    details={"status_code": resp.status_code, "has_script": False},
-                )
-    except Exception as exc:
+        async with asyncio.timeout(10):
+            code, installed = await _check_public_page(target_url)
+    except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL):
         return CheckInstallResponse(
-            installed=False,
-            url=target_url,
-            message=f"Could not reach {target_url}: {str(exc)}",
-            details={"error": str(exc)},
+            installed=False, url=target_url, message="Could not verify this public website. Check its URL and try again.",
         )
+    return CheckInstallResponse(
+        installed=installed, url=target_url,
+        message=("Widget script successfully detected on your website!" if installed
+                 else "Widget script was not found. Add the script tag before the closing </body> tag."),
+        details={"status_code": code, "has_script": installed},
+    )
