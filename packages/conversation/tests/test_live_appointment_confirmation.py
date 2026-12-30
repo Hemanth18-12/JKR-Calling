@@ -132,3 +132,58 @@ async def test_midnight_rollover_cannot_book_different_day():
         now=datetime(2026, 12, 29, 19, tzinfo=UTC),
     )
     assert decision.reason == "confirm_appointment_slot"
+
+
+@pytest.mark.parametrize("objective", ["qualify_and_route", "qualify_lead", "book_appointment"])
+async def test_no_more_questions_then_booking_request(objective):
+    state = {"live_real_call": True, "objective": objective, "language": "en-IN",
+             "awaiting_field": "preferred_callback_time", "known_fields": {"topic": "Consultation"}}
+    if objective != "qualify_and_route":
+        state["sales_stage"] = "interest"
+    first = await live_turn("No, nothing.", state)
+    assert not first.call_should_end and not first.tool_calls_requested
+    assert "goodbye" not in first.reply_text.lower()
+    second = await live_turn("I'd like to book an appointment tomorrow at 4 PM", first.state)
+    assert second.state["objective"] == "book_appointment"
+    assert "preferred_callback_time" not in second.state["known_fields"]
+    assert "call you back" not in second.reply_text.lower()
+    assert not second.tool_calls_requested
+    if second.state.get("awaiting_field") == "reason_for_visit":
+        second = await live_turn("Consultation", second.state)
+    assert second.planner_reason == "confirm_appointment_slot"
+    confirmed = await live_turn("yes", second.state)
+    assert [tool.tool_name for tool in confirmed.tool_calls_requested] == ["book_appointment"]
+
+
+async def test_booking_request_never_bypasses_stop_or_confirmation():
+    state = {"live_real_call": True, "objective": "qualify_and_route", "language": "en-IN"}
+    result = await live_turn("Don't call me again. I want an appointment.", state)
+    assert result.planner_action == "SAFETY_STOP"
+    assert not result.tool_calls_requested
+    result = await live_turn("I need an appointment", state)
+    assert result.state["objective"] == "book_appointment"
+    assert not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("change", ["4 PM or 5 PM", "tomorrow at 4", "tomorrow or Friday"])
+async def test_ambiguous_change_clears_previous_proposal(change):
+    proposed = await live_turn("Tomorrow at 4 PM")
+    changed = await live_turn(change, proposed.state)
+    assert "pending_appointment_slot" not in changed.state
+    assert not changed.tool_calls_requested
+    assert not (await live_turn("yes", changed.state)).tool_calls_requested
+
+
+async def test_explicit_decline_after_closing_check_finishes_without_booking():
+    first = await live_turn("No, nothing.")
+    final = await live_turn("No, thanks.", first.state)
+    assert final.call_should_end
+    assert not final.tool_calls_requested
+
+
+async def test_yes_to_booking_offer_starts_booking_without_confirming_it():
+    first = await live_turn("No, nothing.", {"objective": "qualify_and_route", "live_real_call": True})
+    next_turn = await live_turn("Yes please", first.state)
+    assert next_turn.state["objective"] == "book_appointment"
+    assert not next_turn.call_should_end
+    assert not next_turn.tool_calls_requested

@@ -118,6 +118,9 @@ export const CallDetail = z.object({
   is_mock: z.boolean().optional(),
   end_reason: z.string().nullable().optional(),
   audio_input_diagnostics: z.array(z.object({
+    language_code: z.string().nullish(),
+    provider_http_status: z.number().int().nullish(),
+    failure_type: z.string().nullish(),
     status: z.string(),
     recorded_at: z.string(),
   })).optional(),

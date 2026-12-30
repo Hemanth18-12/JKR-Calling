@@ -87,6 +87,7 @@ class RealtimeMediaSession:
     _tasks: list[asyncio.Task] = field(default_factory=list, repr=False)
     _closed: bool = field(default=False, repr=False)
     _mark_counter: int = field(default=0, repr=False)
+    _mark_sent_at: dict[str, float] = field(default_factory=dict, repr=False)
     # P6 — one Event per mark someone is actively waiting on, so a caller
     # (the closing-grace path) can await "has THIS specific mark actually
     # played" instead of polling playback_state or a fixed timer. Not a
@@ -248,6 +249,7 @@ class RealtimeMediaSession:
 
     def record_mark_sent(self, name: str) -> None:
         self.metrics.marks_sent.append(name)
+        self._mark_sent_at[name] = time.monotonic()
         self.playback_state = PlaybackState.PLAYING
         log_event("media_mark_sent", call_session_id=self.call_session_id, mark_name=name)
 
@@ -258,7 +260,9 @@ class RealtimeMediaSession:
         waiter = self._mark_wait_events.get(name)
         if waiter is not None:
             waiter.set()
-        log_event("media_mark_received", call_session_id=self.call_session_id, mark_name=name)
+        sent_at = self._mark_sent_at.pop(name, None)
+        log_event("media_mark_received", call_session_id=self.call_session_id, mark_name=name,
+                  elapsed_ms=round((time.monotonic() - sent_at) * 1000, 1) if sent_at is not None else None)
         if self.on_mark_acknowledged is not None:
             self.on_mark_acknowledged(name)
 

@@ -21,8 +21,6 @@ import {
   useToast,
 } from "@jkr/ui";
 import {
-  ArrowDownRight,
-  ArrowUpRight,
   Building2,
   Check,
   CheckCircle2,
@@ -36,10 +34,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Tag,
   Upload,
   XCircle,
-  Zap,
 } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -94,6 +90,7 @@ export function CoinsWallet({
 
   const [previewModalUrl, setPreviewModalUrl] = React.useState<string | null>(null);
 
+  const [refreshFailed, setRefreshFailed] = React.useState(false);
   const refreshData = async () => {
     try {
       const [w, r, t] = await Promise.all([
@@ -101,143 +98,45 @@ export function CoinsWallet({
         coinsApi.getTopupRequests(workspaceId),
         coinsApi.getTransactions(workspaceId),
       ]);
+      setRefreshFailed(false);
       setWallet(w);
       setRequests(r);
       setTransactions(t);
     } catch {
-      // ignore
+      setRefreshFailed(true);
     }
   };
 
   const pendingRequests = requests.filter((r) => r.status === "pending");
-  const balanceMinutes = Math.floor(wallet.balance_coins / 60);
-  const balanceSeconds = wallet.balance_coins % 60;
-
+  const remaining = wallet.available_seconds;
+  const minutes = Math.floor(remaining / 60);
+  const seconds = remaining % 60;
   return (
     <div className="space-y-8">
-      {/* Pattern 6 / OmniDimension Top Strip: Balance, Rate, Concurrency */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-surface px-4 py-3 shadow-sm sm:px-6">
-        <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm text-foreground">
-          {/* Balance */}
-          <div className="flex items-center gap-1.5 font-bold">
-            <Coins className="h-4 w-4 text-primary" />
-            <span>
-              Balance:{" "}
-              <strong className="text-foreground">
-                🪙 {wallet.balance_coins.toLocaleString()} Coins
-              </strong>{" "}
-              <span className="text-muted-foreground">
-                ({balanceMinutes}m {balanceSeconds}s available)
-              </span>
-            </span>
+      <section aria-label="Calling balance" className="overflow-hidden rounded-2xl border border-border bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border p-5 sm:p-6">
+          <div>
+            <p className="text-sm text-muted-foreground">Available calling time</p>
+            <p className="font-display text-4xl font-semibold tabular-nums">{minutes}m {seconds}s</p>
+            {wallet.reserved_seconds > 0 && <p className="mt-2 text-sm text-muted-foreground">{wallet.reserved_seconds}s reserved for an active call</p>}
           </div>
-
-          <span className="text-border">•</span>
-
-          {/* Rate */}
-          <div className="flex items-center gap-1.5">
-            <Tag className="h-4 w-4 text-emerald-400" />
-            <span>
-              Rate: <strong className="text-foreground">1 coin / sec</strong>{" "}
-              <span className="text-muted-foreground">(₹60/min equivalent)</span>
-            </span>
-          </div>
-
-          <span className="text-border">•</span>
-
-          {/* Concurrency */}
-          <div className="flex items-center gap-1.5">
-            <Zap className="h-4 w-4 text-amber-400" />
-            <span>
-              Concurrency: <strong className="text-foreground">5 Simultaneous Channels</strong>
-            </span>
-          </div>
-
-          <span className="text-border">•</span>
-
-          {/* Status */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            <span className="text-muted-foreground">UPI Checkout Active</span>
-          </div>
+          <Button onClick={() => document.getElementById("recharge-tiers")?.scrollIntoView()}>Recharge wallet</Button>
         </div>
+        <dl className="grid grid-cols-2 gap-5 p-5 sm:grid-cols-4 sm:p-6">
+          {[
+            ["Free trial remaining", `${wallet.trial_seconds_remaining} / 120 sec`],
+            ["Paid balance", `${wallet.balance_coins.toLocaleString("en-IN")} coins`],
+            ["Coins recharged", wallet.total_recharged_coins.toLocaleString("en-IN")],
+            ["Coins spent", wallet.total_spent_coins.toLocaleString("en-IN")],
+          ].map(([label, value]) => <div key={label}>
+            <dt className="text-sm text-muted-foreground">{label}</dt>
+            <dd className="mt-1 text-xl font-semibold tabular-nums">{value}</dd>
+          </div>)}
+        </dl>
+        <p className="px-5 pb-5 text-sm text-muted-foreground sm:px-6">Free seconds are used first. One paid coin covers one second.</p>
+      </section>
 
-        <button
-          type="button"
-          onClick={() => {
-            const el = document.getElementById("recharge-tiers");
-            el?.scrollIntoView({ behavior: "smooth" });
-          }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-black shadow-sm transition hover:bg-primary/90"
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Recharge Wallet</span>
-        </button>
-      </div>
-
-      {/* Metrics Row */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        {/* Main Coin Balance Card */}
-        <Card className="relative overflow-hidden border-primary/40 bg-gradient-to-br from-primary/10 via-surface to-surface shadow-md">
-          <div className="absolute right-3 top-3 opacity-15">
-            <Coins className="h-20 w-20 text-primary" />
-          </div>
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs uppercase tracking-wider font-semibold text-primary">
-              Available Coin Balance
-            </CardDescription>
-            <CardTitle className="text-3xl font-black flex items-center gap-2 text-foreground">
-              <span>🪙</span>
-              <span>{wallet.balance_coins.toLocaleString()}</span>
-              <span className="text-xs font-normal text-muted-foreground self-end pb-1">coins</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground space-y-1">
-            <p>
-              ⚡ <strong>1 coin = 1 second</strong> of live conversation.
-            </p>
-            <p>
-              Available talk time:{" "}
-              <strong className="text-foreground">
-                {balanceMinutes}m {balanceSeconds}s
-              </strong>
-            </p>
-          </CardContent>
-        </Card>
-
-        {/* Total Recharged */}
-        <Card className="border-border/70 bg-surface">
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-              <ArrowDownRight className="h-3.5 w-3.5 text-emerald-400" />
-              Total Coins Recharged
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold text-foreground">
-              +{wallet.total_recharged_coins.toLocaleString()}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Lifetime approved UPI top-up credits.
-          </CardContent>
-        </Card>
-
-        {/* Total Spent */}
-        <Card className="border-border/70 bg-surface">
-          <CardHeader className="pb-2">
-            <CardDescription className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-              <ArrowUpRight className="h-3.5 w-3.5 text-amber-400" />
-              Total Call Seconds Spent
-            </CardDescription>
-            <CardTitle className="text-2xl font-bold text-foreground">
-              -{wallet.total_spent_coins.toLocaleString()}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            Exact per-second deductions from connected calls.
-          </CardContent>
-        </Card>
-      </div>
-
+      {refreshFailed && <p role="alert">Could not refresh the balance. <button className="underline" onClick={refreshData}>Retry</button></p>}
       {/* Pending Approval Notice if any */}
       {pendingRequests.length > 0 && (
         <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs space-y-1.5">
@@ -460,7 +359,7 @@ export function CoinsWallet({
                             tx.amount_coins >= 0 ? "text-emerald-400" : "text-amber-400"
                           }`}
                         >
-                          {tx.amount_coins >= 0 ? `+${tx.amount_coins}` : tx.amount_coins} 🪙
+                          {tx.transaction_type === "welcome_trial" ? "+120 sec" : `${tx.amount_coins > 0 ? "+" : ""}${tx.amount_coins} coins`}
                         </span>
                         <p className="text-[10px] text-muted-foreground font-mono">Bal: {tx.balance_after}</p>
                       </div>

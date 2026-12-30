@@ -6,8 +6,9 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, In
 import { Calendar, CalendarCheck2, Clock, Download, ExternalLink, FileSpreadsheet, Grid, List, Plus, ShieldCheck, User, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { appointmentInstant, workspaceDate } from "@/lib/appointment-time";
 
-export function AppointmentsList({ workspaceId, appointments }: { workspaceId: string; appointments: AppointmentOut[] }) {
+export function AppointmentsList({ workspaceId, appointments, timeZone }: { workspaceId: string; appointments: AppointmentOut[]; timeZone: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const [busyId, setBusyId] = React.useState<string | null>(null);
@@ -17,10 +18,10 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
   const [customerName, setCustomerName] = React.useState("");
   const [customerPhone, setCustomerPhone] = React.useState("+91");
-  const [appointmentDate, setAppointmentDate] = React.useState(new Date().toISOString().split("T")[0]);
+  const [appointmentDate, setAppointmentDate] = React.useState("");
   const [appointmentTime, setAppointmentTime] = React.useState("11:00");
-  const [appointmentLocation, setAppointmentLocation] = React.useState("Aaha Dental Care, Road No. 12, Banjara Hills");
-  const [appointmentNotes, setAppointmentNotes] = React.useState("General Consultation");
+  const [appointmentLocation, setAppointmentLocation] = React.useState("");
+  const [appointmentNotes, setAppointmentNotes] = React.useState("");
   const [submitting, setSubmitting] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
 
@@ -29,7 +30,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
     setSubmitting(true);
     setCreateError(null);
     try {
-      const scheduledIso = new Date(`${appointmentDate}T${appointmentTime}:00`).toISOString();
+      const scheduledIso = appointmentInstant(appointmentDate, appointmentTime, timeZone);
       await operationsApi.createAppointment(workspaceId, {
         customer_name: customerName,
         phone: customerPhone,
@@ -40,14 +41,14 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
       });
       toast({
         title: "Appointment Scheduled",
-        description: "Appointment created with calendar invite and Google Calendar link.",
+        description: "The appointment is saved in your workspace calendar.",
         variant: "success",
       });
       setIsCreateOpen(false);
       setCustomerName("");
       router.refresh();
     } catch (err) {
-      setCreateError(err instanceof ApiClientError ? err.message : "Failed to schedule appointment.");
+      setCreateError(err instanceof Error ? err.message : "Failed to schedule appointment.");
     } finally {
       setSubmitting(false);
     }
@@ -150,11 +151,11 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
       toast({ title: "No appointments to export", variant: "danger" });
       return;
     }
-    const headers = ["Appointment ID", "Customer Name", "Scheduled Date (IST)", "Scheduled Time (IST)", "Duration (Mins)", "Status", "Location", "Notes", "Created At"];
+    const headers = ["Appointment ID", "Customer Name", "Scheduled Date", "Scheduled Time", "Duration (Mins)", "Status", "Location", "Notes", "Created At"];
     const rows = sorted.map((a) => {
       const d = new Date(a.scheduled_for);
-      const dateStr = d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
-      const timeStr = d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" });
+      const dateStr = d.toLocaleDateString("en-IN", { timeZone });
+      const timeStr = d.toLocaleTimeString("en-IN", { timeZone, hour: "2-digit", minute: "2-digit" });
       return [
         `"${a.id}"`,
         `"${(a.contact_name || "Customer").replace(/"/g, '""')}"`,
@@ -173,7 +174,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `appointments_export_${new Date().toISOString().split("T")[0]}.csv`;
+    link.download = `appointments_export_${workspaceDate(new Date(), timeZone)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -207,6 +208,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
             className="text-xs h-8 ml-1"
             onClick={() => {
               setCreateError(null);
+              setAppointmentDate(workspaceDate(new Date(), timeZone));
               setIsCreateOpen(true);
             }}
           >
@@ -222,15 +224,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
           </Button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="flex items-center gap-1 text-emerald-400 font-medium">
-            <ShieldCheck className="h-3.5 w-3.5" /> Conflict Protection
-          </span>
-          <span>·</span>
-          <span className="flex items-center gap-1 text-primary">
-            <Calendar className="h-3.5 w-3.5" /> Universal .ics & CSV Ready
-          </span>
-        </div>
+        <span className="text-xs text-muted-foreground">{timeZone}</span>
       </div>
 
       {viewMode === "list" ? (
@@ -250,8 +244,8 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                   const hasConflict = conflicts.has(a.id);
                   const gcalUrl = getGoogleCalendarUrl(a.notes);
                   return (
-                    <div key={a.id} className="flex items-center justify-between px-5 py-3.5 text-sm hover:bg-surface-raised transition-colors">
-                      <div className="flex items-center gap-3.5">
+                    <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm hover:bg-surface-raised transition-colors">
+                      <div className="flex min-w-0 items-center gap-3.5 break-words">
                         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20">
                           <CalendarCheck2 className="h-4 w-4" />
                         </div>
@@ -281,11 +275,11 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                                 weekday: "short",
                                 day: "numeric",
                                 month: "short",
-                                timeZone: "Asia/Kolkata",
+                                timeZone,
                               })} · {new Date(a.scheduled_for).toLocaleTimeString("en-IN", {
                                 hour: "2-digit",
                                 minute: "2-digit",
-                                timeZone: "Asia/Kolkata",
+                                timeZone,
                               })} ({a.duration_minutes}m)
                             </span>
                             {a.location ? <span>· 📍 {a.location}</span> : null}
@@ -306,6 +300,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                         <Badge variant={APPOINTMENT_STATUS_VARIANT[a.status] ?? "secondary"}>
                           {a.status.replace(/_/g, " ")}
                         </Badge>
+                        {a.whatsapp_status && <span className="text-xs text-muted-foreground">WhatsApp · {a.whatsapp_status.replace(/_/g, " ")}</span>}
                         {a.status === "scheduled" || a.status === "confirmed" ? (
                           <Button size="sm" variant="ghost" className="text-xs text-danger hover:text-danger" onClick={() => cancel(a.id)} loading={busyId === a.id}>
                             Cancel
@@ -347,7 +342,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                   <CardHeader className="pb-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold text-primary">
-                        {dateObj.toLocaleDateString("en-IN", { month: "short", day: "numeric", timeZone: "Asia/Kolkata" })}
+                        {dateObj.toLocaleDateString("en-IN", { month: "short", day: "numeric", timeZone })}
                       </span>
                       <Badge variant={APPOINTMENT_STATUS_VARIANT[a.status] ?? "secondary"} className="text-[10px]">
                         {a.status}
@@ -358,8 +353,9 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                   <CardContent className="space-y-3 text-xs text-muted-foreground">
                     <div className="flex items-center gap-1.5 font-medium text-foreground">
                       <Clock className="h-3.5 w-3.5 text-secondary" />
-                      {dateObj.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })} ({a.duration_minutes} mins)
+                      {dateObj.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone })} ({a.duration_minutes} mins)
                     </div>
+                    {a.whatsapp_status && <p>WhatsApp · {a.whatsapp_status.replace(/_/g, " ")}</p>}
                     {a.notes && <p className="italic">&ldquo;{a.notes}&rdquo;</p>}
                     {hasConflict && (
                       <p className="text-danger font-medium text-[11px]">⚠️ Overlaps with another booking.</p>
@@ -429,7 +425,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                     className="mt-1"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid gap-2 sm:grid-cols-2">
                   <div>
                     <Label htmlFor="apt-date" className="text-xs font-medium">Date</Label>
                     <Input
@@ -442,7 +438,7 @@ export function AppointmentsList({ workspaceId, appointments }: { workspaceId: s
                     />
                   </div>
                   <div>
-                    <Label htmlFor="apt-time" className="text-xs font-medium">Time</Label>
+                    <Label htmlFor="apt-time" className="text-xs font-medium">Time ({timeZone})</Label>
                     <Input
                       id="apt-time"
                       type="time"

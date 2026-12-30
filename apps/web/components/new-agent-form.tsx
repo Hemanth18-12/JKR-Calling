@@ -138,7 +138,7 @@ export function NewAgentForm({
               {...register("description")}
             />
           </div>
-          {formError ? <p className="text-sm text-danger">{formError}</p> : null}
+          {formError ? <p role="alert" className="text-sm text-danger">{formError}</p> : null}
           <Button type="submit" variant="default" className="w-full font-bold" loading={isSubmitting}>
             Create draft assistant
           </Button>

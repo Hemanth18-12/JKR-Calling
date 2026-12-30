@@ -86,10 +86,11 @@ async def test_invalid_and_expired_tokens_return_401(rsa_keys):
     project_id = settings.firebase_project_id
 
     mock_certs = {rsa_keys["kid"]: rsa_keys["cert_pem"]}
-    transport = ASGITransport(app=app)
+    # Each independent client gets its own rate-limit bucket, including on reruns.
+    transport = ASGITransport(app=app, client=(str(uuid.uuid4()), 1234))
 
     with patch("app.modules.identity.firebase_auth._get_google_public_certs", return_value=mock_certs):
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with AsyncClient(transport=transport, base_url="https://testserver") as client:
             # 1. Empty token
             r1 = await client.post("/auth/google", json={"id_token": ""})
             assert r1.status_code == 422 or r1.status_code == 401
@@ -119,7 +120,8 @@ async def test_brand_new_account_and_session_persistence(rsa_keys):
     settings = get_settings()
     project_id = settings.firebase_project_id
     mock_certs = {rsa_keys["kid"]: rsa_keys["cert_pem"]}
-    transport = ASGITransport(app=app)
+    # Each independent client gets its own rate-limit bucket, including on reruns.
+    transport = ASGITransport(app=app, client=(str(uuid.uuid4()), 1234))
 
     unique_email = f"brand_new_user_{uuid.uuid4().hex[:8]}@example.com"
     token = create_token(
@@ -131,7 +133,7 @@ async def test_brand_new_account_and_session_persistence(rsa_keys):
     )
 
     with patch("app.modules.identity.firebase_auth._get_google_public_certs", return_value=mock_certs):
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with AsyncClient(transport=transport, base_url="https://testserver") as client:
             # 1. Login with Google
             t0 = time.perf_counter()
             resp = await client.post("/auth/google", json={"id_token": token})
@@ -170,7 +172,8 @@ async def test_existing_otp_email_account_linking(rsa_keys):
     settings = get_settings()
     project_id = settings.firebase_project_id
     mock_certs = {rsa_keys["kid"]: rsa_keys["cert_pem"]}
-    transport = ASGITransport(app=app)
+    # Each independent client gets its own rate-limit bucket, including on reruns.
+    transport = ASGITransport(app=app, client=(str(uuid.uuid4()), 1234))
 
     unique_email = f"otp_linking_user_{uuid.uuid4().hex[:8]}@example.com"
 
@@ -194,7 +197,7 @@ async def test_existing_otp_email_account_linking(rsa_keys):
     )
 
     with patch("app.modules.identity.firebase_auth._get_google_public_certs", return_value=mock_certs):
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with AsyncClient(transport=transport, base_url="https://testserver") as client:
             resp = await client.post("/auth/google", json={"id_token": token})
             assert resp.status_code == 200
             data = resp.json()
@@ -209,7 +212,8 @@ async def test_admin_superadmin_gate(rsa_keys):
     settings = get_settings()
     project_id = settings.firebase_project_id
     mock_certs = {rsa_keys["kid"]: rsa_keys["cert_pem"]}
-    transport = ASGITransport(app=app)
+    # Each independent client gets its own rate-limit bucket, including on reruns.
+    transport = ASGITransport(app=app, client=(str(uuid.uuid4()), 1234))
 
     admin_token = create_token(
         rsa_keys,
@@ -222,12 +226,12 @@ async def test_admin_superadmin_gate(rsa_keys):
     non_admin_token = create_token(
         rsa_keys,
         project_id=project_id,
-        email="regular_user@example.com",
+        email=f"regular_user_{uuid.uuid4().hex}@example.com",
         name="Regular User",
     )
 
     with patch("app.modules.identity.firebase_auth._get_google_public_certs", return_value=mock_certs):
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with AsyncClient(transport=transport, base_url="https://testserver") as client:
             # 1. Admin login
             r_admin = await client.post("/auth/google", json={"id_token": admin_token})
             assert r_admin.status_code == 200
@@ -245,7 +249,8 @@ async def test_twenty_consecutive_logins_pool_check(rsa_keys):
     settings = get_settings()
     project_id = settings.firebase_project_id
     mock_certs = {rsa_keys["kid"]: rsa_keys["cert_pem"]}
-    transport = ASGITransport(app=app)
+    # Each independent client gets its own rate-limit bucket, including on reruns.
+    transport = ASGITransport(app=app, client=(str(uuid.uuid4()), 1234))
 
     async def get_pg_connections():
         async with get_session() as db:
@@ -261,7 +266,7 @@ async def test_twenty_consecutive_logins_pool_check(rsa_keys):
     timings: list[float] = []
 
     with patch("app.modules.identity.firebase_auth._get_google_public_certs", return_value=mock_certs):
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with AsyncClient(transport=transport, base_url="https://testserver") as client:
             for i in range(20):
                 email = f"benchmark_user_{i}_{uuid.uuid4().hex[:6]}@example.com"
                 token = create_token(

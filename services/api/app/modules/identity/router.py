@@ -31,7 +31,7 @@ from app.modules.identity.schemas import (
 from app.rate_limit import rate_limit
 from app.security import hash_password
 from jkr_db.models.identity import User
-from sqlalchemy import select
+from sqlalchemy import select, update, func
 
 logger = logging.getLogger("jkr_api.identity.router")
 
@@ -423,3 +423,24 @@ async def google_auth_endpoint(
             detail=f"Google authentication could not be completed right now. Please try again or log in with Email OTP. (Ref: {ref_id})",
         ) from exc
 
+
+
+class DeletionRequest(BaseModel):
+    confirmation: str
+
+
+@router.post("/account-deletion", status_code=202)
+async def request_account_deletion(
+    payload: DeletionRequest,
+    auth: AuthContext = Depends(get_auth_context),
+    db: AsyncSession = Depends(user_db),
+) -> dict:
+    """Queue review without altering shared resources or claiming erasure."""
+    if payload.confirmation != "DELETE":
+        raise HTTPException(422, "Confirm the account deletion request.")
+    requested_at = await db.scalar(
+        update(User).where(User.id == auth.user.id)
+        .values(deletion_requested_at=func.coalesce(User.deletion_requested_at, func.now()))
+        .returning(User.deletion_requested_at)
+    )
+    return {"status": "requested", "requested_at": requested_at}

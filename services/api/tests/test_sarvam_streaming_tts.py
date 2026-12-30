@@ -116,7 +116,7 @@ async def test_connect_sends_config_with_mulaw_8k_and_pace(monkeypatch):
     assert msg["data"]["speech_sample_rate"] == "8000"
 
 
-async def test_connect_omits_speaker_when_voice_id_not_given(monkeypatch):
+async def test_connect_supplies_default_speaker_when_voice_id_not_given(monkeypatch):
     fake = _FakeWSConnection()
     await _fake_connect_returning(fake, monkeypatch)
 
@@ -124,7 +124,8 @@ async def test_connect_omits_speaker_when_voice_id_not_given(monkeypatch):
     await tts.connect(config=StreamingTTSConfig(target_language_code="en-IN"), context=TTSCallContext(call_session_id="c", workspace_id="w"))
 
     msg = _sent(fake)[0]
-    assert "speaker" not in msg["data"]  # None means "provider's own default", same policy as SarvamTTS
+    assert msg["data"]["speaker"] == "kavitha"
+    assert msg["data"]["min_buffer_size"] == 30
 
 
 # --- send_text / flush wire format -----------------------------------------
@@ -275,3 +276,22 @@ async def test_close_is_idempotent(monkeypatch):
     await tts.close()
     assert fake.closed is True
     await tts.close()  # must not raise
+
+
+async def test_cancelled_audio_cannot_be_attributed_to_next_reply(monkeypatch):
+    import asyncio
+
+    fake = _FakeWSConnection(incoming=[_audio_msg(), _final_msg(), _audio_msg()])
+    await _fake_connect_returning(fake, monkeypatch)
+    tts = SarvamStreamingTTS(api_key="fixture")
+    await tts.connect(config=StreamingTTSConfig(target_language_code="te-IN"),
+                      context=TTSCallContext(call_session_id="c", workspace_id="w"))
+    await tts.send_text(text="First", response_id="old", chunk_index=0)
+    await tts.cancel("old")
+    next_reply = asyncio.create_task(tts.send_text(text="Next", response_id="new", chunk_index=0))
+    await asyncio.sleep(0)
+    assert not next_reply.done()
+    stream = tts.events()
+    assert isinstance(await anext(stream), TTSStreamCancelled)
+    await next_reply
+    assert (await anext(stream)).response_id == "new"

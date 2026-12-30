@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 
 from jkr_db.base import Base
 import jkr_db.models  # noqa: F401
-from jkr_db.models.identity import User
 from jkr_db.models.tenancy import Organization, Workspace
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -78,8 +77,13 @@ def test_legacy_rows_survive_upgrade_and_colliding_codes_are_backfilled(migrated
     alembic("upgrade", "e2a48cf1d092")
     with Session(engine) as session, session.begin():
         organization = Organization(name="Migration test")
-        user = User(email="migration@example.invalid", full_name="Migration test")
-        session.add_all([organization, user])
+        # Seed the historical schema without referencing newer ORM columns.
+        user_id = uuid.uuid4()
+        session.execute(text("""
+            INSERT INTO users (id, email, full_name, is_platform_super_admin, is_active)
+            VALUES (:id, 'migration@example.invalid', 'Migration test', false, true)
+        """), {"id": user_id})
+        session.add(organization)
         session.flush()
         workspace = Workspace(organization_id=organization.id, name="Migration test", slug="migration-test")
         session.add(workspace)
@@ -90,7 +94,7 @@ def test_legacy_rows_survive_upgrade_and_colliding_codes_are_backfilled(migrated
                 INSERT INTO coin_topup_requests
                 (id,workspace_id,user_id,tier_id,price_inr,base_coins,total_coins,screenshot_path)
                 VALUES (:id,:ws,:user,'test',100,10,10,'test')
-            """), {"id": uuid.UUID("aabbcc00-0000-0000-0000-" + suffix), "ws": workspace.id, "user": user.id})
+            """), {"id": uuid.UUID("aabbcc00-0000-0000-0000-" + suffix), "ws": workspace.id, "user": user_id})
     alembic("upgrade", "head")
     _assert_schema(engine)
     with engine.connect() as conn:
@@ -108,6 +112,7 @@ def test_already_stamped_database_repairs_missing_tables(migrated_db):
         # Emulate a historical deployment that stamped head but lacked the
         # missing baseline tables. This database is generated solely for this test.
         conn.execute(text("DROP TABLE email_verification_codes, coin_wallets, coin_topup_requests, coin_transactions"))
+        conn.execute(text("ALTER TABLE users DROP COLUMN deletion_requested_at"))
         conn.execute(text("UPDATE alembic_version SET version_num = 'f3b8901ad47e'"))
     alembic("upgrade", "head")
     _assert_schema(engine)

@@ -1,7 +1,7 @@
 "use client";
 
 import type { CallDetail, LiveTestCallStarted } from "@jkr/contracts";
-import { ApiClientError, callsApi, liveCallApi } from "@jkr/sdk";
+import { ApiClientError, callsApi, coinsApi, liveCallApi } from "@jkr/sdk";
 import {
   Badge,
   Button,
@@ -38,11 +38,21 @@ export function LiveRealCallCard({
   );
   const [detail, setDetail] = React.useState<CallDetail | null>(null);
   const [stale, setStale] = React.useState(false);
+  const [available, setAvailable] = React.useState<number | null>(null);
   const requestLock = React.useRef(false);
   const status = detail?.status ?? started?.status;
   const terminal = Boolean(status && isTerminalCall(status));
   const active = Boolean(started && !terminal);
   const evidence = detail ? summarizeCall(detail) : null;
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    coinsApi.getWallet(workspaceId, { signal: controller.signal })
+      .then(wallet => setAvailable(wallet.available_seconds))
+      .catch(() => { if (!controller.signal.aborted) setAvailable(null); });
+    if (started) window.dispatchEvent(new Event("jkr-wallet-changed"));
+    return () => controller.abort();
+  }, [workspaceId, started, terminal]);
 
   React.useEffect(() => {
     if (!started) return;
@@ -76,6 +86,7 @@ export function LiveRealCallCard({
     if (
       requestLock.current ||
       active ||
+      available === 0 ||
       !authorized ||
       !isValidTestPhone(toNumber)
     )
@@ -228,10 +239,14 @@ export function LiveRealCallCard({
             I own this number or have permission to place this test call.
           </span>
         </label>
+        <div className="flex items-center justify-between text-sm" role="status">
+          <span>{available === null ? "Check wallet for available time" : `${available} seconds available`}</span>
+          <Link className="underline" href="/app/billing">Wallet</Link>
+        </div>
         <Button
           onClick={call}
           loading={calling}
-          disabled={active || !authorized || !isValidTestPhone(toNumber)}
+          disabled={active || available === 0 || !authorized || !isValidTestPhone(toNumber)}
           className="w-full font-semibold"
         >
           <PhoneCall className="mr-1.5 h-4 w-4" />{" "}

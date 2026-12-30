@@ -124,14 +124,14 @@ _TRIGGERS: dict[str, list[str]] = {
 
 _SPOKEN_COUNTER_FRAMING: dict[str, dict[str, str]] = {
     CAT_PRICE: {
-        "te": "ధర విషయానికి వస్తే, మా ప్లాన్స్‌ చాలా పారదర్శకంగా మరియు రీజనబుల్‌గా ఉంటాయి అండి. మీ అవసరాలకు తగిన ఉత్తమ ఆప్షన్‌ను మేము సూచిస్తాము.",
-        "hi": "कीमत के बारे में बताऊँ तो, हमारे प्लान्स बहुत पारदर्शी और वाजिब हैं। आपकी ज़रूरत के अनुसार हम सबसे सही विकल्प बता देंगे।",
-        "en": "Regarding pricing, our rates are completely transparent and standardized with no hidden charges. We can also check if any promotional packages apply.",
+        "te": "ఏ సేవ ధర తెలుసుకోవాలనుకుంటున్నారు అండి?",
+        "hi": "आप किस सेवा की कीमत जानना चाहते हैं?",
+        "en": "Which service would you like a price for?",
     },
     CAT_TRUST: {
-        "te": "మీ సందేహం అర్థమైంది అండి. నేను Aaha Dental Care అధికారిక AI వాయిస్ అసిస్టెంట్‌ని. మా వద్ద సర్టిఫైడ్ డెంటిస్ట్‌లు ఉన్నారు.",
-        "hi": "मैं आपका संशय समझ सकता हूँ। मैं अधिकृत एआई असिस्टेंट हूँ और हमारे पास प्रमाणित डॉक्टरों की टीम है।",
-        "en": "I completely understand your skepticism! I am the verified AI assistant for Aaha Dental Care, and you can confirm our clinic credentials anytime.",
+        "te": "మీ సందేహం అర్థమైంది అండి. నేను కృత్రిమ మేధతో పనిచేసే సహాయకుడిని. ఏ వివరాలు తెలుసుకోవాలనుకుంటున్నారు?",
+        "hi": "मैं आपका संशय समझता हूँ। मैं एक एआई सहायक हूँ। आप किस बात की पुष्टि करना चाहते हैं?",
+        "en": "I’m an AI assistant. What would you like to verify?",
     },
     CAT_NEED_VALUE: {
         "te": "ముఖ్యమైన విషయం ఏమిటంటే, ఇది మీ సమయాన్ని ఆదా చేస్తుంది మరియు మీ సమస్యను సులభంగా పరిష్కరిస్తుంది అండి.",
@@ -139,9 +139,9 @@ _SPOKEN_COUNTER_FRAMING: dict[str, dict[str, str]] = {
         "en": "The main benefit is that it saves you valuable time and provides a smooth, reliable solution to your exact problem.",
     },
     CAT_COMPETITOR: {
-        "te": "మంచిది అండి. వేరే క్లినిక్‌లు ఉన్నా, మా ప్రత్యేకత ఏంటంటే అనుభవజ్ఞులైన వైద్యులు మరియు వేగవంతమైన వ్యక్తిగత సంరక్షణ.",
-        "hi": "बहुत अच्छी बात है। दूसरे क्लीनिक के होते हुए भी, हमारी खासियत है अनुभवी डॉक्टर, आधुनिक तकनीक और तुरंत व्यक्तिगत सेवा।",
-        "en": "Those are respected providers, but at Aaha Dental Care we focus on personalized one-on-one attention, experienced specialists, and flexible scheduling.",
+        "te": "మీకు ఏ అంశాల గురించి తెలుసుకోవాలని ఉంది అండి?",
+        "hi": "आप किन बातों की तुलना करना चाहते हैं?",
+        "en": "What would you like to compare?",
     },
     CAT_TIMING_BUSY: {
         "te": "తప్పకుండా అండి, మీరు బిజీగా ఉన్నారని అర్థమైంది. మీకు వీలైనప్పుడు కాల్ చేయమంటారా, లేదా వాట్సాప్‌లో వివరాలు పంపమంటారా?",
@@ -184,9 +184,9 @@ _SPOKEN_COUNTER_FRAMING: dict[str, dict[str, str]] = {
         "en": "The process is very simple. First, we understand your exact requirements, and then guide you through the ideal solution.",
     },
     CAT_APPOINTMENT_DOUBTS: {
-        "te": "అపాయింట్‌మెంట్ చాలా సౌకర్యవంతంగా ఉంటుంది అండి. నిపుణులు మీ సందేహాలను పూర్తిగా నివృత్తి చేస్తారు.",
-        "hi": "अपॉइंटमेंट बिल्कुल आसान और सुविधाजनक है। विशेषज्ञ आपके सभी सवालों के जवाब देंगे और सही राय देंगे।",
-        "en": "The consultation is quick and obligation-free. Our specialist will directly address all your questions and provide clear guidance.",
+        "te": "మీకు అపాయింట్‌మెంట్ గురించి ఏ వివరాలు కావాలి అండి?",
+        "hi": "आप अपॉइंटमेंट के बारे में क्या जानना चाहते हैं?",
+        "en": "What would you like to know about the appointment?",
     },
 }
 

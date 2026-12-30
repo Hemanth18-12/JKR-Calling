@@ -156,7 +156,7 @@ export default async function DashboardPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold">{call.contact_name ?? (call.is_mock ? "Text simulation" : "Phone call")}</p>
                     <p className="mt-0.5 flex flex-wrap gap-1.5 text-xs text-muted-foreground">
-                      <span>{call.started_at ? new Date(call.started_at).toLocaleString("en-IN", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" }) : "Time unavailable"}</span>
+                      <span>{call.started_at ? new Date(call.started_at).toLocaleString("en-IN", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: active.timezone }) : "Time unavailable"}</span>
                       {call.duration_seconds != null && <span>· {call.duration_seconds}s</span>}
                     </p>
                   </div>

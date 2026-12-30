@@ -203,3 +203,23 @@ async def test_provider_error_inside_stream_is_a_failure(monkeypatch):
     events = await _collect(fake_client)
     assert len(events) == 1
     assert events[-1].failure_class == LLMFailureClass.PROVIDER_INTERNAL
+
+
+async def test_groq_stream_never_emits_reasoning(monkeypatch):
+    from jkr_conversation.llm_client import OpenAILLMClient
+
+    fake = _FakeAsyncClient(lines=[
+        'data: {"choices":[{"delta":{"reasoning":"private"}}]}',
+        'data: {"choices":[{"delta":{"content":"అవును అండి."}}]}',
+        'data: [DONE]',
+    ])
+    monkeypatch.setattr("jkr_conversation.streaming_llm.get_shared_http_client", lambda: fake)
+    monkeypatch.setenv("GROQ_STREAMING_LLM_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "fixture")
+    client = OpenAILLMClient(api_key="fixture")
+    events = [e async for e in client.stream_text(system="sys", user="question")]
+    assert [e.text for e in events if isinstance(e, TextDelta)] == ["అవును అండి."]
+    call = fake.captured_calls[0]
+    assert call["json"]["reasoning_effort"] == "low"
+    assert call["json"]["include_reasoning"] is False
+    assert call["json"]["model"] == "openai/gpt-oss-20b"

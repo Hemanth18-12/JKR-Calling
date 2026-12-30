@@ -480,19 +480,17 @@ export function KnowledgeDocuments({
             <div className="space-y-1">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-primary animate-pulse" />
-                <CardTitle className="text-lg font-bold">Smart Knowledge Builder &amp; Agent Scope</CardTitle>
+                <CardTitle className="text-lg font-bold">Knowledge sources</CardTitle>
               </div>
               <CardDescription className="text-xs text-muted-foreground">
-                <strong>What it is:</strong> Ground truth business knowledge your AI agents recite accurately during phone calls.
-                <br />
-                <strong>Why we use it:</strong> Eliminates hallucinations, guarantees truthful pricing/location details, and enforces strict per-agent tenant isolation.
+                Select an agent to manage its sources, or share a document across your workspace.
               </CardDescription>
             </div>
 
             {/* Agent Picker Dropdown */}
-            <div className="flex items-center gap-3 bg-surface p-2.5 rounded-xl border border-border shadow-sm">
+            <div className="flex min-w-0 items-center gap-3 bg-surface p-2.5 rounded-xl border border-border">
               <Bot className="h-4 w-4 text-primary shrink-0" />
-              <div className="space-y-0.5">
+              <div className="min-w-0 flex-1 space-y-0.5">
                 <Label htmlFor="agent-picker" className="text-[11px] font-semibold text-muted-foreground">
                   Select Target Agent:
                 </Label>
@@ -500,19 +498,16 @@ export function KnowledgeDocuments({
                   id="agent-picker"
                   value={selectedAgentId}
                   onChange={(e) => handleAgentChange(e.target.value)}
-                  className="bg-transparent text-xs font-bold text-foreground focus:outline-none cursor-pointer"
+                  className="w-full truncate bg-transparent text-sm font-semibold text-foreground cursor-pointer"
                 >
-                  <option value="all">🌐 All Workspace Agents (Workspace-Wide)</option>
+                  <option value="all">All agents</option>
                   {agents.map((ag) => (
                     <option key={ag.id} value={ag.id}>
-                      🤖 {ag.name} ({ag.persona_template ?? "Standard"})
+                      {ag.name}
                     </option>
                   ))}
                 </select>
               </div>
-              <Badge variant={selectedAgentId === "all" ? "secondary" : "default"} className="shrink-0 text-[10px]">
-                {selectedAgentId === "all" ? "Workspace Scope" : "Agent Scoped"}
-              </Badge>
             </div>
           </div>
         </CardHeader>
@@ -525,8 +520,8 @@ export function KnowledgeDocuments({
         <CardContent className="pt-5 pb-5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1.5 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-foreground">Knowledge Health Score</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-foreground">Knowledge coverage</span>
                 <Badge
                   variant={
                     healthInfo.score >= 80 ? "success" : healthInfo.score >= 50 ? "warning" : "danger"
@@ -537,11 +532,11 @@ export function KnowledgeDocuments({
                 </Badge>
                 {healthInfo.score >= 80 ? (
                   <span className="text-xs text-emerald-500 font-medium flex items-center gap-1">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Ready for live calls
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Most fields completed
                   </span>
                 ) : (
                   <span className="text-xs text-amber-500 font-medium flex items-center gap-1">
-                    <AlertCircle className="h-3.5 w-3.5" /> Needs more details before taking live calls
+                    <AlertCircle className="h-3.5 w-3.5" /> More details needed
                   </span>
                 )}
               </div>
@@ -611,7 +606,7 @@ export function KnowledgeDocuments({
       {/* ------------------------------------------------------------------- */}
       {/* 3. Three Ways to Add Knowledge (Tabs)                                */}
       {/* ------------------------------------------------------------------- */}
-      <div className="flex items-center gap-2 border-b border-border pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-2">
         <button
           type="button"
           onClick={() => setActiveTab("guided")}
@@ -622,8 +617,7 @@ export function KnowledgeDocuments({
           }`}
         >
           <Wand2 className="h-4 w-4" />
-          Guided Questions (AI Generates It)
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full font-normal">Recommended</span>
+          Guided setup
         </button>
 
         <button
@@ -636,7 +630,7 @@ export function KnowledgeDocuments({
           }`}
         >
           <FileText className="h-4 w-4" />
-          Write or Paste Text
+          Paste text
         </button>
 
         <button
@@ -649,7 +643,7 @@ export function KnowledgeDocuments({
           }`}
         >
           <Upload className="h-4 w-4" />
-          Upload Files &amp; Website URL
+          File or URL
         </button>
       </div>
 
@@ -1317,7 +1311,7 @@ export function KnowledgeDocuments({
             </div>
 
             {/* Action Bar */}
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <Button
                 variant="ghost"
                 size="sm"
@@ -1803,8 +1797,8 @@ function QuickAddForm({
         </div>
       )}
 
-      <div className="flex items-center justify-between pt-2">
-        <div className="flex items-center gap-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <div className="flex flex-wrap items-center gap-3 text-xs">
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input type="radio" checked={scope === "workspace"} onChange={() => setScope("workspace")} />
             <span>Workspace-Wide</span>

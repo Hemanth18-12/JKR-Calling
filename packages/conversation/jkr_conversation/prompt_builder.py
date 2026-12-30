@@ -409,6 +409,14 @@ async def generate(
 ) -> str:
     objective = objectives.get_objective(state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
 
+    if decision.reason == "check_before_closing":
+        from jkr_conversation.language import lang_prefix
+        return {
+            "en": "Of course. Would you like to book an appointment before we finish?",
+            "te": "సరే అండి. మీకు అపాయింట్‌మెంట్ కావాలా, లేక ఇక్కడితో ముగిద్దామా?",
+            "hi": "ठीक है। क्या आप अपॉइंटमेंट लेना चाहेंगे या हम यहीं बात खत्म करें?",
+        }[lang_prefix(language)]
+
     if decision.reason in {"sales_offer", "sales_date", "sales_declined"}:
         from jkr_conversation.sales_flow import stage_question
         stage = {"sales_offer": "offer", "sales_date": "date", "sales_declined": "declined"}[decision.reason]

@@ -54,6 +54,7 @@ def _https_callback_configured(url: str) -> bool:
 
 def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadiness:
     sarvam = _present(settings.sarvam_api_key) or _present(settings.sarvam_tts_api_key)
+    groq = settings.groq_stt_fallback_enabled and _present(settings.groq_api_key)
     cartesia = _present(settings.cartesia_api_key)
     openai = _present(settings.openai_api_key)
     tts_primary = select_tts_provider(settings)
@@ -69,14 +70,16 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
         if settings.stt_stream_failure_policy == "batch_next_turn":
             if sarvam:
                 stt_routes.append("sarvam_batch")
-            if openai:
+            if groq:
+                stt_routes.append("groq_whisper")
+            elif openai:
                 stt_routes.append("openai_whisper")
-            if not sarvam and openai:
+            if not sarvam and (openai or groq):
                 warnings.append("SARVAM_API_KEY is missing; streaming STT will immediately fall back to batch Whisper.")
         elif not sarvam:
             speech_blockers.append("Streaming STT requires SARVAM_API_KEY or SARVAM_TTS_API_KEY with its current failure policy.")
     else:
-        stt_routes = (["sarvam_batch"] if sarvam else []) + (["openai_whisper"] if openai else [])
+        stt_routes = (["sarvam_batch"] if sarvam else []) + (["groq_whisper"] if groq else ["openai_whisper"] if openai else [])
     if not stt_routes and not speech_blockers:
         speech_blockers.append("No speech recognition route: configure SARVAM_API_KEY or OPENAI_API_KEY.")
 

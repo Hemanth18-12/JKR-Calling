@@ -7,11 +7,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from jkr_conversation.engine import process_turn
+from jkr_conversation.language import get_language_profile
 from jkr_conversation.schemas import ConversationPolicySnapshot
 from jkr_conversation.state import new_conversation_state
 from jkr_db.models.agents import Agent, AgentVersion, ConversationPolicy, VoicePersona
 from jkr_db.models.calls import CallEvent, CallParticipant, CallSession, CallTranscript, CallTurn
-from jkr_db.models.coins import CoinTransaction, CoinWallet
+from app.modules.coins.service import check_call_allowed, deduct_call_coins, reserve_call
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
 from jkr_db.session import get_engine, workspace_scoped_session
@@ -20,7 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.modules.live_call.service import _sarvam_language_code, _speak
+from app.modules.live_call.audio_quality import support_opening
+from app.modules.live_call.service import (
+    _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _tool_failure_reply,
+)
 
 logger = logging.getLogger("jkr_api.widget")
 
@@ -71,6 +75,12 @@ class WidgetMessageResponse(BaseModel):
     tools_executed: list[str] = []
 
 
+def _widget_greeting(agent: Agent, version: AgentVersion | None, business: str, profile: str) -> str:
+    if version and version.greeting_text and profile == agent.primary_language:
+        return version.greeting_text.replace("{business}", business).replace("{business_identity}", business).strip()
+    return support_opening(business, profile)
+
+
 @router.get("/config/{agent_id}", response_model=WidgetConfigResponse)
 async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
     """Public endpoint to fetch widget configuration for embedding on any site."""
@@ -86,16 +96,15 @@ async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
             vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
             version = vres.scalar_one_or_none()
 
-        biz_name = (agent.business_identity or "").strip() or "Aaha Dental Care"
-        greeting = (version.greeting_text if version else "నమస్కారం! నేను ఏఐ అసిస్టెంట్‌ని. మీకు ఎలా సహాయపడగలను?")
-        greeting = greeting.replace("{business}", biz_name).replace("{business_identity}", biz_name)
+        biz_name = (agent.business_identity or "").strip() or agent.name
+        greeting = _widget_greeting(agent, version, biz_name, agent.primary_language or "te-IN")
 
         return WidgetConfigResponse(
             agent_id=str(agent.id),
             name=agent.name,
             business_identity=biz_name,
             primary_language=agent.primary_language or "te-IN",
-            supported_languages=["te-IN", "hi-IN", "en-IN"],
+            supported_languages=["te-IN", "te-en-IN", "hi-IN", "hi-en-IN", "en-IN"],
             greeting_text=greeting,
             primary_objective=version.primary_objective if version else "book_appointment",
             theme_color="#4f46e5",
@@ -120,34 +129,31 @@ async def start_widget_session(
 
         workspace_id = agent.workspace_id
 
-        # 1. Billing verification: Check coin wallet balance
-        wallet_res = await session.execute(select(CoinWallet).where(CoinWallet.workspace_id == workspace_id))
-        wallet = wallet_res.scalar_one_or_none()
-        if wallet and wallet.balance_coins <= 0:
-            raise HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED,
-                "Insufficient coins in workspace wallet. Please recharge wallet to start AI sessions.",
-            )
-
         vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
         version = vres.scalar_one_or_none()
 
-    language_code = _sarvam_language_code(payload.language or agent.primary_language)
-    biz_name = (agent.business_identity or "").strip() or "Aaha Dental Care"
+    profile = get_language_profile(payload.language or agent.primary_language or "te-IN").code
+    biz_name = (agent.business_identity or "").strip() or agent.name
 
     conversation_state = new_conversation_state(
         objective=version.primary_objective if version else "book_appointment",
-        language=language_code,
+        language=profile,
     )
     conversation_state["web_widget_session"] = True
+    conversation_state["live_real_call"] = True
     conversation_state["business_identity"] = biz_name
     conversation_state["customer_name"] = payload.visitor_name or "Website Visitor"
-    conversation_state["customer_phone"] = payload.visitor_phone or "+919876543210"
+    conversation_state["customer_phone"] = payload.visitor_phone
 
-    greeting_text = (version.greeting_text if version else "నమస్కారం! నేను ఆహా డెంటల్ కేర్ నుండి ఏఐ అసిస్టెంట్‌ని. మీకు ఎలా సహాయపడగలను?")
-    greeting_text = greeting_text.replace("{business}", biz_name).replace("{business_identity}", biz_name).strip()
+    greeting_text = _widget_greeting(agent, version, biz_name, profile)
 
     async with workspace_scoped_session(workspace_id) as write_db:
+        allowed, _, reason = await check_call_allowed(write_db, workspace_id=workspace_id)
+        if not allowed:
+            raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, reason)
+        conversation_state["timezone"] = await write_db.scalar(
+            select(Workspace.timezone).where(Workspace.id == workspace_id)
+        ) or "Asia/Kolkata"
         # Create or find contact
         contact_id = None
         if payload.visitor_phone:
@@ -174,7 +180,7 @@ async def start_widget_session(
             agent_version_id=version.id if version else None,
             contact_id=contact_id,
             idempotency_key=f"widget-{uuid.uuid4()}",
-            language=language_code,
+            language=profile,
             state=conversation_state,
             started_at=datetime.now(UTC),
             answered_at=None,
@@ -194,7 +200,7 @@ async def start_widget_session(
                 sequence_index=0,
                 speaker="agent",
                 text=greeting_text,
-                language=language_code,
+                language=profile,
                 is_interrupted=False,
                 started_at=datetime.now(UTC),
                 ended_at=datetime.now(UTC),
@@ -215,7 +221,7 @@ async def start_widget_session(
         agent_name=agent.name,
         business_identity=biz_name,
         greeting=greeting_text,
-        language=language_code,
+        language=profile,
         theme_color="#4f46e5",
     )
 
@@ -233,28 +239,28 @@ async def send_widget_message(
     async with AsyncSession(engine) as session:
         res = await session.execute(select(CallSession).where(CallSession.id == session_id))
         call_sess = res.scalar_one_or_none()
-        if not call_sess:
+        if not call_sess or not (call_sess.state or {}).get("web_widget_session"):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Widget session not found")
         workspace_id = call_sess.workspace_id
         agent_id = call_sess.agent_id
 
-    # Verify wallet has coins to continue
+    # Lock the session and reserve before any provider or tool work.
     async with workspace_scoped_session(workspace_id) as write_db:
-        w_res = await write_db.execute(select(CoinWallet).where(CoinWallet.workspace_id == workspace_id))
-        wallet = w_res.scalar_one_or_none()
-        if wallet is not None and wallet.balance_coins <= 0:
-            raise HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED,
-                "Your coin balance is 0. Please top up your wallet to continue interacting with this agent.",
-            )
-
-    # Load session and turns
-    async with workspace_scoped_session(workspace_id) as write_db:
-        res = await write_db.execute(select(CallSession).where(CallSession.id == session_id))
-        call_sess = res.scalar_one()
+        call_sess = await write_db.scalar(select(CallSession).where(
+            CallSession.id == session_id, CallSession.workspace_id == workspace_id,
+        ).with_for_update())
+        if call_sess.status != "in_progress":
+            raise HTTPException(status.HTTP_409_CONFLICT, "This widget session has ended.")
         now = datetime.now(UTC)
+        reserved = await reserve_call(write_db, workspace_id=workspace_id, call_id=session_id)
         if call_sess.answered_at is None:
             call_sess.answered_at = now
+        if (now - call_sess.answered_at).total_seconds() >= reserved:
+            await _finish_widget(write_db, call_sess, now)
+            return WidgetMessageResponse(
+                reply_text="This session has reached its time limit.", turn_ref="time-limit",
+                session_status="completed",
+            )
 
         t_res = await write_db.execute(
             select(CallTurn).where(CallTurn.call_session_id == session_id).order_by(CallTurn.sequence_index)
@@ -313,32 +319,20 @@ async def send_widget_message(
             customer_utterance=payload.message,
             conversation_policy=policy_snapshot,
             agent_id=agent_id,
-            business_identity=state.get("business_identity", "Aaha Dental Care"),
+            business_identity=state.get("business_identity", ""),
             recent_turns=recent_turns,
             engine_mode=settings.conversation_engine_mode,
             response_mode=settings.llm_response_mode,
+            check_availability=lambda slot: _slot_available(write_db, workspace_id, slot),
         )
 
-        reply_text = result.reply_text
-        tools_executed_names = [t.tool_name for t in result.tool_calls_requested]
+        failed = await _execute_tool_calls(
+            write_db, workspace_id=workspace_id, call_session_id=session_id,
+            call_session=call_sess, result=result,
+        )
+        reply_text = _tool_failure_reply(call_sess.language) if failed else result.reply_text
+        tools_executed_names = list(result.state.get("tool_results", {}))
         appointment_booked = "book_appointment" in tools_executed_names
-
-        # Execute tools if requested
-        for tool_call in result.tool_calls_requested:
-            try:
-                from jkr_db.tools_engine import execute_tool
-                await execute_tool(
-                    write_db,
-                    workspace_id=workspace_id,
-                    tool_name=tool_call.tool_name,
-                    tool_input=tool_call.tool_input,
-                    idempotency_key=f"widget-{session_id}-{tool_call.idempotency_suffix}",
-                    call_session_id=session_id,
-                    contact_id=call_sess.contact_id,
-                    agent_version_id=call_sess.agent_version_id,
-                )
-            except Exception as t_err:
-                logger.warning(f"Widget tool execution error: {t_err}")
 
         agent_turn_ref = f"turn-{sequence_index + 1}"
         write_db.add(
@@ -357,17 +351,17 @@ async def send_widget_message(
         )
 
         call_sess.state = result.state
-        if result.call_should_end:
-            call_sess.status = "completed"
-            call_sess.ended_at = now
         await write_db.flush()
+        finished_at = datetime.now(UTC)
+        if result.call_should_end or (finished_at - call_sess.answered_at).total_seconds() >= reserved:
+            await _finish_widget(write_db, call_sess, finished_at)
 
     # Generate Sarvam TTS Audio for spoken playback in widget
     audio_url = None
     try:
         kind, play_target = await _speak(
             reply_text,
-            language_code=call_sess.language or "te-IN",
+            language_code=_sarvam_language_code(call_sess.language or "te-IN"),
             settings=settings,
             redis=get_redis(),
             speaker="kavitha" if "te" in (call_sess.language or "") else "shubh",
@@ -375,7 +369,7 @@ async def send_widget_message(
         if kind == "play":
             audio_url = play_target
     except Exception as exc:
-        logger.warning(f"Could not synthesize widget audio: {exc}")
+        logger.warning("Could not synthesize widget audio (%s)", type(exc).__name__)
 
     return WidgetMessageResponse(
         reply_text=reply_text,
@@ -394,51 +388,39 @@ async def end_widget_session(session_id: uuid.UUID) -> dict[str, Any]:
     async with AsyncSession(engine) as session:
         res = await session.execute(select(CallSession).where(CallSession.id == session_id))
         call_sess = res.scalar_one_or_none()
-        if not call_sess:
+        if not call_sess or not (call_sess.state or {}).get("web_widget_session"):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Widget session not found")
         workspace_id = call_sess.workspace_id
 
     async with workspace_scoped_session(workspace_id) as write_db:
-        res = await write_db.execute(select(CallSession).where(CallSession.id == session_id))
-        call_sess = res.scalar_one()
+        call_sess = await write_db.scalar(select(CallSession).where(
+            CallSession.id == session_id, CallSession.workspace_id == workspace_id,
+        ).with_for_update())
+        if call_sess.status == "in_progress":
+            await _finish_widget(write_db, call_sess, datetime.now(UTC))
+    return {"status": call_sess.status, "session_id": str(session_id), "duration_seconds": call_sess.duration_seconds}
 
-        t_res = await write_db.execute(
-            select(CallTurn).where(CallTurn.call_session_id == session_id).order_by(CallTurn.sequence_index)
+
+async def _finish_widget(db: AsyncSession, call: CallSession, now: datetime) -> None:
+    turns = (await db.scalars(select(CallTurn).where(
+        CallTurn.workspace_id == call.workspace_id, CallTurn.call_session_id == call.id,
+    ).order_by(CallTurn.sequence_index))).all()
+    call.status = "completed"
+    call.ended_at = now
+    call.duration_seconds = 0
+    if call.answered_at and any(t.speaker == "customer" for t in turns):
+        # Even a single completed text exchange consumes at least one second.
+        call.duration_seconds = max(1, int((now - call.answered_at).total_seconds()))
+    db.add(CallTranscript(
+        workspace_id=call.workspace_id, call_session_id=call.id,
+        full_text="\n".join(f"[{t.speaker.upper()}]: {t.text}" for t in turns),
+        language=call.language, is_final=True,
+    ))
+    if call.answered_at:
+        await deduct_call_coins(
+            db, workspace_id=call.workspace_id, call_id=call.id, duration_seconds=call.duration_seconds,
         )
-        turns = list(t_res.scalars().all())
-        full_text = "\n".join(f"[{t.speaker.upper()}]: {t.text}" for t in turns)
-
-        call_sess.status = "completed"
-        now = datetime.now(UTC)
-        call_sess.ended_at = now
-        had_exchange = len(turns) > 1  # At least greeting + 1 visitor turn
-        if not had_exchange or call_sess.answered_at is None:
-            call_sess.duration_seconds = 0
-        else:
-            call_sess.duration_seconds = max(0, int((now - call_sess.answered_at).total_seconds()))
-
-        write_db.add(
-            CallTranscript(
-                workspace_id=workspace_id,
-                call_session_id=session_id,
-                full_text=full_text,
-                language=call_sess.language,
-                is_final=True,
-            )
-        )
-
-        if call_sess.duration_seconds > 0:
-            from app.modules.coins.service import deduct_call_coins
-            await deduct_call_coins(
-                write_db,
-                workspace_id=workspace_id,
-                call_id=session_id,
-                duration_seconds=call_sess.duration_seconds,
-            )
-
-        await write_db.flush()
-
-    return {"status": "completed", "session_id": str(session_id), "duration_seconds": call_sess.duration_seconds}
+    await db.flush()
 
 
 class CheckInstallRequest(BaseModel):

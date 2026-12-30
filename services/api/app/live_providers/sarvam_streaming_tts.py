@@ -22,6 +22,7 @@ cancel — only what gets forwarded to the caller changes.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -92,27 +93,15 @@ class SarvamStreamingTTS:
         self._language_code = "en-IN"
         self._ws: ClientConnection | None = None
         self._closed = False
-        # The one thing Sarvam's own protocol gives us no way to know:
-        # which text/flush cycle a given audio/event message belongs to
-        # (request_id is scoped to the whole connection — see contract
-        # doc). Tracked locally instead: whichever response_id most
-        # recently had send_text()/flush() called for it is "active" until
-        # its own TTSGenerationCompleted/TTSStreamFailed is observed.
-        #
-        # This assumes the caller never starts response N+1 (calls
-        # send_text for a new response_id) before response N's own
-        # TTSGenerationCompleted/TTSStreamFailed has already been consumed
-        # from events() — true by construction in tts_bridge.py (a
-        # TTSResponseHandle.finish() call always awaits completion before
-        # a turn loop begins the next response) and empirically true of
-        # Sarvam's own per-connection processing (see contract doc's
-        # connection-reuse probe). Not defensively enforced here (no
-        # assertion) — a caller that violated this would see audio
-        # mistagged with the wrong response_id, not a crash.
+        # Request IDs are connection-scoped. Wait for a final event before
+        # assigning another turn to this socket, including after cancellation.
         self._active_response_id: str | None = None
         self._audio_chunk_index_by_response: dict[str, int] = {}
         self._first_audio_seen: set[str] = set()
         self._cancelled_response_ids: set[str] = set()
+        self._drained = asyncio.Event()
+        self._drained.set()
+        self._flushed = False
 
     @property
     def capabilities(self) -> TTSCapabilities:
@@ -130,8 +119,9 @@ class SarvamStreamingTTS:
             "output_audio_codec": "mulaw",
             "speech_sample_rate": str(config.output_sample_rate),
         }
-        if config.voice_id:
-            config_data["speaker"] = config.voice_id
+        # Sarvam requires a model-compatible speaker even for default personas.
+        config_data["speaker"] = config.voice_id or "kavitha"
+        config_data["min_buffer_size"] = 30
         if config.temperature is not None:
             config_data["temperature"] = config.temperature
         if config.pronunciation_dictionary_id:
@@ -141,6 +131,11 @@ class SarvamStreamingTTS:
     async def send_text(self, *, text: str, response_id: str, chunk_index: int) -> None:
         if self._ws is None:
             raise SarvamStreamingTTSError("send_text() called before connect()")
+        if self._active_response_id != response_id:
+            # Sarvam has no per-turn ID. Never relabel old audio as a new reply.
+            await asyncio.wait_for(self._drained.wait(), timeout=1.0)
+            self._drained.clear()
+            self._flushed = False
         self._active_response_id = response_id
         self._audio_chunk_index_by_response.setdefault(response_id, 0)
         spoken = clean_text_for_tts(text, self._language_code)
@@ -149,15 +144,16 @@ class SarvamStreamingTTS:
     async def flush(self, *, response_id: str) -> None:
         if self._ws is None:
             raise SarvamStreamingTTSError("flush() called before connect()")
-        self._active_response_id = response_id
+        if self._active_response_id != response_id or self._flushed:
+            return
+        self._flushed = True
         await self._ws.send(json.dumps({"type": "flush"}))
 
     async def cancel(self, response_id: str) -> None:
-        """Local-only — see module docstring. Never touches the socket:
-        the provider keeps generating audio for a synthesis already in
-        flight regardless (no protocol-level abort), but events() will
-        silently drop everything for a cancelled response_id from here on."""
+        """Discard cancelled audio and flush any remaining buffered text."""
         self._cancelled_response_ids.add(response_id)
+        if response_id == self._active_response_id and not self._drained.is_set():
+            await self.flush(response_id=response_id)
 
     async def close(self) -> None:
         if self._closed:
@@ -187,7 +183,7 @@ class SarvamStreamingTTS:
         response_id = self._active_response_id
 
         if mtype == "audio":
-            if response_id is None:
+            if response_id is None or self._drained.is_set():
                 return []  # audio with no response context — nothing sane to attribute it to
             if response_id in self._cancelled_response_ids:
                 return []  # spec §79/§102 — discard, never forward stale/cancelled audio
@@ -210,6 +206,7 @@ class SarvamStreamingTTS:
         if mtype == "event" and (data.get("event_type") == "final"):
             if response_id is None:
                 return []
+            self._drained.set()
             if response_id in self._cancelled_response_ids:
                 return [TTSStreamCancelled(response_id=response_id)]
             return [TTSGenerationCompleted(response_id=response_id)]

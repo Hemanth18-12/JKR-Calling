@@ -1,7 +1,7 @@
 import { CALL_STATUS_VARIANT } from "@jkr/contracts";
 import { callsApi } from "@jkr/sdk";
 import { Badge, Card, CardContent, EmptyState } from "@jkr/ui";
-import { Megaphone, Phone, PhoneCall } from "lucide-react";
+import { Megaphone, Phone } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
@@ -40,14 +40,10 @@ export default async function CallsPage({
             Every call this workspace has run: live telephony, campaigns, and mock tests.
           </p>
         </div>
-        <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-orange-500/10 to-amber-500/15 px-4 py-2 text-xs text-amber-500 font-medium shadow-xs shadow-amber-500/10">
-          <PhoneCall className="h-3.5 w-3.5 shrink-0" />
-          <span>Mock telephony active · calls complete instantly</span>
-        </div>
       </div>
 
       {/* Filter tabs */}
-      <div id="tour-calls-filter" className="flex items-center gap-1.5 rounded-xl border border-border/80 bg-surface/85 backdrop-blur-md p-1.5 shadow-xs w-fit">
+      <div id="tour-calls-filter" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface p-1.5 w-fit">
         {[
           { key: "all", href: "/app/calls" as const, label: "All calls", count: calls.length },
           { key: "campaign", href: "/app/calls?filter=campaign" as const, label: "Campaign", count: campaignCount },
@@ -58,7 +54,7 @@ export default async function CallsPage({
             href={tab.href}
             className={`flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-all ${
               filter === tab.key
-                ? "bg-gradient-to-r from-amber-400 via-primary to-yellow-400 text-black font-semibold shadow-sm shadow-amber-400/25"
+                ? "bg-primary text-primary-foreground font-semibold"
                 : "text-muted-foreground hover:bg-surface-raised hover:text-foreground"
             }`}
           >
@@ -92,14 +88,14 @@ export default async function CallsPage({
                 <Link
                   key={c.call_id}
                   href={`/app/calls/${c.call_id}`}
-                  className="flex items-center justify-between px-5 py-4 text-sm transition-all hover:bg-surface-raised/80 hover:translate-x-0.5 group"
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 text-sm transition-all hover:bg-surface-raised/80 hover:translate-x-0.5 group"
                 >
-                  <div className="flex items-center gap-3.5">
+                  <div className="flex min-w-0 items-center gap-3.5">
                     <div
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl shadow-xs transition-transform group-hover:scale-105 ${
                         c.campaign_id
-                          ? "border border-amber-500/30 bg-gradient-to-br from-amber-500/20 to-primary/20 text-amber-500"
-                          : "border border-indigo-500/30 bg-gradient-to-br from-indigo-500/15 via-purple-500/15 to-pink-500/10 text-indigo-500 dark:text-indigo-400"
+                          ? "border border-amber-500/30 bg-primary/10 text-amber-500"
+                          : "border border-indigo-500/30 bg-surface-raised text-indigo-500 dark:text-indigo-400"
                       }`}
                     >
                       {c.campaign_id ? <Megaphone className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
@@ -108,12 +104,12 @@ export default async function CallsPage({
                       <p className="font-semibold text-foreground text-xs sm:text-sm group-hover:text-primary transition-colors">
                         {c.contact_name ?? "Test call"}
                       </p>
-                      <p className="text-[11px] text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                      <p className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="capitalize">{c.direction}</span>
                         <span>·</span>
                         <span>
                           {c.started_at
-                            ? new Date(c.started_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })
+                            ? new Date(c.started_at).toLocaleString("en-IN", { timeZone: workspace.timezone })
                             : "not started"}
                         </span>
                         {c.duration_seconds != null ? (

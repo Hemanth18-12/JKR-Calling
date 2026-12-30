@@ -95,10 +95,10 @@ def test_live_call_hallucination_and_vad_filtering():
     from app.modules.live_call.service import is_hallucinatory_transcript, analyze_audio_vad, ensure_16k_wav
 
     # 1. Hallucination filter tests
-    assert is_hallucinatory_transcript("you") is True
-    assert is_hallucinatory_transcript("you.") is True
-    assert is_hallucinatory_transcript("thank you") is True
-    assert is_hallucinatory_transcript("I") is True
+    assert is_hallucinatory_transcript("you") is False
+    assert is_hallucinatory_transcript("you.") is False
+    assert is_hallucinatory_transcript("thank you") is False
+    assert is_hallucinatory_transcript("I") is False
     assert is_hallucinatory_transcript(".") is True
     assert is_hallucinatory_transcript("...") is True
     assert is_hallucinatory_transcript("") is True

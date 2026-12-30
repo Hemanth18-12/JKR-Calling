@@ -72,7 +72,7 @@ const MOBILE_NAV_TABS: NavItem[] = [
   { label: "Home", href: "/app/dashboard", icon: Home },
   { label: "Agents", href: "/app/agents", icon: Bot },
   { label: "Calls", href: "/app/calls", icon: Phone },
-  { label: "Campaigns", href: "/app/campaigns", icon: Megaphone },
+  { label: "Bookings", href: "/app/appointments", icon: Calendar },
   { label: "Wallet", href: "/app/billing", icon: Coins },
 ];
 
@@ -170,15 +170,21 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
     }
   }, [mobileDrawerOpen]);
 
+  const [walletRevision, refreshWallet] = React.useReducer((n: number) => n + 1, 0);
+  React.useEffect(() => {
+    window.addEventListener("jkr-wallet-changed", refreshWallet);
+    return () => window.removeEventListener("jkr-wallet-changed", refreshWallet);
+  }, []);
+
   React.useEffect(() => {
     if (!workspaceId) return;
     let cancelled = false;
     setWallet({ workspaceId, balance: null, failed: false });
     coinsApi.getWallet(workspaceId)
-      .then(w => { if (!cancelled) setWallet({ workspaceId, balance: w.balance_coins, failed: false }); })
+      .then(w => { if (!cancelled) setWallet({ workspaceId, balance: w.available_seconds, failed: false }); })
       .catch(() => { if (!cancelled) setWallet({ workspaceId, balance: null, failed: true }); });
     return () => { cancelled = true; };
-  }, [workspaceId, pathname]);
+  }, [workspaceId, pathname, walletRevision]);
 
   const navGroups = React.useMemo(() => me.user.is_platform_super_admin ? [
     ...NAV_GROUPS,
@@ -194,7 +200,7 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
   const selectedMobile = activeNavigationHref(pathname, MOBILE_NAV_TABS.map(item => item.href));
   const currentWallet = wallet?.workspaceId === workspaceId ? wallet : null;
   const coinLabel = currentWallet?.balance != null ? currentWallet.balance.toLocaleString("en-IN") : "—";
-  const coinDescription = !workspaceId ? "No workspace" : currentWallet?.failed ? "Balance unavailable" : currentWallet?.balance == null ? "Loading balance" : `${coinLabel} coins available`;
+  const coinDescription = !workspaceId ? "No workspace" : currentWallet?.failed ? "Balance unavailable" : currentWallet?.balance == null ? "Loading balance" : `${coinLabel} seconds available`;
 
   const handleLogout = async () => {
     if (loggingOut) return;
@@ -298,8 +304,8 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
               <CommandPalette />
               <Link href="/app/billing" aria-label={coinDescription} title={coinDescription} className="flex min-h-10 min-w-0 max-w-[100px] items-center gap-1.5 rounded-xl border border-border px-2 text-sm font-semibold hover:bg-surface-raised md:max-w-none md:px-3">
                 <Coins className="h-4 w-4 shrink-0 text-primary" />
-                <span className="truncate tabular-nums">{coinLabel}</span>
-                <span className="hidden text-xs font-normal text-muted-foreground sm:block">coins</span>
+                <span className="truncate tabular-nums">{coinLabel}<span className="sm:hidden">s</span></span>
+                <span className="hidden text-xs font-normal text-muted-foreground sm:block">sec</span>
               </Link>
               <ThemeToggle className="!h-10 !w-10 !rounded-xl" />
               <StartTourButton pageId={getTourPageId(pathname)} size="sm" variant="outline" label="Guide" className="hidden lg:inline-flex" />

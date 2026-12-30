@@ -18,7 +18,7 @@ export default async function NewAgentPage({
 
   if (!active) {
     return (
-      <div className="p-8">
+      <div className="p-4 sm:p-8">
         <EmptyState icon={Bot} title="No workspace yet" description="Create a workspace from the dashboard first." />
       </div>
     );
@@ -27,7 +27,7 @@ export default async function NewAgentPage({
   const templates = await agentsApi.personaTemplates(active.id, { cookieHeader });
 
   return (
-    <div className="p-8">
+    <div className="p-4 sm:p-8">
       <NewAgentForm
         workspaceId={active.id}
         templates={templates}

@@ -29,15 +29,15 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
   React.useEffect(() => {
     coinsApi
       .getWallet(workspaceId)
-      .then((w) => setCoinBalance(w.balance_coins))
+      .then((w) => setCoinBalance(w.available_seconds))
       .catch(() => {});
   }, [workspaceId]);
 
   const startCall = async () => {
     if (coinBalance !== null && coinBalance <= 0) {
       toast({
-        title: "Insufficient Coin Balance (0 Coins) 🪙",
-        description: "Please top up your wallet in Billing & Coins to start calls (1 coin = 1 second of AI talk time).",
+        title: "No calling time available",
+        description: "Check your wallet for reservations or recharge to continue.",
         variant: "danger",
       });
       return;
@@ -58,7 +58,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
     } catch (err) {
       if (err instanceof ApiClientError && (err.status === 402 || err.message?.toLowerCase().includes("coin"))) {
         toast({
-          title: "Insufficient Coin Balance 🪙",
+          title: "No calling time available",
           description: err.message,
           variant: "danger",
         });
@@ -182,7 +182,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
                     <span>Insufficient Coin Balance: 0 Coins</span>
                   </div>
                   <p className="text-muted-foreground leading-relaxed">
-                    Calls are metered at <strong>1 coin per second</strong>. To test calls, please top up your coin wallet.
+                    Check for an active reservation or recharge your wallet.
                   </p>
                   <a
                     href="/app/billing"
@@ -205,7 +205,7 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-border/40 pb-2 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2 text-xs text-muted-foreground">
                 <span>Customer: <strong className="text-foreground">{customerName || "Test customer"}</strong></span>
                 <span>Phone: <code className="font-mono text-foreground">{phoneNumber || "Not provided"}</code></span>
               </div>

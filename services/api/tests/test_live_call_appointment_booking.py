@@ -293,3 +293,58 @@ async def test_execute_tool_calls_is_idempotent_across_repeated_webhook_retries(
         assert result1.state["tool_results"]["book_appointment"] == result2.state["tool_results"]["book_appointment"]
     finally:
         await _cleanup(workspace_id)
+
+
+async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from app.config import Settings
+    from app.modules.coins import service as coins
+    from importlib import import_module
+    widget = import_module("app.modules.widget.router")
+    from fastapi import HTTPException
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    workspace = seeded["workspace_id"]
+    call = seeded["call_session"]
+
+    # Hold the public lookup to this fixture's workspace under RLS.
+    @asynccontextmanager
+    async def lookup(engine):
+        async with workspace_scoped_session(workspace) as db:
+            yield db
+
+    monkeypatch.setattr(widget, "AsyncSession", lookup)
+    monkeypatch.setattr(widget, "_speak", AsyncMock(return_value=("say", "")))
+    monkeypatch.setattr("jkr_conversation.engine.get_default_client", lambda: None)
+    settings = Settings(_env_file=None)
+    payload = widget.StartWidgetSessionRequest(agent_id=call.agent_id)
+    try:
+        with pytest.raises(HTTPException) as denied:
+            await widget.start_widget_session(payload, settings)
+        assert denied.value.status_code == 402
+        with pytest.raises(HTTPException) as invalid:
+            await widget.end_widget_session(call.id)
+        assert invalid.value.status_code == 404
+        async with workspace_scoped_session(workspace) as db:
+            wallet = await coins.get_or_create_wallet(db, workspace_id=workspace)
+            wallet.trial_seconds_remaining = 120
+        first = await widget.start_widget_session(payload, settings)
+        second = await widget.start_widget_session(payload, settings)
+        message = widget.WidgetMessageRequest(message="I need an appointment")
+        reply = await widget.send_widget_message(uuid.UUID(first.session_id), message, settings)
+        assert not reply.appointment_booked
+        with pytest.raises(HTTPException) as locked:
+            await widget.send_widget_message(uuid.UUID(second.session_id), message, settings)
+        assert locked.value.status_code == 409
+        assert widget._speak.await_count == 1
+        end = await widget.end_widget_session(uuid.UUID(first.session_id))
+        assert await widget.end_widget_session(uuid.UUID(first.session_id)) == end
+        async with workspace_scoped_session(workspace) as db:
+            wallet = await coins.get_wallet_balance(db, workspace_id=workspace)
+            assert wallet.trial_seconds_remaining == 120 - end["duration_seconds"]
+            assert wallet.reserved_seconds == 0 and wallet.balance_coins == 0
+    finally:
+        await _cleanup(workspace)

@@ -108,8 +108,10 @@ class OpenAILLMClient:
         without relying on import order)."""
         from jkr_conversation.streaming_llm import stream_openai_chat_completion
 
+        groq_key = os.getenv("GROQ_API_KEY") if os.getenv("GROQ_STREAMING_LLM_ENABLED", "").lower() == "true" else None
         return stream_openai_chat_completion(
-            api_key=self.api_key, model=self.response_model, system=system, user=user, max_tokens=max_tokens,
+            api_key=groq_key or self.api_key, model="openai/gpt-oss-20b" if groq_key else self.response_model,
+            system=system, user=user, max_tokens=max_tokens, groq=bool(groq_key),
         )
 
 

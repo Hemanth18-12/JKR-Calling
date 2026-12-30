@@ -1,6 +1,7 @@
 import { workspacesApi } from "@jkr/sdk";
 import { EmptyState } from "@jkr/ui";
 import { Building2 } from "lucide-react";
+import Link from "next/link";
 import { cookies } from "next/headers";
 
 import { WorkspaceSettingsForm } from "@/components/workspace-settings-form";
@@ -15,6 +16,7 @@ export default async function SettingsPage() {
   if (!active) {
     return (
       <div className="p-8">
+        <Link className="inline-block underline" href="/account-deletion">Request account deletion</Link>
         <EmptyState icon={Building2} title="No workspace yet" description="Create a workspace from the dashboard first." />
       </div>
     );
@@ -24,6 +26,7 @@ export default async function SettingsPage() {
     <div className="space-y-6 p-8">
       <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
       <WorkspaceSettingsForm workspace={active} />
+      <Link className="inline-block underline" href="/account-deletion">Request account deletion</Link>
     </div>
   );
 }

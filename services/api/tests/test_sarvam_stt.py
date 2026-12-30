@@ -85,3 +85,31 @@ async def test_raw_response_is_preserved_for_debugging(monkeypatch):
     stt = SarvamSTT(api_key="fake-key")
     result = await stt.transcribe(audio_bytes=b"fake-audio-bytes", language_code="en-IN")
     assert result.raw_response["language_code"] == "te-IN"
+
+
+@pytest.mark.parametrize("model", ["whisper-large-v3-turbo", "whisper-large-v3"])
+async def test_groq_fallback_preserves_pinned_language(monkeypatch, model):
+    import httpx
+    from app.live_providers import sarvam_stt
+
+    monkeypatch.setenv("GROQ_STT_FALLBACK_ENABLED", "true")
+    monkeypatch.setenv("GROQ_STT_MODEL", model)
+    monkeypatch.setenv("GROQ_API_KEY", "fixture")
+    requests = []
+
+    def mock(request):
+        requests.append(request.url.host)
+        if request.url.host == "api.sarvam.ai":
+            assert b"te-IN" in request.content and b"codemix" in request.content
+            return httpx.Response(422)
+        assert model.encode() in request.content and b' name="language"' in request.content
+        assert b"\r\n\r\nte\r\n" in request.content
+        return httpx.Response(200, json={"text": "అవును, appointment"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mock)) as client:
+        monkeypatch.setattr(sarvam_stt, "get_shared_http_client", lambda: client)
+        stt = SarvamSTT(api_key="fixture")
+        result = await stt.transcribe(audio_bytes=b"fixture", language_code="te-IN")
+    assert requests == ["api.sarvam.ai", "api.groq.com"]
+    assert stt.failure_status == 422
+    assert result.provider == "groq" and result.text == "అవును, appointment"

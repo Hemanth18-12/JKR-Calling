@@ -17,13 +17,14 @@ import logging
 import time
 
 from app.live_providers.speech_diagnostics import log_provider_failure
-from app.live_providers.speech_deadline import SpeechDeadline
+from app.live_providers.speech_deadline import SpeechCircuit, SpeechDeadline
 from dataclasses import dataclass
 
 from app.live_providers._shared_http import get_shared_http_client
 from app.live_providers._speech_common import openai_speech_key
 
 logger = logging.getLogger(__name__)
+_sarvam_circuit = SpeechCircuit()
 
 
 class NotConfiguredError(RuntimeError):
@@ -36,22 +37,28 @@ class SttTranscript:
     detected_language_code: str | None
     language_probability: float | None
     raw_response: dict
+    provider: str = "sarvam"
 
 
 async def _fallback_transcribe_whisper(
     *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav"
 ) -> SttTranscript | None:
-    openai_api_key = openai_speech_key()
+    return await _whisper(audio_bytes, language_code, filename, openai_speech_key(), "whisper-1")
+
+
+async def _whisper(audio_bytes, language_code, filename, openai_api_key, model):
+    groq = model != "whisper-1"
+    provider = "groq" if groq else "openai"
     if not openai_api_key:
         return None
-    data = {"model": "whisper-1"}
+    data = {"model": model, "response_format": "json"}
     language = language_code.lower().split("-")[0]
     if language in {"te", "hi", "en"}:
         data["language"] = language
     try:
         client = get_shared_http_client()
         response = await client.post(
-            "https://api.openai.com/v1/audio/transcriptions",
+            "https://api.groq.com/openai/v1/audio/transcriptions" if groq else "https://api.openai.com/v1/audio/transcriptions",
             headers={"Authorization": f"Bearer {openai_api_key}"},
             data=data,
             files={"file": (filename, audio_bytes, "audio/wav")},
@@ -65,21 +72,28 @@ async def _fallback_transcribe_whisper(
         transcript_text = transcript_text.strip()
         if not transcript_text:
             raise ValueError("Whisper returned an empty transcript")
-        logger.info("OpenAI Whisper fallback transcription succeeded")
+        logger.info("Whisper fallback transcription succeeded provider=%s", provider)
         return SttTranscript(
             text=transcript_text,
             detected_language_code=None,
             language_probability=None,
-            raw_response=res_data,
+            raw_response=res_data, provider=provider,
         )
     except Exception as exc:
-        log_provider_failure(logger, "openai_stt", exc)
+        log_provider_failure(logger, provider + "_stt", exc)
         return None
 
 
 class SarvamSTT:
     def __init__(self, *, api_key: str, model: str = "saaras:v4"):
-        if not api_key and not openai_speech_key():
+        from app.config import Settings
+        settings = Settings()
+        self._groq = settings.groq_api_key if settings.groq_stt_fallback_enabled else ""
+        self._groq_model = settings.groq_stt_model
+        self.failure_status = None
+        if self._groq and self._groq_model not in {"whisper-large-v3", "whisper-large-v3-turbo"}:
+            raise ValueError("Unsupported Groq transcription model")
+        if not api_key and not self._groq and not openai_speech_key():
             raise NotConfiguredError("Neither SARVAM_API_KEY nor OPENAI_API_KEY is set")
         self._api_key = api_key
         self._model = model
@@ -88,8 +102,8 @@ class SarvamSTT:
         self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix", allow_openai_fallback: bool = True
     ) -> SttTranscript:
         budget = SpeechDeadline()
-        has_fallback = allow_openai_fallback and bool(openai_speech_key())
-        if self._api_key:
+        has_fallback = allow_openai_fallback and bool(self._groq or openai_speech_key())
+        if self._api_key and _sarvam_circuit.available():
             started = time.monotonic()
             async def primary() -> SttTranscript:
                 client = get_shared_http_client()
@@ -114,8 +128,12 @@ class SarvamSTT:
                     raw_response=data,
                 )
             try:
-                return await budget.run(primary, has_alternate=has_fallback)
+                result = await budget.run(primary, has_alternate=has_fallback)
+                _sarvam_circuit.success()
+                return result
             except Exception as exc:
+                _sarvam_circuit.failure(exc)
+                self.failure_status = getattr(getattr(exc, "response", None), "status_code", None)
                 log_provider_failure(logger, "sarvam_stt", exc)
             finally:
                 logger.info("Speech STT route=sarvam elapsed_ms=%d",
@@ -127,7 +145,8 @@ class SarvamSTT:
             started = time.monotonic()
             try:
                 fallback = await budget.run(
-                    lambda: _fallback_transcribe_whisper(
+                    lambda: _whisper(audio_bytes, language_code, filename, self._groq, self._groq_model)
+                    if self._groq else _fallback_transcribe_whisper(
                         audio_bytes=audio_bytes, language_code=language_code, filename=filename,
                     ),
                     has_alternate=False,
@@ -135,9 +154,9 @@ class SarvamSTT:
                 if fallback is not None:
                     return fallback
             except Exception as exc:
-                log_provider_failure(logger, "openai_stt", exc)
+                log_provider_failure(logger, "groq_stt" if self._groq else "openai_stt", exc)
             finally:
-                logger.info("Speech STT route=openai elapsed_ms=%d",
+                logger.info("Speech STT route=%s elapsed_ms=%d", "groq" if self._groq else "openai",
                             int((time.monotonic() - started) * 1000))
 
-        raise RuntimeError("Both Sarvam STT and OpenAI Whisper fallback failed to transcribe audio")
+        raise RuntimeError("Configured speech recognition routes failed")
