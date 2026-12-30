@@ -146,6 +146,9 @@ async def get_call(
         audio_input_diagnostics=[
             AudioInputDiagnosticOut(
                 status=str(event.payload.get("status", "unknown")),
+                language_code=event.payload.get("language_code"),
+                provider_http_status=event.payload.get("provider_http_status"),
+                failure_type=event.payload.get("failure_type"),
                 recorded_at=event.created_at,
             )
             for event in data.get("audio_input_events", [])

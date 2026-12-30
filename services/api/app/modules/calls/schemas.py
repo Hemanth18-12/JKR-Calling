@@ -92,6 +92,9 @@ class CallListItem(BaseModel):
 
 class AudioInputDiagnosticOut(BaseModel):
     status: str
+    language_code: str | None = None
+    provider_http_status: int | None = None
+    failure_type: str | None = None
     recorded_at: datetime
 
 

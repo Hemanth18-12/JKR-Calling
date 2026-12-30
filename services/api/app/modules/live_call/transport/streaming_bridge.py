@@ -37,7 +37,7 @@ import asyncio
 import time
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 from jkr_db.models.calls import CallEvent, CallSession
@@ -122,6 +122,7 @@ class _TurnTrackingState:
     speech_ended_at: float | None = None
     final_at: float | None = None
     first_partial_logged_this_turn: bool = False
+    pending_metrics: list[tuple[str, int]] = field(default_factory=list)
     last_final_utterance_idx: int | None = None
     last_final_text_normalized: str | None = None
     # Most recent FinalTranscript's own per-segment metadata — a P4-
@@ -598,10 +599,14 @@ async def _commit_turn_to_engine(
     (vad/hybrid mode, once TurnManager decides the customer is actually
     done). Everything below this point is unchanged from P3: persist,
     ConversationEngine, TTS, grace-period bookkeeping."""
-    from app.modules.live_call.service import _reopen_conversation_state
+    from app.modules.live_call.service import _record_latency, _reopen_conversation_state
 
+    # Save STT timings in the turn transaction instead of waiting for a
+    # separate database connection on each partial/final event.
+    metrics, turn_state.pending_metrics = turn_state.pending_metrics, []
     session.reply_started_at = time.monotonic()
     if turn_state.final_at is not None:
+        metrics.append(("stt_final_to_commit", int((session.reply_started_at - turn_state.final_at) * 1000)))
         log_event("turn_endpoint", call_session_id=call_session_id,
                   final_to_commit_ms=round((session.reply_started_at - turn_state.final_at) * 1000, 1))
         turn_state.final_at = None
@@ -625,6 +630,14 @@ async def _commit_turn_to_engine(
             if call_session is not None and call_session.state:
                 call_session.state = _reopen_conversation_state(dict(call_session.state))
 
+        for stage, duration in metrics:
+            await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id,
+                                  stage=stage, duration_ms=duration, provider="sarvam")
+        db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
+                         event_type="audio_input_diagnostic", payload={
+                             "status": "recognized", "language_code": language_code,
+                             "transport": "media_stream",
+                         }))
         feed = await begin_response_feed(session.pipeline_coordinator, turn_id=committed.turn_id)
         turn_result = await process_known_transcript_turn(
             db, workspace_id=workspace_id, call_session_id=call_session_id, agent_id=agent_id,
@@ -688,8 +701,6 @@ async def _handle_final_transcript(
     metadata). vad/hybrid modes may return MAYBE_END instead, in which
     case no engine call happens yet — see _run_one_streaming_generation's
     on_timer_tick loop for where a delayed commit actually fires."""
-    from app.modules.live_call.service import _record_latency
-
     from app.modules.live_call.audio_quality import unusable_transcript
 
     normalized = event.text.strip()
@@ -697,8 +708,12 @@ async def _handle_final_transcript(
     if turn_state.speech_ended_at is not None:
         log_event("stt_speech_end_to_final", call_session_id=call_session_id,
                   duration_ms=round((turn_state.final_at - turn_state.speech_ended_at) * 1000, 1))
+        turn_state.pending_metrics.append(("stt_speech_end_to_final", int((turn_state.final_at - turn_state.speech_ended_at) * 1000)))
         turn_state.speech_ended_at = None
     if unusable_transcript(normalized):
+        turn_state.pending_metrics.clear()
+        turn_state.turn_start_monotonic = None
+        turn_state.first_partial_logged_this_turn = False
         log_event("stt_stream_empty_transcript_dropped", call_session_id=call_session_id, utterance_idx=event.utterance_idx)
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.STT_FINAL, timestamp=time.monotonic(), text="", utterance_idx=event.utterance_idx))
         return _CONTINUE
@@ -713,11 +728,7 @@ async def _handle_final_transcript(
 
     if turn_state.turn_start_monotonic is not None:
         finalize_latency_ms = int((time.monotonic() - turn_state.turn_start_monotonic) * 1000)
-        async with workspace_scoped_session(workspace_id) as db:
-            await _record_latency(
-                db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_stream_finalize",
-                duration_ms=finalize_latency_ms, provider="sarvam",
-            )
+        turn_state.pending_metrics.append(("stt_stream_finalize", finalize_latency_ms))
     turn_state.turn_start_monotonic = None
     turn_state.first_partial_logged_this_turn = False
 
@@ -765,8 +776,6 @@ async def _handle_stt_event(
     workspace_id: uuid.UUID, call_session_id: uuid.UUID, agent_id: uuid.UUID | None, redis_state: dict, settings: Settings,
     redis: Any, redis_state_token: str, language_code: str, tts_speaker: str | None,
 ) -> object:
-    from app.modules.live_call.service import _record_latency
-
     if isinstance(event, STTSessionStarted):
         log_event("stt_stream_session_started", call_session_id=call_session_id, request_id=event.request_id)
         return _CONTINUE
@@ -818,11 +827,7 @@ async def _handle_stt_event(
         elif not turn_state.first_partial_logged_this_turn:
             turn_state.first_partial_logged_this_turn = True
             first_partial_latency_ms = int((time.monotonic() - turn_state.turn_start_monotonic) * 1000)
-            async with workspace_scoped_session(workspace_id) as db:
-                await _record_latency(
-                    db, workspace_id=workspace_id, call_session_id=call_session_id, stage="stt_stream_first_partial",
-                    duration_ms=first_partial_latency_ms, provider="sarvam",
-                )
+            turn_state.pending_metrics.append(("stt_stream_first_partial", first_partial_latency_ms))
         partial_text = getattr(event, "text", None)
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.STT_PARTIAL, timestamp=time.monotonic(), text=partial_text))
         if partial_text:
@@ -1006,6 +1011,8 @@ async def run_streaming_turn_loop(
     vad = EnergyVAD() if settings.local_vad_enabled and turn_policy.mode != "provider" else None
     reconnect_attempts = 0
     config = StreamingSTTConfig(language_code=language_code)
+    if redis_state.get("language_profile") in {"te-IN", "hi-IN", "en-IN"}:
+        config.mode = "transcribe"
     if settings.sarvam_realtime_v4_enabled:
         config.model = "saaras:v4"
     if settings.voice_short_turns_enabled:
@@ -1044,6 +1051,7 @@ async def run_streaming_turn_loop(
         turn_state.generation_id += 1
         # Utterance indices restart on a new socket. Preserve the call's turn
         # counter but never discard a fresh "yes" on a new connection.
+        turn_state.pending_metrics.clear()
         turn_state.last_final_utterance_idx = None
         turn_state.last_final_text_normalized = None
         try:

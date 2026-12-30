@@ -141,7 +141,12 @@ export function CallDetail({ call, toolExecutions, workspaceId }: { call: CallDe
               {diagnostics.length ? diagnostics.map((d, i) => (
                 <div key={`${d.recorded_at}-${i}`} className="flex items-start gap-2 rounded-lg border border-border p-2.5 text-sm">
                   <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${d.status === "recognized" ? "bg-emerald-500" : "bg-amber-500"}`} />
-                  <span>{inputStatusLabel(d.status)}</span>
+                  <span>
+                    {inputStatusLabel(d.status)}
+                    {d.language_code && <> · {languageLabel(d.language_code)}</>}
+                    {d.provider_http_status && <> · HTTP {d.provider_http_status}</>}
+                    {d.failure_type && <> · {d.failure_type}</>}
+                  </span>
                 </div>
               )) : <p className="text-sm text-muted-foreground">No audio input checks recorded. Listening quality cannot be verified from this call.</p>}
               {call.end_reason && <p className="text-xs text-muted-foreground">End reason: {call.end_reason.replace(/_/g, " ")}</p>}

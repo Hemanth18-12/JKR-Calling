@@ -268,7 +268,8 @@ async def process_transitional_turn(
         stt_audio, _ = prepare_recording(wav_bytes)
         audio_status = "stt_failed"
         stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
-        transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
+        stt_options = {"mode": "transcribe"} if redis_state.get("language_profile") in {"te-IN", "hi-IN", "en-IN"} else {}
+        transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code, **stt_options)
         audio_status = "unrecognized" if unusable_transcript(transcript.text) else "recognized"
     except Exception as exc:
         log_event("media_stt_failed", call_session_id=call_session_id,

@@ -986,7 +986,8 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
                 audio_status = "stt_failed"
                 t0 = time.perf_counter()
                 stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
-                transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
+                stt_options = {"mode": "transcribe"} if state.get("language_profile") in {"te-IN", "hi-IN", "en-IN"} else {}
+                transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code, **stt_options)
                 stt_transcribe_ms = int((time.perf_counter() - t0) * 1000)
                 raw_text = transcript.text.strip()
                 if not is_hallucinatory_transcript(raw_text):
@@ -1205,7 +1206,8 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
             else:
                 audio_status = "stt_failed"
                 stt = SarvamSTT(api_key=settings.sarvam_api_key or settings.sarvam_tts_api_key)
-                transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code)
+                stt_options = {"mode": "transcribe"} if state.get("language_profile") in {"te-IN", "hi-IN", "en-IN"} else {}
+                transcript = await stt.transcribe(audio_bytes=stt_audio, language_code=language_code, **stt_options)
                 raw_text = transcript.text.strip()
                 if not is_hallucinatory_transcript(raw_text):
                     speech_result = raw_text
