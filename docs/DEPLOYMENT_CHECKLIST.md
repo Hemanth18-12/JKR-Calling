@@ -1,5 +1,7 @@
 # Staging, rollback and release gates
 
+For the workspace number-management revision, read [Test Lab verification and rollback](TESTLAB_NUMBERS.md). Keep TESTLAB_VERIFIED_NUMBERS_ENABLED=false during offline checks. Never downgrade past 7bc612ae9031 without backing up workspace grants.
+
 ## Render staging settings for PR #28
 
 Use a separate service, empty queues, isolated Redis and a disposable PostgreSQL database. The following values describe the locally checked configuration. Compare against the Render dashboard manually. Existing services can retain old variables and custom start commands. Keep provider credentials absent on offline staging and block external provider traffic. Disable real Firebase, email, payment and Google integrations for fixture tests. The live call switch alone does not guard every provider endpoint.
@@ -38,7 +40,7 @@ GROQ_STREAMING_LLM_ENABLED=false
 
 ## Before enabling traffic
 
-1. Inspect the draft diff. Back up PostgreSQL and rehearse recovery on a disposable copy. Use the deployment migration owner with MIGRATIONS_DATABASE_URL_SYNC and the application role with DATABASE_URL. From the repository root run `python -m alembic -c packages/db/alembic.ini upgrade head` then `python -m alembic -c packages/db/alembic.ini current`. Expect 0ba34bc791d1. Verify pgvector and both exact widget lookup policies. Confirm jkr_app has neither superuser nor BYPASSRLS. Never use the migration URL in a running web service.
+1. Inspect the draft diff. Back up PostgreSQL and rehearse recovery on a disposable copy. Use the deployment migration owner with MIGRATIONS_DATABASE_URL_SYNC and the application role with DATABASE_URL. From the repository root run `python -m alembic -c packages/db/alembic.ini upgrade head` then `python -m alembic -c packages/db/alembic.ini current`. Expect 7bc612ae9031 on the Test Lab branch and 0ba34bc791d1 on PR #28. Verify pgvector and both exact widget lookup policies. Confirm jkr_app has neither superuser nor BYPASSRLS. Never use the migration URL in a running web service.
 2. Configure Render with APP_ENV, DATABASE_URL, REDIS_URL, API_BASE_URL, PUBLIC_WEBHOOK_BASE_URL, APP_BASE_URL, SESSION_SECRET, CSRF_SECRET, CREDENTIALS_ENCRYPTION_KEY, FIREBASE_PROJECT_ID, email sender and required worker/storage settings. Use separate credentials per environment. Set allowed origins and configure HTTPS/WSS. Keep ENABLE_LIVE_CALLS=false and messaging off during offline checks.
 3. Set Vercel API_BASE_URL, NEXT_PUBLIC_API_BASE_URL, NEXT_PUBLIC_APP_ENV and NEXT_PUBLIC_FIREBASE_API_KEY, NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, NEXT_PUBLIC_FIREBASE_PROJECT_ID, NEXT_PUBLIC_FIREBASE_APP_ID, NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID and NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET. Register the authorized Firebase origin. Root vercel.json builds with `pnpm --filter web build` and serves apps/web/.next. Use server credentials only on Render.
 4. For authorized testing configure AUTHORIZED_TEST_NUMBERS, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER, SARVAM_API_KEY, SARVAM_TTS_API_KEY, TTS_PROVIDER and OPENAI_API_KEY. If using Cartesia configure CARTESIA_API_KEY, CARTESIA_VOICE_ID and CARTESIA_MODEL. See [provider decisions](PROVIDER_CONFIGURATION.md) and [inbound mapping](INBOUND_CALLING.md). Leave TWILIO_INBOUND_ROUTES empty without approved dedicated numbers.
