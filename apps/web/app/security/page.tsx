@@ -35,6 +35,7 @@ export default function SecurityPage() {
         The short version: this platform is built so that unsafe or non-consensual calling is
         structurally hard to do by accident, not just discouraged in documentation.
       </p>
+      <Link className="mt-4 inline-block underline" href="/account-deletion">Request account deletion</Link>
       <div className="mt-10 space-y-6">
         {PRINCIPLES.map((p) => (
           <div key={p.title} className="rounded-lg border border-border bg-surface p-5">

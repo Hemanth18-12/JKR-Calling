@@ -19,6 +19,7 @@ class User(Base, UUIDPKMixin, TimestampMixin):
     full_name: Mapped[str] = mapped_column(String(200), nullable=False)
     is_platform_super_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 

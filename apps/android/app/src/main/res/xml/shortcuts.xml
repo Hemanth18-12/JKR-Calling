@@ -1,0 +1,26 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="agents" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/agents">
+        <intent android:action="android.intent.action.VIEW" android:data="@string/agents_url"
+            android:targetPackage="@string/package_name"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="appointments" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/appointments">
+        <intent android:action="android.intent.action.VIEW" android:data="@string/appointments_url"
+            android:targetPackage="@string/package_name"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="calls" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/calls">
+        <intent android:action="android.intent.action.VIEW" android:data="@string/calls_url"
+            android:targetPackage="@string/package_name"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="billing" android:enabled="true"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/wallet">
+        <intent android:action="android.intent.action.VIEW" android:data="@string/billing_url"
+            android:targetPackage="@string/package_name"
+            android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity"/>
+    </shortcut>
+</shortcuts>

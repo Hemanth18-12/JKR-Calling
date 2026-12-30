@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+def origin = providers.gradleProperty('jkrOrigin').getOrElse('https://jkr-calling.vercel.app')
+if (!(origin ==~ /https:\/\/[a-z0-9.-]+/)) {
+    throw new GradleException('jkrOrigin must be a bare HTTPS origin')
+}
+def signingPath = System.getenv('JKR_ANDROID_KEYSTORE')
+android {
+    namespace 'ai.jkr.calling'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'ai.jkr.calling'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        manifestPlaceholders = [hostName: URI.create(origin).host]
+        resValue 'string', 'launch_url', origin + '/app/dashboard'
+        ['agents', 'appointments', 'calls', 'billing'].each { path ->
+            resValue 'string', path + '_url', origin + '/app/' + path
+        }
+        resValue 'string', 'asset_statements', escapeStatements(origin)
+    }
+    signingConfigs {
+        release {
+            if (signingPath) {
+                storeFile file(signingPath)
+                storePassword System.getenv('JKR_ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('JKR_ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('JKR_ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            resValue 'string', 'package_name', 'ai.jkr.calling.debug'
+        }
+        release {
+            resValue 'string', 'package_name', 'ai.jkr.calling'
+            if (signingPath) signingConfig signingConfigs.release
+        }
+    }
+}
+
+static String escapeStatements(String origin) {
+    return ('[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"web","site":"' + origin + '"}}]').replace('"', '\\"')
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+}
