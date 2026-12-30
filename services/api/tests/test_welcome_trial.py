@@ -16,6 +16,10 @@ from jkr_db.session import get_session, workspace_scoped_session
 async def dispose_fixture_engine():
     from jkr_db import session
 
+    if session._engine:
+        await session._engine.dispose()
+        session._engine = None
+        session._session_factory = None
     yield
     if session._engine:
         await session._engine.dispose()
