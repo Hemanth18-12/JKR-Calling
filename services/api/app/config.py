@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -328,11 +329,13 @@ class Settings(BaseSettings):
     def authorized_test_numbers_list(self) -> list[str]:
         return [n.strip() for n in self.authorized_test_numbers.split(",") if n.strip()]
 
-    def is_authorized_test_number(self, phone: str) -> bool:
+    @property
+    def authorized_test_numbers_valid(self) -> bool:
         numbers = self.authorized_test_numbers_list
-        if "*" in numbers:
-            return True
-        return phone in numbers
+        return bool(numbers) and all(re.fullmatch(r"\+[1-9][0-9]{6,14}", n) for n in numbers)
+
+    def is_authorized_test_number(self, phone: str) -> bool:
+        return self.authorized_test_numbers_valid and phone in self.authorized_test_numbers_list
 
     @property
     def effective_public_webhook_base_url(self) -> str:

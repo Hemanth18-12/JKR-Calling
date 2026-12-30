@@ -5,8 +5,8 @@ services:
     region: singapore
     plan: free
     rootDir: services/api
-    buildCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && (command -v uv >/dev/null 2>&1 || pip install uv) && uv sync --package jkr-api --package jkr-voice-worker --no-dev"
-    startCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && uv run --no-sync alembic -c ../../packages/db/alembic.ini upgrade head && uv run --package jkr-api --no-sync uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+    buildCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && (command -v uv >/dev/null 2>&1 || pip install uv) && uv sync --locked --package jkr-api --package jkr-voice-worker --no-dev"
+    startCommand: "export PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/render/.local/bin:$PATH\" && uv run --no-sync alembic -c ../../packages/db/alembic.ini upgrade head && unset MIGRATIONS_DATABASE_URL_SYNC DATABASE_URL_SYNC && uv run --package jkr-api --no-sync uvicorn app.main:app --host 0.0.0.0 --port $PORT"
 
     envVars:
       - key: PYTHON_VERSION
@@ -16,6 +16,8 @@ services:
       - key: APP_ENV
         value: production
       - key: DATABASE_URL
+        sync: false
+      - key: MIGRATIONS_DATABASE_URL_SYNC
         sync: false
       - key: REDIS_URL
         fromService:
@@ -29,7 +31,7 @@ services:
       - key: CREDENTIALS_ENCRYPTION_KEY
         generateValue: true
       - key: ENABLE_LIVE_CALLS
-        value: "true"
+        value: "false"
       - key: FIREBASE_PROJECT_ID
         value: "jkr-calling-d62f9"
       - key: API_BASE_URL
@@ -39,7 +41,7 @@ services:
       - key: APP_BASE_URL
         value: "https://jkr-calling.vercel.app"
       - key: AUTHORIZED_TEST_NUMBERS
-        value: "+916301567773,+918074634178,+919742682839,+918019101606,+919100664228,+919704917948,*"
+        sync: false
       - key: TWILIO_ACCOUNT_SID
         sync: false
       - key: TWILIO_AUTH_TOKEN
