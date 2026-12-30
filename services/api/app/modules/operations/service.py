@@ -101,7 +101,9 @@ async def list_appointments(db: AsyncSession, *, workspace_id: uuid.UUID, status
     deliveries = await db.execute(select(FollowUpTask.payload).where(
         FollowUpTask.workspace_id == workspace_id,
         FollowUpTask.channel == "whatsapp",
-        FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+        FollowUpTask.payload["outcome_category"].as_string().in_(
+            ["appointment_booked", "appointment_rescheduled", "appointment_cancelled"]),
+
     ).order_by(FollowUpTask.created_at))
     statuses = {row["appointment_id"]: row.get("delivery_status") for row in deliveries.scalars() if row.get("appointment_id")}
     return [
@@ -133,6 +135,7 @@ async def create_appointment(
     from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
     if scheduled_for.tzinfo is None or scheduled_for <= datetime.now(UTC):
         raise HTTPException(400, "A future appointment date/time with timezone is required")
+    scheduled_for = scheduled_for.astimezone(UTC)
     if not 1 <= duration_minutes <= 480:
         raise HTTPException(400, "Appointment duration must be between 1 and 480 minutes")
     contact = None
@@ -200,6 +203,7 @@ async def create_appointment(
                 duration_minutes=duration_minutes,
                 location=location,
             )
+            appointment.external_calendar_event_id = gcal_event.get("id")
             gcal_link = gcal_event.get("htmlLink") or gcal_event.get("id")
             if gcal_link:
                 appointment.notes = f"{appointment.notes or ''}\n[Google Calendar: {gcal_link}]".strip()
@@ -271,17 +275,48 @@ async def create_appointment(
     }
 
 
-async def cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, appointment_id: uuid.UUID) -> Appointment:
-    from jkr_db.appointment_slots import lock_calendar
+async def change_appointment(
+    db: AsyncSession, *, workspace_id: uuid.UUID, appointment_id: uuid.UUID,
+    scheduled_for: datetime | None = None, previous: datetime | None = None,
+) -> Appointment:
+    from jkr_db.appointment_slots import lock_calendar, slot_available
+    from jkr_db.appointment_notifications import queue_change
+    import re
 
     await lock_calendar(db, workspace_id)
-    result = await db.execute(select(Appointment).where(Appointment.id == appointment_id, Appointment.workspace_id == workspace_id))
-    appointment = result.scalar_one_or_none()
+    appointment = await db.scalar(select(Appointment).where(
+        Appointment.id == appointment_id, Appointment.workspace_id == workspace_id
+    ).with_for_update())
     if appointment is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Appointment not found")
-    appointment.status = "cancelled"
+        raise HTTPException(404, "Appointment not found")
+    if scheduled_for is None and appointment.status == "cancelled":
+        return appointment
+    if appointment.status not in {"scheduled", "confirmed", "rescheduled"} or appointment.scheduled_for <= datetime.now(UTC):
+        raise HTTPException(409, "Only upcoming active appointments can change")
+    if scheduled_for is not None:
+        if scheduled_for.utcoffset() is None or scheduled_for <= datetime.now(UTC):
+            raise HTTPException(422, "Select a future time with a timezone")
+        if previous != appointment.scheduled_for:
+            raise HTTPException(409, "The appointment has changed. Refresh before moving it.")
+        if scheduled_for == appointment.scheduled_for:
+            return appointment
+        if appointment.external_calendar_event_id:
+            raise HTTPException(409, "This booking is linked to an external calendar. Ask staff to reconcile it first.")
+        if not await slot_available(db, workspace_id, scheduled_for, appointment.duration_minutes, exclude=appointment_id):
+            raise HTTPException(409, "That time is already booked")
+        appointment.scheduled_for = scheduled_for
+        appointment.status = "rescheduled"
+    else:
+        appointment.status = "cancelled"
+    if appointment.notes:
+        appointment.notes = re.sub(r"\[Google Calendar:[^\]]+\]", "", appointment.notes).strip()
     await db.flush()
+    await queue_change(db, appointment=appointment, action=appointment.status)
     return appointment
+
+
+async def cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, appointment_id: uuid.UUID) -> Appointment:
+    return await change_appointment(db, workspace_id=workspace_id, appointment_id=appointment_id)
 
 
 async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> str:

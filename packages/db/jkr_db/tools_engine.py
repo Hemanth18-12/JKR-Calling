@@ -135,12 +135,46 @@ async def execute_tool(
     matching `seed_default_agent_tools`'s all-on default."""
     if tool_name in {"book_appointment", "reschedule_appointment", "cancel_appointment"}:
         await lock_calendar(db, workspace_id)
+    if tool_name == "send_whatsapp" and tool_input.get("map_task"):
+        try:
+            map_id = uuid.UUID(str(tool_input["map_task"]))
+        except ValueError as exc:
+            raise ToolInputError("Invalid map request") from exc
+        if not call_session_id or not agent_version_id or tool_input.get("appointment_id"):
+            raise ToolInputError("Invalid map request")
+        task = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.id == map_id, FollowUpTask.workspace_id == workspace_id,
+            FollowUpTask.contact_id == contact_id, FollowUpTask.call_session_id == call_session_id,
+            FollowUpTask.channel == "whatsapp",
+        ).with_for_update())
+        if (not task or task.payload.get("outcome_category") != "requested_map"
+                or task.payload.get("delivery_status") != "sending"):
+            raise ToolInputError("No active map request")
+        idempotency_key = f"map-{map_id}"
+        tool_input = {"map_task": str(map_id), "branch": task.payload.get("branch"), "callback_url": tool_input.get("callback_url")}
     if tool_name == "send_whatsapp" and tool_input.get("appointment_id"):
         appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=str(tool_input["appointment_id"]))
         if appointment.contact_id != contact_id or appointment.call_session_id != call_session_id:
             raise ToolInputError("Appointment must match the current recipient and call")
         await db.refresh(appointment, with_for_update=True)
         idempotency_key = f"appointment-confirmation:{workspace_id}:{appointment.id}"
+        tool_input = dict(tool_input)
+        tool_input.pop("verified_action", None)
+        if notification := tool_input.get("notification_id"):
+            from jkr_db.appointment_notifications import utc_slot
+            task = await db.scalar(select(FollowUpTask).where(
+                FollowUpTask.id == uuid.UUID(notification), FollowUpTask.workspace_id == workspace_id,
+                FollowUpTask.contact_id == contact_id, FollowUpTask.channel == "whatsapp",
+            ))
+            if (not task or task.payload.get("delivery_status") != "sending"
+                    or task.payload.get("appointment_id") != str(appointment.id)
+                    or task.payload.get("slot") != utc_slot(appointment.scheduled_for).isoformat()):
+                raise ToolInputError("Stale appointment notification")
+            action = task.payload["outcome_category"].removeprefix("appointment_")
+            if action not in {"reminder", "cancelled", "rescheduled"}:
+                raise ToolInputError("Invalid notification action")
+            tool_input["verified_action"] = action
+            idempotency_key = f"appointment-{action}:{workspace_id}:{task.id}"
     existing = await db.execute(
         select(ToolExecution).where(ToolExecution.workspace_id == workspace_id, ToolExecution.idempotency_key == idempotency_key)
     )
@@ -214,6 +248,10 @@ async def _dispatch(
         return {"available": available, "available_slots": [slot.isoformat()] if available else []}
     if tool_name == "book_appointment":
         return await _run_book_appointment(db, workspace_id=workspace_id, call_session_id=call_session_id, contact_id=contact_id, tool_input=tool_input)
+    if tool_name in {"reschedule_appointment", "cancel_appointment"} and call_session_id:
+        target = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
+        if target.contact_id != contact_id or target.call_session_id != call_session_id:
+            raise ToolInputError("Verify identity with staff before changing a previous booking")
     if tool_name == "reschedule_appointment":
         return await _run_reschedule_appointment(db, workspace_id=workspace_id, tool_input=tool_input)
     if tool_name == "cancel_appointment":
@@ -227,6 +265,14 @@ async def _dispatch(
             ))).scalar_one_or_none()
             if session is None or session.contact_id != contact_id:
                 raise ToolInputError("Message contact must match the current workspace call")
+            if tool_input.get("map_task"):
+                if session.is_mock:
+                    raise ToolInputError("Cannot send a real location from a simulation")
+                choices = (session.state.get("business_profile") or {}).get("branches", [])
+                selected = [b for b in choices if b.get("name") == tool_input.get("branch")]
+                if len(selected) != 1 or not selected[0].get("maps_url"):
+                    raise ToolInputError("No approved location")
+                tool_input = {**tool_input, "location": selected[0]}
             if session.is_mock:
                 tool_input = {**tool_input, "simulate": True}
         return await _run_send_message(db, channel="whatsapp" if tool_name == "send_whatsapp" else "sms", workspace_id=workspace_id, contact_id=contact_id, tool_input=tool_input)
@@ -338,96 +384,23 @@ async def _run_book_appointment(
     db.add(appointment)
     await db.flush()
 
-    # Workspace configuration for branding and timezone
-    ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
-    workspace = ws_res.scalar_one_or_none()
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-    try:
-        local_scheduled_for = scheduled_for.astimezone(ZoneInfo((workspace.timezone if workspace else None) or "Asia/Kolkata"))
-    except ZoneInfoNotFoundError:
-        local_scheduled_for = scheduled_for.astimezone(UTC)
-
-    # --- Sync to Google Calendar if connected ---
-    gcal_info = None
-    try:
-        from jkr_db.integrations.google_calendar import (
-            create_google_calendar_event,
-            get_active_google_calendar_token,
-        )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        token, cal_id = (None, None) if mock_call else await get_active_google_calendar_token(
-            db, workspace_id=workspace_id, encryption_key=encryption_key
-        )
-        if token:
-            patient_name = contact.full_name or "Customer"
-            gcal_event = await create_google_calendar_event(
-                access_token=token,
-                calendar_id=cal_id,
-                summary=f"Appointment: {patient_name}",
-                description=f"Automated Booking via JKR Calling AI Agent\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}",
-                start_time=scheduled_for,
-                duration_minutes=30,
-                location=location,
-            )
-            gcal_info = {
-                "event_id": gcal_event.get("id"),
-                "html_link": gcal_event.get("htmlLink"),
-                "status": gcal_event.get("status"),
-            }
-            if appointment.notes:
-                appointment.notes = f"{appointment.notes}\n[Google Calendar Event: {gcal_event.get('id')}]"
-            else:
-                appointment.notes = f"[Google Calendar Event: {gcal_event.get('id')}]"
-            await db.flush()
-    except Exception as exc:
-        logger.warning("Google Calendar sync failed: %s", exc)
-
-    # --- Sync to Google Sheets if connected ---
-    gsheet_info = None
-    try:
-        from jkr_db.integrations.google_sheets import (
-            append_appointment_row,
-            get_active_google_sheets_token,
-        )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        gs_token, gs_cfg = (None, {}) if mock_call else await get_active_google_sheets_token(
-            db, workspace_id=workspace_id, encryption_key=encryption_key
-        )
-        if gs_token and gs_cfg.get("spreadsheet_id"):
-            patient_name = contact.full_name or "Customer"
-            await append_appointment_row(
-                access_token=gs_token,
-                spreadsheet_id=gs_cfg["spreadsheet_id"],
-                sheet_name=gs_cfg.get("sheet_name", "Appointments & Leads"),
-                values=[
-                    local_scheduled_for.strftime("%Y-%m-%d"),
-                    local_scheduled_for.strftime("%I:%M %p"),
-                    patient_name,
-                    contact.phone_e164,
-                    appointment.notes or "General Consultation",
-                    location,
-                    "Confirmed",
-                ],
-            )
-            gsheet_info = {"status": "synced", "spreadsheet_id": gs_cfg["spreadsheet_id"]}
-    except Exception as exc:
-        logger.warning("Google Sheets sync failed: %s", exc)
+    gcal_info = gsheet_info = None
+    if not mock_call:
+        if call_session_id and os.getenv("DEFER_CALL_CALENDAR_SYNC", "").lower() == "true":
+            from jkr_db.models.calls import CallEvent
+            db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
+                             event_type="appointment_sync_pending",
+                             payload={"appointment_id": str(appointment.id), "slot": scheduled_for.astimezone(UTC).isoformat()}))
+        else:
+            gcal_info, gsheet_info = await sync_appointment(db, appointment, contact)
 
     # --- Universal .ics Calendar Invite & 1-Tap Links ---
     ics_info = None
     try:
-        from jkr_db.calendar_invite import generate_ics_content, get_appointment_calendar_links
+        from jkr_db.calendar_invite import get_appointment_calendar_links
         patient_name = contact.full_name or "Customer"
         summary = f"Appointment: {patient_name}"
         description = f"Appointment with {patient_name}\nLocation: {location}\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}"
-        ics_text = generate_ics_content(
-            appointment_id=appointment.id,
-            summary=summary,
-            description=description,
-            start_time=scheduled_for,
-            duration_minutes=30,
-            location=location,
-        )
         calendar_links = get_appointment_calendar_links(
             appointment_id=appointment.id,
             summary=summary,
@@ -437,12 +410,6 @@ async def _run_book_appointment(
             location=location,
             workspace_id=workspace_id,
         )
-        invites_dir = os.path.join(os.getcwd(), "data", "calendar_invites")
-        os.makedirs(invites_dir, exist_ok=True)
-        ics_filepath = os.path.join(invites_dir, f"appointment_{appointment.id}.ics")
-        with open(ics_filepath, "w", encoding="utf-8") as f:
-            f.write(ics_text)
-
         gcal_1tap = calendar_links["google_calendar_url"]
         if appointment.notes:
             appointment.notes = f"{appointment.notes}\n[Google Calendar: {gcal_1tap}]"
@@ -451,7 +418,6 @@ async def _run_book_appointment(
         await db.flush()
 
         ics_info = {
-            "ics_file": ics_filepath,
             "ics_download_url": calendar_links["ics_download_url"],
             "google_calendar_url": calendar_links["google_calendar_url"],
             "outlook_calendar_url": calendar_links["outlook_calendar_url"],
@@ -459,11 +425,10 @@ async def _run_book_appointment(
     except Exception as exc:
         logger.warning("Failed to generate .ics calendar invite: %s", exc)
 
-    # For calls, confirmation is dispatched only by post-call intelligence
-    # after the call ends, not synchronously while the customer is waiting.
-    # Standalone bookings still use the same audited, consent-checked tool.
-    whatsapp_info = {"status": "pending"}
-    if call_session_id is None:
+    # The worker can see the task only after the booking commits. Post-call
+    # processing reuses this task, including failed or already sent tasks.
+    whatsapp_info = None
+    if not mock_call:
         from jkr_db.appointment_notifications import queue_appointment_confirmation
         whatsapp_info = await queue_appointment_confirmation(db, appointment=appointment)
 
@@ -504,8 +469,14 @@ async def _run_reschedule_appointment(db: AsyncSession, *, workspace_id: uuid.UU
     slot = await _requested_slot(db, workspace_id, tool_input)
     if not await slot_available(db, workspace_id, slot, appointment.duration_minutes, exclude=appointment.id):
         raise ToolInputError("Requested appointment slot is unavailable")
+    if appointment.external_calendar_event_id:
+        raise ToolInputError("External calendar changes require staff verification")
+    if appointment.scheduled_for == slot:
+        return {"appointment_id": str(appointment.id), "scheduled_for": slot.isoformat(), "status": appointment.status}
     appointment.scheduled_for = slot
     appointment.status = "rescheduled"
+    from jkr_db.appointment_notifications import queue_change
+    await queue_change(db, appointment=appointment, action="rescheduled")
     await db.flush()
     return {"appointment_id": str(appointment.id), "scheduled_for": appointment.scheduled_for.isoformat(), "status": appointment.status}
 
@@ -514,7 +485,10 @@ async def _run_cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, 
     appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
     if appointment.status not in {"scheduled", "confirmed", "rescheduled", "cancelled"}:
         raise ToolInputError("Appointment is no longer active")
-    appointment.status = "cancelled"
+    if appointment.status != "cancelled":
+        appointment.status = "cancelled"
+        from jkr_db.appointment_notifications import queue_change
+        await queue_change(db, appointment=appointment, action="cancelled")
     await db.flush()
     return {"appointment_id": str(appointment.id), "status": "cancelled"}
 
@@ -640,6 +614,8 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
     appointment_id = tool_input.get("appointment_id") if channel == "whatsapp" else None
     if channel == "whatsapp":
         purposes = ("appointment_reminder", "transactional", "service") if appointment_id else ("marketing",)
+        if tool_input.get("map_task"):
+            purposes = ("service",)
         consent = await db.execute(select(ConsentEvent.id).where(
             ConsentEvent.workspace_id == workspace_id,
             ConsentEvent.contact_id == contact_id,
@@ -663,6 +639,7 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
             workspace = await get_appointment_workspace(db, workspace_id)
             confirmation = build_appointment_confirmation(
                 appointment, workspace, language=contact.preferred_language, customer_name=contact.full_name,
+                action=tool_input.get("verified_action", "booked"),
             )
         except (ValueError, KeyError) as exc:
             raise ToolInputError("Confirmed appointment and valid workspace timezone required") from exc
@@ -670,14 +647,23 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         content_sid = confirmation["content_sid"]
         content_variables = confirmation["content_variables"]
 
-    if appointment_id and not tool_input.get("simulate") and not tool_input.get("callback_url"):
+    if tool_input.get("map_task"):
+        site = tool_input["location"]
+        lang = (contact.preferred_language or "en").split("-")[0].upper()
+        if lang not in {"HI", "TE", "EN"}:
+            lang = "EN"
+        content_sid = os.getenv(f"TWILIO_WHATSAPP_LOCATION_CONTENT_SID_{lang}") or os.getenv("TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN")
+        content_variables = {str(i): " ".join(site[key].split()) for i, key in enumerate(("name", "address", "maps_url"), 1)}
+        body = " · ".join(content_variables.values())
+    templated = bool(appointment_id or tool_input.get("map_task"))
+    if templated and not tool_input.get("simulate") and not tool_input.get("callback_url"):
         return {"status": "failed", "error": "Appointment confirmation requires a delivery callback"}
     msg_status, provider_msg_id, error_detail = await _dispatch_twilio_message(
         channel=channel, to_e164=contact.phone_e164, body=body,
         media_url=tool_input.get("media_url"),
         content_sid=content_sid, content_variables=content_variables,
-        require_template=bool(appointment_id), simulate=tool_input.get("simulate") is True,
-        callback_url=tool_input.get("callback_url") if appointment_id else None,
+        require_template=templated, simulate=tool_input.get("simulate") is True,
+        callback_url=tool_input.get("callback_url") if templated else None,
     )
     message = Message(
         workspace_id=workspace_id,
@@ -860,3 +846,88 @@ def _run_send_email(tool_input: dict) -> dict:
         "note": "Email recorded locally as mock_sent.",
     }
 
+
+
+async def sync_appointment(db: AsyncSession, appointment: Appointment, contact: Contact):
+    """Existing opt-in Google integrations. The local appointment remains authoritative."""
+    workspace_id = appointment.workspace_id
+    scheduled_for = appointment.scheduled_for
+    location = appointment.location
+    ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
+    workspace = ws_res.scalar_one_or_none()
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        local_scheduled_for = scheduled_for.astimezone(ZoneInfo((workspace.timezone if workspace else None) or "Asia/Kolkata"))
+    except ZoneInfoNotFoundError:
+        local_scheduled_for = scheduled_for.astimezone(UTC)
+
+    # --- Sync to Google Calendar if connected ---
+    gcal_info = None
+    try:
+        from jkr_db.integrations.google_calendar import (
+            create_google_calendar_event,
+            get_active_google_calendar_token,
+        )
+        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        token, cal_id = await get_active_google_calendar_token(
+            db, workspace_id=workspace_id, encryption_key=encryption_key
+        )
+        if token:
+            patient_name = contact.full_name or "Customer"
+            gcal_event = await create_google_calendar_event(
+                access_token=token,
+                calendar_id=cal_id,
+                summary=f"Appointment: {patient_name}",
+                description=f"Automated Booking via JKR Calling AI Agent\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}",
+                start_time=scheduled_for,
+                duration_minutes=appointment.duration_minutes,
+                location=location,
+            )
+            appointment.external_calendar_event_id = gcal_event.get("id")
+            gcal_info = {
+                "event_id": gcal_event.get("id"),
+                "html_link": gcal_event.get("htmlLink"),
+                "status": gcal_event.get("status"),
+            }
+            if appointment.notes:
+                appointment.notes = f"{appointment.notes}\n[Google Calendar Event: {gcal_event.get('id')}]"
+            else:
+                appointment.notes = f"[Google Calendar Event: {gcal_event.get('id')}]"
+            await db.flush()
+    except Exception as exc:
+        logger.warning("Google Calendar sync failed (%s)", type(exc).__name__)
+        gcal_info = {"status": "failed"}
+
+    # --- Sync to Google Sheets if connected ---
+    gsheet_info = None
+    try:
+        from jkr_db.integrations.google_sheets import (
+            append_appointment_row,
+            get_active_google_sheets_token,
+        )
+        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        gs_token, gs_cfg = await get_active_google_sheets_token(
+            db, workspace_id=workspace_id, encryption_key=encryption_key
+        )
+        if gs_token and gs_cfg.get("spreadsheet_id"):
+            patient_name = contact.full_name or "Customer"
+            await append_appointment_row(
+                access_token=gs_token,
+                spreadsheet_id=gs_cfg["spreadsheet_id"],
+                sheet_name=gs_cfg.get("sheet_name", "Appointments & Leads"),
+                values=[
+                    local_scheduled_for.strftime("%Y-%m-%d"),
+                    local_scheduled_for.strftime("%I:%M %p"),
+                    patient_name,
+                    contact.phone_e164,
+                    appointment.notes or "General Consultation",
+                    location,
+                    "Confirmed",
+                ],
+            )
+            gsheet_info = {"status": "synced", "spreadsheet_id": gs_cfg["spreadsheet_id"]}
+    except Exception as exc:
+        logger.warning("Google Sheets sync failed (%s)", type(exc).__name__)
+        gsheet_info = {"status": "failed"}
+
+    return gcal_info, gsheet_info

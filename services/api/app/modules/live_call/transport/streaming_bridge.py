@@ -86,6 +86,7 @@ from app.modules.live_call.turns.manager import TurnManager
 from app.modules.live_call.turns.signals import TurnSignal, TurnSignalType
 from app.modules.live_call.turns.state import TurnDecision, UserTurnCommitted
 from app.modules.live_call.turns.vad import EnergyVAD
+from app.modules.live_call.turns.silero import SileroVAD, load_model
 
 FRAME_WAIT_TIMEOUT_SECONDS = 1.0  # provider mode / grace-check cadence — matches twilio_media_stream.py's batch-loop cadence
 # P4 — vad/hybrid modes need a much tighter poll so TurnManager's
@@ -240,7 +241,7 @@ def _update_interruption_candidate(
     if not settings.effective_barge_in_enabled:
         return
     ctx = _agent_active_response(session)
-    if ctx is None:
+    if ctx is None and not session.cached_greeting_mark:
         turn_state.interruption_candidate = None
         return
 
@@ -249,7 +250,7 @@ def _update_interruption_candidate(
         candidate = _InterruptionCandidate(started_at=now)
         turn_state.interruption_candidate = candidate
         barge_in_metrics.record_candidate()
-        log_event(BARGE_IN_CANDIDATE, call_session_id=session.call_session_id, response_id=ctx.response_id)
+        log_event(BARGE_IN_CANDIDATE, call_session_id=session.call_session_id, response_id=ctx.response_id if ctx else "greeting")
     if local_vad_speech is not None:
         candidate.local_vad_speech = local_vad_speech
     if provider_speech is not None:
@@ -262,13 +263,13 @@ def _update_interruption_candidate(
         now=now, candidate_started_at=candidate.started_at, local_vad_speech=candidate.local_vad_speech,
         provider_speech=candidate.provider_speech, partial_text=candidate.partial_text, final_text=final_text,
         language_code=language_code, expecting_confirmation=pending_confirmation is not None,
-        agent_response_state=ctx.state.value, interruptible=ctx.interruptible, sensitivity=settings.barge_in_sensitivity,
+        agent_response_state=ctx.state.value if ctx else "playback_pending", interruptible=ctx.interruptible if ctx else True, sensitivity=settings.barge_in_sensitivity,
     )
     decision = interruption_policy.decide(evidence)
 
     if decision.action is interruption_policy.InterruptionAction.BACKCHANNEL:
         barge_in_metrics.record_backchannel_ignored()
-        log_event(BARGE_IN_BACKCHANNEL, call_session_id=session.call_session_id, response_id=ctx.response_id, reason=decision.reason)
+        log_event(BARGE_IN_BACKCHANNEL, call_session_id=session.call_session_id, response_id=ctx.response_id if ctx else "greeting", reason=decision.reason)
         turn_state.interruption_candidate = None
     elif decision.action is interruption_policy.InterruptionAction.IGNORE:
         turn_state.interruption_candidate = None
@@ -310,6 +311,15 @@ def _repair_interrupted_turn_history(
         recent_turns.append({"speaker": "customer", "text": committed_text})
 
 
+async def _interrupt_cached_greeting(session: RealtimeMediaSession) -> None:
+    if session.send_twilio_clear and session.cached_greeting_mark:
+        started = time.monotonic()
+        session.cached_greeting_mark = None
+        session.greeting_started_at = None
+        await session.send_twilio_clear()
+        session.record_timing("interrupt_clear", (time.monotonic() - started) * 1000, turn="greeting")
+
+
 async def _execute_pending_interruption(
     *, session: RealtimeMediaSession, turn_state: _TurnTrackingState, workspace_id: uuid.UUID, call_session_id: uuid.UUID,
     redis_state: dict, redis: Any, redis_state_token: str,
@@ -342,6 +352,9 @@ async def _execute_pending_interruption(
     turn_state.interruption_candidate = None
     if decision is None:
         return
+    if session.cached_greeting_mark and session.send_twilio_clear:
+        await _interrupt_cached_greeting(session)
+        return
     if _agent_active_response(session) is None:
         return  # already resolved on its own (race) — nothing left to interrupt
     coordinator = session.pipeline_coordinator
@@ -350,6 +363,8 @@ async def _execute_pending_interruption(
     task = turn_state.active_response_task
     recent_turns_len_before = turn_state.active_response_recent_turns_len_before
     committed_text = turn_state.active_response_committed_text
+    if getattr(coordinator.active_response, "turn_id", None) == "greeting":
+        session.greeting_started_at = None
     turn_state.recent_interrupt_count += 1
     redis_state["recent_interrupt_count"] = turn_state.recent_interrupt_count
     # spec — barge_in_decision_latency_ms: how long from the first evidence
@@ -377,6 +392,8 @@ async def _execute_pending_interruption(
     )
 
     snapshot = await coordinator.interrupt_active_response(reason=decision.reason)
+    session.record_timing("interrupt_clear", (time.monotonic() - local_stop_t0) * 1000)
+    session.reply_started_at = None
     _repair_interrupted_turn_history(
         redis_state=redis_state, committed_text=committed_text, recent_turns_len_before=recent_turns_len_before, snapshot=snapshot,
     )
@@ -428,6 +445,10 @@ async def _dispatch_commit(
         )
         return _CONTINUE
     turn_state.latest_committed_turn_sequence = turn_sequence
+    if settings.effective_barge_in_enabled:
+        await _interrupt_cached_greeting(session)
+    if session.greeting_ready is not None:
+        await session.greeting_ready.wait()
 
     if not settings.effective_barge_in_enabled:
         return await _commit_turn_to_engine(
@@ -461,7 +482,8 @@ async def _dispatch_commit(
     # InterruptionPolicy DID already confirm a genuine interruption (the
     # customer actually barged in) but the task happened to finish a moment
     # later on its own, the second branch below still honors it.
-    if turn_state.active_response_task is not None and not turn_state.active_response_task.done():
+    greeting_active = getattr(_agent_active_response(session), "turn_id", None) == "greeting"
+    if greeting_active or (turn_state.active_response_task is not None and not turn_state.active_response_task.done()):
         if turn_state.pending_interruption is None:
             turn_state.pending_interruption = interruption_policy.InterruptionDecision(
                 action=interruption_policy.InterruptionAction.INTERRUPT, priority=interruption_policy.InterruptionPriority.NORMAL,
@@ -490,6 +512,7 @@ async def _dispatch_commit(
             language_code=language_code, tts_speaker=tts_speaker,
         )
 
+    task_start = time.monotonic()
     task = asyncio.create_task(_run())
     turn_state.active_response_task = task
     session.register_task(task)
@@ -499,9 +522,11 @@ async def _dispatch_commit(
             return  # superseded/interrupted already — a stale callback, ignore
         turn_state.active_response_task = None
         if t.cancelled():
+            session.record_timing("reply_cancelled", (time.monotonic() - task_start) * 1000, turn=committed.turn_id)
             return
         exc = t.exception()
         if exc is not None:
+            session.record_timing("reply_failed", (time.monotonic() - task_start) * 1000, turn=committed.turn_id)
             log_event("streaming_response_task_failed", call_session_id=call_session_id, error_type=type(exc).__name__)
             session.close(failed=True)
             return
@@ -541,7 +566,7 @@ def _is_duplicate_final(turn_state: _TurnTrackingState, *, utterance_idx: int | 
 
 
 async def _forward_audio_to_stt(
-    session: RealtimeMediaSession, stt: SarvamStreamingSTT, *, turn_manager: TurnManager, vad: EnergyVAD | None,
+    session: RealtimeMediaSession, stt: SarvamStreamingSTT, *, turn_manager: TurnManager, vad: EnergyVAD | SileroVAD | None,
     turn_state: _TurnTrackingState, settings: Settings, redis_state: dict, language_code: str,
 ) -> None:
     """Runs for the lifetime of one generation — cancelled by
@@ -566,7 +591,18 @@ async def _forward_audio_to_stt(
         async with asyncio.timeout(STT_CONNECT_ATTEMPT_SECONDS):
             await stt.send_audio(frame.data)
         if vad is not None:
-            vad_signal = vad.process_frame(frame.data, sample_rate=frame.sample_rate, now=time.monotonic())
+            if isinstance(vad, SileroVAD):
+                try:
+                    vad_signal = await asyncio.to_thread(
+                        vad.process_frame, frame.data, sample_rate=frame.sample_rate, now=time.monotonic()
+                    )
+                except Exception as exc:
+                    log_event("silero_failed", call_session_id=session.call_session_id, error_type=type(exc).__name__)
+                    session.voice_routes["vad"] = "energy (fallback)"
+                    vad = EnergyVAD()
+                    continue
+            else:
+                vad_signal = vad.process_frame(frame.data, sample_rate=frame.sample_rate, now=time.monotonic())
             if vad_signal is not None:
                 turn_manager.on_signal(vad_signal)
                 _update_interruption_candidate(
@@ -604,7 +640,9 @@ async def _commit_turn_to_engine(
     # Save STT timings in the turn transaction instead of waiting for a
     # separate database connection on each partial/final event.
     metrics, turn_state.pending_metrics = turn_state.pending_metrics, []
-    session.reply_started_at = time.monotonic()
+    started = session.reply_started_at = time.monotonic()
+    session.timing_turn = committed.turn_id
+    session.speech_ended_at = committed.speech_ended_at
     if committed.speech_ended_at is not None:
         metrics.append(("speech_end_to_commit", max(0, int(
             (committed.committed_at - committed.speech_ended_at) * 1000
@@ -635,6 +673,7 @@ async def _commit_turn_to_engine(
                 call_session.state = _reopen_conversation_state(dict(call_session.state))
 
         for stage, duration in metrics:
+            session.record_timing(stage, duration)
             await _record_latency(db, workspace_id=workspace_id, call_session_id=call_session_id,
                                   stage=stage, duration_ms=duration, provider="sarvam")
         db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
@@ -650,6 +689,17 @@ async def _commit_turn_to_engine(
         )
     await _save_redis_state(redis, redis_state_token, redis_state)
 
+    for stage, duration in (getattr(turn_result, "timings", None) or {}).items():
+        session.record_timing("engine_" + stage, duration, turn=committed.turn_id)
+    if "llm_ttft" in (getattr(turn_result, "timings", None) or {}):
+        import os
+        import re
+        groq = os.getenv("GROQ_STREAMING_LLM_ENABLED", "").lower() == "true" and os.getenv("GROQ_API_KEY")
+        model = os.getenv("CONVERSATION_RESPONSE_MODEL", "gpt-4o-mini")
+        if groq:
+            session.voice_routes["streaming_llm"] = "groq openai/gpt-oss-20b"
+        elif re.fullmatch(r"gpt-[a-z0-9.-]{1,48}", model):
+            session.voice_routes["streaming_llm"] = "openai " + model
     mark_name = None
     if turn_result.reply_text:
         spoken = await speak_turn_reply(
@@ -661,23 +711,14 @@ async def _commit_turn_to_engine(
                 pass  # already closing; a failed TTS on a reaffirm isn't fatal — just end the call below via grace expiry next tick
             else:
                 log_event("media_stream_failed", call_session_id=call_session_id, reason="reply_tts_failed")
+                session.record_timing("reply_failed", (time.monotonic() - started) * 1000, turn=committed.turn_id)
                 session.close(failed=True)
                 return _CALL_ENDED
         else:
             mark_name = spoken.mark_name
             if spoken.first_audio_ms is not None:
-                # P10 — closes a real gap the benchmark harness found: this
-                # value was already computed (tts_bridge.py's own
-                # _finish_response) but previously discarded at the
-                # speak_turn_reply() boundary, never persisted. See
-                # docs/P10_REAL_CALL_BENCHMARK.md's turn waterfall.
-                from app.modules.live_call.service import _record_latency
-
-                async with workspace_scoped_session(workspace_id) as latency_db:
-                    await _record_latency(
-                        latency_db, workspace_id=workspace_id, call_session_id=call_session_id,
-                        stage="tts_stream_first_audio", duration_ms=spoken.first_audio_ms, provider=settings.tts_provider,
-                    )
+                session.record_timing("tts_stream_first_audio", spoken.first_audio_ms, turn=committed.turn_id)
+    session.record_timing("turn_total_backend", (time.monotonic() - started) * 1000, turn=committed.turn_id)
 
     if turn_result.force_close:
         turn_state.in_grace_period = True
@@ -883,7 +924,7 @@ async def _drain_stt_events(stt: SarvamStreamingSTT, queue: asyncio.Queue[object
 
 async def _run_one_streaming_generation(
     session: RealtimeMediaSession, stt: SarvamStreamingSTT, *, turn_state: _TurnTrackingState, turn_manager: TurnManager,
-    vad: EnergyVAD | None, workspace_id: uuid.UUID, call_session_id: uuid.UUID, agent_id: uuid.UUID | None,
+    vad: EnergyVAD | SileroVAD | None, workspace_id: uuid.UUID, call_session_id: uuid.UUID, agent_id: uuid.UUID | None,
     redis_state: dict, settings: Settings, redis: Any, redis_state_token: str, language_code: str, tts_speaker: str | None,
 ) -> bool:
     """Runs one connection's lifetime. Returns True if the call legitimately
@@ -1014,6 +1055,15 @@ async def run_streaming_turn_loop(
     turn_manager = TurnManager(call_session_id=call_session_id, language_code=language_code, policy=turn_policy)
     vad = EnergyVAD() if settings.local_vad_enabled and turn_policy.mode != "provider" else None
     reconnect_attempts = 0
+    session.voice_routes["vad"] = "energy" if vad else "provider"
+    if vad and settings.silero_onnx_path:
+        try:
+            model = await asyncio.wait_for(asyncio.to_thread(load_model, settings.silero_onnx_path), timeout=1)
+            vad = SileroVAD(model)
+            session.voice_routes["vad"] = "silero"
+        except Exception as exc:
+            session.voice_routes["vad"] = "energy (fallback)"
+            log_event("silero_unavailable", call_session_id=call_session_id, error_type=type(exc).__name__)
     config = StreamingSTTConfig(language_code=language_code)
     if redis_state.get("language_profile") in {"te-IN", "hi-IN", "en-IN"}:
         config.mode = "transcribe"
@@ -1058,11 +1108,13 @@ async def run_streaming_turn_loop(
         turn_state.pending_metrics.clear()
         turn_state.last_final_utterance_idx = None
         turn_state.last_final_text_normalized = None
+        connect_start = time.monotonic()
         try:
             stt = SarvamStreamingSTT(api_key=api_key, config=config)
             async with asyncio.timeout(min(remaining, STT_CONNECT_ATTEMPT_SECONDS)):
                 await stt.connect()
         except Exception as exc:  # Provider failures are handled by the configured fallback.
+            session.record_timing("stt_connect_failed", (time.monotonic() - connect_start) * 1000)
             log_event(
                 "stt_stream_connect_failed", call_session_id=call_session_id, generation_id=turn_state.generation_id,
                 error_type=type(exc).__name__,
@@ -1073,6 +1125,8 @@ async def run_streaming_turn_loop(
                 return outcome
             continue
 
+        session.record_timing("stt_connect", (time.monotonic() - connect_start) * 1000)
+        session.voice_routes["streaming_stt"] = f"sarvam {config.model} {config.mode} {config.language_code}"
         log_event("stt_stream_connected", call_session_id=call_session_id, generation_id=turn_state.generation_id)
         try:
             ended_cleanly = await _run_one_streaming_generation(

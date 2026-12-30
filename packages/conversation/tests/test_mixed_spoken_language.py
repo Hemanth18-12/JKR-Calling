@@ -14,7 +14,7 @@ from jkr_conversation.schemas import ExtractionResult, PlannerDecision
 def test_mixed_sales_opening_discloses_ai_and_uses_natural_english(product):
     mixed = sales_opening("Crazy Cloths", product, "te-en-IN")
     strict = sales_opening("Crazy Cloths", product, "te-IN")
-    assert "Crazy Cloths" in mixed and "AI assistant" in mixed and "interest" in mixed
+    assert "Crazy Cloths" in mixed and "AI assistant" in mixed and "time" in mixed
     assert "నుంచి" in mixed and "తరఫున" not in mixed
     assert "ఏఐ సహాయకుడిని" in strict and "interest" not in strict
     assert mixed.count("?") == 1

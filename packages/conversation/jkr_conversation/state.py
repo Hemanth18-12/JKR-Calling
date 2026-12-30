@@ -107,6 +107,8 @@ def classify_provisional_outcome(state: dict) -> tuple[str, str]:
     objective = state.get("objective", "")
     known_fields = state.get("known_fields", {})
 
+    if state.get("callback_requested"):
+        return "callback_requested", "warm"
     if objective_status == "needs_human":
         return "needs_human", "warm" if known_fields else "not_qualified"
     if objective_status == "completed" and objective == "book_appointment":

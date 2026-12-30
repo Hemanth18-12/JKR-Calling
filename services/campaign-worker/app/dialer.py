@@ -25,9 +25,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from datetime import UTC, datetime, timedelta
 
 import httpx
+from jkr_db.models.agents import Agent
 from jkr_db.models.campaigns import (
     Campaign,
     CampaignAttempt,
@@ -37,13 +39,13 @@ from jkr_db.models.campaigns import (
 )
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
-from jkr_db.safety_gate import dispatch_lock_key, rate_limit_key, run_safety_gate
+from jkr_db.safety_gate import RATE_LIMIT_MAX_PER_WINDOW, dispatch_lock_key, rate_limit_key, run_safety_gate, within_calling_hours
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 
-BATCH_SIZE = 5
+BATCH_SIZE = 1  # release the campaign lock after each attempt so pause/cancel can intervene
 MAX_CUSTOMER_TURNS = 6
 RESERVE_LOCK_TTL_SECONDS = 300
 RATE_LIMIT_WINDOW_SECONDS = 60
@@ -229,7 +231,8 @@ async def _fetch_work_items(
     pending_result = await db.execute(
         select(CampaignContact, Contact)
         .join(Contact, Contact.id == CampaignContact.contact_id)
-        .where(CampaignContact.workspace_id == workspace_id, CampaignContact.campaign_id == campaign_id, CampaignContact.status == "pending")
+        .where(Contact.workspace_id == workspace_id, CampaignContact.workspace_id == workspace_id,
+               CampaignContact.campaign_id == campaign_id, CampaignContact.status == "pending")
         .order_by(CampaignContact.created_at)
         .limit(BATCH_SIZE)
     )
@@ -241,6 +244,7 @@ async def _fetch_work_items(
         .join(RetryJob, RetryJob.campaign_contact_id == CampaignContact.id)
         .where(
             CampaignContact.workspace_id == workspace_id, CampaignContact.campaign_id == campaign_id,
+            RetryJob.workspace_id == workspace_id, Contact.workspace_id == workspace_id,
             CampaignContact.status == "retry_scheduled", RetryJob.executed_at.is_(None), RetryJob.cancelled_at.is_(None),
             RetryJob.scheduled_for <= now,
         )
@@ -262,9 +266,6 @@ async def _process_item(
     passed = all(c["passed"] for c in checks)
     attempt_number = campaign_contact.attempt_count + 1
 
-    if retry_job is not None:
-        retry_job.executed_at = now
-
     if not passed:
         failed_check = next(c["check"] for c in checks if not c["passed"])
         db.add(
@@ -273,20 +274,28 @@ async def _process_item(
                 gate_result={"checks": checks}, dispatched=False, outcome=None, failure_reason=f"gate:{failed_check}",
             )
         )
-        # Leave campaign_contact.status untouched (still pending/retry_scheduled)
-        # — it's retried on the next batch this loop runs, or the next manual
-        # campaign action. See module docstring's note on calling-hours blocks.
+        # Permanent blocks must not starve later contacts. Temporary blocks
+        # leave due retries available rather than marking them executed.
+        if failed_check in {"consent", "phone_valid", "not_suppressed", "max_attempts"}:
+            campaign_contact.status = "failed" if failed_check == "max_attempts" else "suppressed"
+            if retry_job is not None:
+                retry_job.cancelled_at = now
         await db.flush()
         return
 
     lock_key = dispatch_lock_key(campaign.id, contact.id)
-    acquired = await redis_client.set(lock_key, "1", nx=True, ex=RESERVE_LOCK_TTL_SECONDS)
+    owner = uuid.uuid4().hex
+    acquired = await redis_client.set(lock_key, owner, nx=True, ex=RESERVE_LOCK_TTL_SECONDS)
     if not acquired:
         return  # lost the race this cycle — try again next batch
 
     try:
-        await redis_client.incr(rate_limit_key(workspace.id, now=now))
+        count = await redis_client.incr(rate_limit_key(workspace.id, now=now))
         await redis_client.expire(rate_limit_key(workspace.id, now=now), RATE_LIMIT_WINDOW_SECONDS)
+        if count > RATE_LIMIT_MAX_PER_WINDOW:
+            return
+        if retry_job is not None:
+            retry_job.executed_at = now
 
         campaign_contact.status = "dialing"
         campaign_contact.attempt_count = attempt_number
@@ -338,7 +347,10 @@ async def _process_item(
             campaign_contact.extracted_summary = {"outcome_category": call_result["outcome_category"], "lead_score": call_result["lead_score"]}
         await db.flush()
     finally:
-        await redis_client.delete(lock_key)
+        await redis_client.eval(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+            1, lock_key, owner,
+        )
 
 
 def _schedule_retry_or_fail(
@@ -357,17 +369,53 @@ def _schedule_retry_or_fail(
 async def run_dispatch_batch(db: AsyncSession, redis_client, settings: Settings, *, campaign_id: uuid.UUID, workspace_id: uuid.UUID) -> dict:
     """One batch iteration. Returns `{"reschedule_in_seconds": int | None, "completed": bool}`
     so the actor entrypoint (app/tasks.py) knows whether to self-enqueue again."""
-    campaign = await db.get(Campaign, campaign_id)
-    if campaign is None or campaign.status != "active":
-        return {"reschedule_in_seconds": None, "completed": False}
+    idle = {"reschedule_in_seconds": None, "completed": False}
+    later = {"reschedule_in_seconds": SELF_RESCHEDULE_MAX_DELAY_S, "completed": False}
+    # FOR NO KEY UPDATE serializes a campaign but still permits the mock
+    # voice session to insert foreign keys from its own DB transaction.
+    campaign = await db.scalar(select(Campaign).where(
+        Campaign.id == campaign_id, Campaign.workspace_id == workspace_id,
+    ).with_for_update(key_share=True))
+    if not campaign or campaign.status != "active" or campaign.mode != "dry_run":
+        return idle
 
     workspace = await db.get(Workspace, workspace_id)
-    schedule_result = await db.execute(
-        select(CampaignSchedule).where(CampaignSchedule.workspace_id == workspace_id, CampaignSchedule.campaign_id == campaign_id)
-    )
-    schedule = schedule_result.scalar_one_or_none()
-
+    schedule = await db.scalar(select(CampaignSchedule).where(
+        CampaignSchedule.workspace_id == workspace_id, CampaignSchedule.campaign_id == campaign_id,
+    ))
+    active_version = await db.scalar(select(Agent.published_version_id).where(
+        Agent.workspace_id == workspace_id, Agent.id == campaign.agent_id, Agent.status == "active",
+    ))
     now = datetime.now(UTC)
+    if not workspace or not schedule or active_version != campaign.agent_version_id:
+        campaign.status = "paused"
+        return idle
+    if schedule.ends_at and now >= schedule.ends_at:
+        campaign.status = "completed"
+        return {"reschedule_in_seconds": None, "completed": True}
+    if schedule.starts_at and now < schedule.starts_at:
+        return {"reschedule_in_seconds": clamp_seconds((schedule.starts_at - now).total_seconds()), "completed": False}
+    try:
+        zone = ZoneInfo(schedule.timezone)
+    except (ValueError, TypeError, ZoneInfoNotFoundError):
+        campaign.status = "paused"
+        return idle
+    if not within_calling_hours(window_start=schedule.calling_window_start, window_end=schedule.calling_window_end,
+                                days_of_week=schedule.days_of_week, tz_name=schedule.timezone, now=now):
+        return later
+    daily_limit = (campaign.retry_policy or {}).get("daily_call_limit", 100)
+    if type(daily_limit) is not int or not 1 <= daily_limit <= 10000 or campaign.daily_budget_paise == 0:
+        campaign.status = "paused"
+        return idle
+    midnight = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    dispatched = await db.scalar(
+        select(func.count(CampaignAttempt.id)).join(CampaignContact, CampaignAttempt.campaign_contact_id == CampaignContact.id)
+        .where(CampaignContact.workspace_id == workspace_id, CampaignContact.campaign_id == campaign_id,
+               CampaignAttempt.workspace_id == workspace_id, CampaignAttempt.dispatched.is_(True),
+               CampaignAttempt.created_at >= midnight)
+    )
+    if dispatched >= daily_limit:
+        return later
     work_items = await _fetch_work_items(db, workspace_id=workspace_id, campaign_id=campaign_id, now=now)
 
     for campaign_contact, contact, retry_job in work_items:

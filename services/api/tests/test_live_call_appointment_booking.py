@@ -125,7 +125,7 @@ async def _cleanup(workspace_id: uuid.UUID) -> None:
     from sqlalchemy import select, text
 
     async with workspace_scoped_session(workspace_id) as db:
-        for table in ("appointments", "tool_executions", "tool_definitions", "call_sessions", "contacts", "agent_versions"):
+        for table in ("follow_up_tasks", "appointments", "tool_executions", "tool_definitions", "call_sessions", "contacts", "agent_versions"):
             await db.execute(text(f"DELETE FROM {table} WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
         await db.execute(text("UPDATE agents SET published_version_id = NULL WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
         await db.execute(text("DELETE FROM agents WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
@@ -291,12 +291,17 @@ async def test_execute_tool_calls_is_idempotent_across_repeated_webhook_retries(
 
         assert len(appointments) == 1
         assert result1.state["tool_results"]["book_appointment"] == result2.state["tool_results"]["book_appointment"]
+        from jkr_db.models.tools import FollowUpTask
+        async with workspace_scoped_session(workspace_id) as db:
+            tasks = (await db.scalars(select(FollowUpTask).where(FollowUpTask.call_session_id == call_session.id))).all()
+            assert len(tasks) == 1
+            assert tasks[0].payload["delivery_status"] == "queued"
+            assert tasks[0].payload["appointment_id"] == str(appointments[0].id)
     finally:
         await _cleanup(workspace_id)
 
 
 async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
-    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
     from app.config import Settings
@@ -310,18 +315,23 @@ async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
     workspace = seeded["workspace_id"]
     call = seeded["call_session"]
 
-    # Hold the public lookup to this fixture's workspace under RLS.
-    @asynccontextmanager
-    async def lookup(engine):
-        async with workspace_scoped_session(workspace) as db:
-            yield db
-
-    monkeypatch.setattr(widget, "AsyncSession", lookup)
     monkeypatch.setattr(widget, "_speak", AsyncMock(return_value=("say", "")))
     monkeypatch.setattr("jkr_conversation.engine.get_default_client", lambda: None)
     settings = Settings(_env_file=None)
     payload = widget.StartWidgetSessionRequest(agent_id=call.agent_id)
     try:
+        config = await widget.get_widget_config(call.agent_id)
+        assert config.business_identity == "Aaha Dental Care"
+        from jkr_db.session import get_session
+        from sqlalchemy import text
+        async with get_session() as db:
+            if await db.scalar(text("SELECT current_user")) == "jkr_app":
+                assert not await db.scalar(text("SELECT id FROM widget_agent_routes"))
+                assert not await db.scalar(text("SELECT id FROM agents"))
+                assert not await db.scalar(text("SELECT has_table_privilege('jkr_app','widget_agent_routes','INSERT')"))
+        with pytest.raises(HTTPException) as unknown:
+            await widget.get_widget_config(uuid.uuid4())
+        assert unknown.value.status_code == 404
         with pytest.raises(HTTPException) as denied:
             await widget.start_widget_session(payload, settings)
         assert denied.value.status_code == 402
@@ -348,3 +358,198 @@ async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
             assert wallet.reserved_seconds == 0 and wallet.balance_coins == 0
     finally:
         await _cleanup(workspace)
+
+
+@pytest.mark.parametrize("language", ["en-IN", "te-IN", "te-en-IN", "hi-IN", "hi-en-IN"])
+def test_exact_receipt_spoken_without_whatsapp_question(language):
+    receipt = {"scheduled_for": "2026-12-29T11:30:00+00:00", "appointment_id": str(uuid.uuid4())}
+    reply = service._confirmed_booking_reply(receipt, {"language": language, "timezone": "Asia/Kolkata"})
+    assert "5 PM" in reply
+    assert "?" not in reply and "whatsapp" not in reply.casefold()
+
+
+@pytest.mark.asyncio
+async def test_inbound_signed_routing_reservation_and_status(monkeypatch):
+    """Synthetic provider, restricted PG. No network, messages or inference."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.modules.coins import service as coins
+    from app.modules.live_call import inbound
+    from jkr_db.models.agents import Agent
+    from jkr_db.models.providers import PhoneNumber
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    agent_id = seeded["call_session"].agent_id
+    number = "+12025550127"
+    mapping = dict(number=number, agent_id=str(agent_id), workspace_id=str(ws),
+                   hours={str(day): ["00:00-24:00"] for day in range(7)})
+    settings = Settings(
+        _env_file=None, twilio_inbound_routes=json.dumps([mapping]), twilio_auth_token="fixture",
+        twilio_account_sid="ACmock", session_secret="offline-fixture-" * 3, enable_live_calls=True,
+        twilio_voice_transport="media_stream", public_webhook_base_url="https://example.invalid",
+        sarvam_api_key="fixture",
+    )
+    form = dict(AccountSid="ACmock", CallSid="CA" + uuid.uuid4().hex, Direction="inbound",
+                To=number, From="+919876500000", CallStatus="ringing")
+    redis = AsyncMock()
+    monkeypatch.setattr("jkr_db.pipeline.run_post_call_pipeline", AsyncMock())
+
+    def signed(path=""):
+        url = "https://example.invalid" + inbound.PATH + path
+        data = url + "".join(k + form[k] for k in sorted(form))
+        return base64.b64encode(hmac.new(b"fixture", data.encode(), hashlib.sha1).digest()).decode()
+
+    async def answer():
+        return await inbound.answer(settings=settings, form=form, signature=signed(), redis=redis)
+
+    try:
+        assert await answer() == inbound.REJECT  # no active number
+        async with workspace_scoped_session(ws) as db:
+            phone = PhoneNumber(workspace_id=ws, number_e164=number)
+            db.add(phone)
+            await db.flush()
+            agent = await db.get(Agent, agent_id)
+            agent.active_phone_number_id = phone.id
+        assert await answer() == inbound.REJECT  # no wallet
+        redis.set.assert_not_awaited()
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_or_create_wallet(db, workspace_id=ws)
+            wallet.trial_seconds_remaining = 120
+        assert "<Connect><Stream" in await answer()
+        assert await answer() == inbound.REJECT
+        redis.set.assert_awaited_once()
+        state = json.loads(redis.set.await_args.args[1])
+        assert state["customer_name"] == "Customer"  # never expose matching CRM identity
+        assert state["reserved_seconds"] == 120
+        assert (datetime.fromisoformat(state["inbound_expires_at"]) -
+                datetime.fromisoformat(state["answered_webhook_at"])).total_seconds() == 120
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_wallet_balance(db, workspace_id=ws)
+            assert wallet.reserved_seconds == 120
+        form["CallStatus"] = "completed"
+        for _ in range(2):
+            await inbound.settle(settings=settings, form=form, signature=signed("/status"))
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_wallet_balance(db, workspace_id=ws)
+            assert wallet.reserved_seconds == 0 and wallet.trial_seconds_remaining == 120
+    finally:
+        await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_changed_slot_revokes_stale_messages_and_rechecks_expected_time(monkeypatch):
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from jkr_db.models.tools import Appointment, FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+    from sqlalchemy import select
+    from app.modules.operations.service import change_appointment, cancel_appointment
+    from app.modules.operations.whatsapp import claim
+
+    monkeypatch.setenv("APPOINTMENT_REMINDERS_ENABLED", "true")
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    original = datetime.now(UTC) + timedelta(days=4)
+    moved = original + timedelta(hours=1)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            row = Appointment(workspace_id=ws, contact_id=seeded["contact_id"], scheduled_for=original, status="scheduled")
+            db.add(row)
+            await db.flush()
+            args = {"workspace_id": ws, "appointment_id": row.id}
+            await change_appointment(db, **args, previous=original, scheduled_for=moved)
+            assert row.scheduled_for == moved
+            with pytest.raises(HTTPException) as err:
+                await change_appointment(db, **args, previous=original, scheduled_for=moved + timedelta(hours=2))
+            assert err.value.status_code == 409
+            await cancel_appointment(db, **args)
+            await cancel_appointment(db, **args)
+            jobs = list(await db.scalars(select(FollowUpTask).where(FollowUpTask.workspace_id == ws)))
+            assert sorted(t.payload["delivery_status"] for t in jobs) == ["queued", "superseded", "superseded"]
+            cancellation = next(t for t in jobs if t.payload["outcome_category"] == "appointment_cancelled")
+        assert await claim(ws) == cancellation.id
+        assert await claim(ws) is None
+    finally:
+        await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_map_request_uses_approved_branch_once_with_service_consent(monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from app.modules.operations import whatsapp
+    from app.config import Settings
+    from jkr_db.models.agents import ToolDefinition
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.contacts import Contact, ConsentEvent
+    from jkr_db.models.tools import FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    send = AsyncMock(return_value=("submitted", "SMlocal", None))
+    monkeypatch.setattr("jkr_db.tools_engine._dispatch_twilio_message", send)
+    monkeypatch.setenv("TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN", "HX" + "2" * 32)
+    monkeypatch.setattr(whatsapp, "status_url", lambda *a: "https://example.invalid/callback")
+    try:
+        async with workspace_scoped_session(ws) as db:
+            call = await db.get(CallSession, seeded["call_session"].id)
+            call.state = {"business_profile": {"branches": [
+                {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"},
+            ]}}
+            contact = await db.get(Contact, call.contact_id)
+            contact.consent_status = "granted"
+            db.add(ConsentEvent(workspace_id=ws, contact_id=contact.id, source="whatsapp_opt_in", purpose="service",
+                                granted_at=datetime.now(UTC) - timedelta(minutes=1)))
+            db.add(ToolDefinition(workspace_id=ws, name="send_whatsapp", description="WhatsApp",
+                                  required_permission="contacts:edit", is_enabled=True))
+            await db.flush()
+            for branch in ("missing", "East", "East"):
+                await whatsapp.queue_map(db, call, branch)
+            send.assert_not_awaited()
+        task_id = await whatsapp.claim(ws)
+        assert task_id and await whatsapp.claim(ws) is None
+        for _ in range(2):
+            await whatsapp.submit(Settings(_env_file=None), ws, task_id)
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["content_variables"]["3"] == "https://maps.app.goo.gl/test"
+        assert send.await_args.kwargs["require_template"]
+        async with workspace_scoped_session(ws) as db:
+            task = await db.get(FollowUpTask, task_id)
+            assert task.payload["delivery_status"] == "submitted"
+    finally:
+        await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_deferred_calendar_export_claim_after_commit(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.modules.operations import calendar_worker
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws, call = seeded["workspace_id"], seeded["call_session"]
+    monkeypatch.setenv("DEFER_CALL_CALENDAR_SYNC", "true")
+    export = AsyncMock(return_value=({"status": "confirmed"}, None))
+    monkeypatch.setattr(calendar_worker, "sync_appointment", export)
+    monkeypatch.setattr("jkr_db.tools_engine.sync_appointment", export)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            result = _FakeTurnResult(tool_calls_requested=[_book_appointment_call()])
+            assert not await service._execute_tool_calls(
+                db, workspace_id=ws, call_session_id=call.id, call_session=call, result=result,
+            )
+            assert result.state["tool_results"]["book_appointment"]["appointment_id"]
+            assert not await calendar_worker.process_one(ws)
+            export.assert_not_awaited()
+        assert await calendar_worker.process_one(ws)
+        assert not await calendar_worker.process_one(ws)
+        export.assert_awaited_once()
+    finally:
+        await _cleanup(ws)

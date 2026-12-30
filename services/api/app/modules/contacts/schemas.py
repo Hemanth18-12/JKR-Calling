@@ -3,7 +3,13 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+
+class ContactImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    authorized: StrictBool
+    csv_text: str = Field(min_length=1, max_length=100000)
 
 
 class ContactCreate(BaseModel):
@@ -87,3 +93,33 @@ class SegmentOut(BaseModel):
     name: str
     description: str | None
     member_count: int
+
+
+class ProfileEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    notes: str = Field(max_length=1000)
+    interests: str = Field(max_length=500)
+    assigned_agent_id: uuid.UUID | None
+    preferred_language: str | None = Field(pattern=r"^(en|te|hi|te-en|hi-en)-IN$")
+    conversion_status: str | None = Field(
+        pattern=r"^(new|interested|warm|hot|appointment_requested|appointment_confirmed|callback_requested|converted|not_interested)$"
+    )
+
+
+class Activity(BaseModel):
+    id: uuid.UUID
+    kind: str
+    status: str
+    created_at: datetime
+    scheduled_for: datetime | None = None
+    channel: str | None = None
+    is_mock: bool = False
+
+
+class ProfileOut(BaseModel):
+    notes: str
+    interests: str
+    assigned_agent_id: uuid.UUID | None
+    next_callback_at: datetime | None
+    history: list[Activity] | None
+    can_edit: bool

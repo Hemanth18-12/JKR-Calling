@@ -16,14 +16,14 @@ from app.modules.coins.service import check_call_allowed, deduct_call_coins, res
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
 from jkr_db.session import get_engine, workspace_scoped_session
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.modules.live_call.audio_quality import support_opening
 from app.modules.live_call.service import (
-    _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _tool_failure_reply,
+    _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _spoken_tool_reply,
 )
 
 logger = logging.getLogger("jkr_api.widget")
@@ -62,7 +62,7 @@ class StartWidgetSessionResponse(BaseModel):
 
 
 class WidgetMessageRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=2000)
     language: str | None = None
 
 
@@ -81,21 +81,47 @@ def _widget_greeting(agent: Agent, version: AgentVersion | None, business: str, 
     return support_opening(business, profile)
 
 
+async def _route(public_id: uuid.UUID, *, agent: bool = False) -> uuid.UUID:
+    """Resolve a single unguessable ID to a tenant, never read a tenant row unscoped."""
+    kind = "agent" if agent else "session"
+    async with AsyncSession(get_engine()) as db:
+        await db.execute(text(f"SELECT set_config('app.widget_{kind}_id', :value, true)"), {"value": str(public_id)})
+        workspace_id = await db.scalar(
+            text(f"SELECT workspace_id FROM public.widget_{kind}_routes WHERE id = :key"), {"key": public_id},
+        )
+    if not workspace_id:
+        raise HTTPException(404, "Agent not found" if agent else "Widget session not found")
+    return workspace_id
+
+
+async def _published(db: AsyncSession, workspace_id: uuid.UUID, agent_id: uuid.UUID):
+    row = (await db.execute(
+        select(Agent, AgentVersion).join(AgentVersion, AgentVersion.id == Agent.published_version_id).where(
+            Agent.workspace_id == workspace_id, Agent.id == agent_id, Agent.status == "active",
+            AgentVersion.workspace_id == workspace_id, AgentVersion.agent_id == agent_id,
+            AgentVersion.status == "published",
+        )
+    )).one_or_none()
+    if not row:
+        raise HTTPException(404, "Agent not found")
+    return row
+
+
+async def _locked_widget(db: AsyncSession, workspace_id: uuid.UUID, session_id: uuid.UUID) -> CallSession:
+    call = await db.scalar(select(CallSession).where(
+        CallSession.id == session_id, CallSession.workspace_id == workspace_id, CallSession.direction == "inbound",
+    ).with_for_update())
+    if not call or (call.state or {}).get("web_widget_session") is not True:
+        raise HTTPException(404, "Widget session not found")
+    return call
+
+
 @router.get("/config/{agent_id}", response_model=WidgetConfigResponse)
 async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
     """Public endpoint to fetch widget configuration for embedding on any site."""
-    engine = get_engine()
-    async with AsyncSession(engine) as session:
-        res = await session.execute(select(Agent).where(Agent.id == agent_id))
-        agent = res.scalar_one_or_none()
-        if not agent:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
-
-        version = None
-        if agent.published_version_id:
-            vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
-            version = vres.scalar_one_or_none()
-
+    workspace_id = await _route(agent_id, agent=True)
+    async with workspace_scoped_session(workspace_id) as session:
+        agent, version = await _published(session, workspace_id, agent_id)
         biz_name = (agent.business_identity or "").strip() or agent.name
         greeting = _widget_greeting(agent, version, biz_name, agent.primary_language or "te-IN")
 
@@ -120,34 +146,27 @@ async def start_widget_session(
     settings: Settings = Depends(get_settings),
 ) -> StartWidgetSessionResponse:
     """Public endpoint: Starts an interactive in-browser voice/chat session with coin wallet metering."""
-    engine = get_engine()
-    async with AsyncSession(engine) as session:
-        res = await session.execute(select(Agent).where(Agent.id == payload.agent_id))
-        agent = res.scalar_one_or_none()
-        if not agent:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Agent not found")
-
-        workspace_id = agent.workspace_id
-
-        vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
-        version = vres.scalar_one_or_none()
-
-    profile = get_language_profile(payload.language or agent.primary_language or "te-IN").code
-    biz_name = (agent.business_identity or "").strip() or agent.name
-
-    conversation_state = new_conversation_state(
-        objective=version.primary_objective if version else "book_appointment",
-        language=profile,
-    )
-    conversation_state["web_widget_session"] = True
-    conversation_state["live_real_call"] = True
-    conversation_state["business_identity"] = biz_name
-    conversation_state["customer_name"] = payload.visitor_name or "Website Visitor"
-    conversation_state["customer_phone"] = payload.visitor_phone
-
-    greeting_text = _widget_greeting(agent, version, biz_name, profile)
-
+    workspace_id = await _route(payload.agent_id, agent=True)
     async with workspace_scoped_session(workspace_id) as write_db:
+        agent, version = await _published(write_db, workspace_id, payload.agent_id)
+        profile = get_language_profile(payload.language or agent.primary_language or "te-IN").code
+        biz_name = (agent.business_identity or "").strip() or agent.name
+
+        conversation_state = new_conversation_state(
+            objective=version.primary_objective if version else "book_appointment",
+            language=profile,
+        )
+        conversation_state["web_widget_session"] = True
+        profile_data = (version.escalation_policy or {}).get("business_profile")
+        if isinstance(profile_data, dict):
+            conversation_state["business_profile"] = profile_data
+        conversation_state["live_real_call"] = True
+        conversation_state["business_identity"] = biz_name
+        conversation_state["customer_name"] = payload.visitor_name or "Website Visitor"
+        conversation_state["customer_phone"] = payload.visitor_phone
+
+        greeting_text = _widget_greeting(agent, version, biz_name, profile)
+
         allowed, _, reason = await check_call_allowed(write_db, workspace_id=workspace_id)
         if not allowed:
             raise HTTPException(status.HTTP_402_PAYMENT_REQUIRED, reason)
@@ -235,22 +254,19 @@ async def send_widget_message(
     """Processes a user message from the embeddable widget, meters coins, returns reply and audio."""
     from jkr_messaging import get_redis
 
-    engine = get_engine()
-    async with AsyncSession(engine) as session:
-        res = await session.execute(select(CallSession).where(CallSession.id == session_id))
-        call_sess = res.scalar_one_or_none()
-        if not call_sess or not (call_sess.state or {}).get("web_widget_session"):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Widget session not found")
-        workspace_id = call_sess.workspace_id
-        agent_id = call_sess.agent_id
-
-    # Lock the session and reserve before any provider or tool work.
+    workspace_id = await _route(session_id)
     async with workspace_scoped_session(workspace_id) as write_db:
-        call_sess = await write_db.scalar(select(CallSession).where(
-            CallSession.id == session_id, CallSession.workspace_id == workspace_id,
-        ).with_for_update())
+        call_sess = await _locked_widget(write_db, workspace_id, session_id)
         if call_sess.status != "in_progress":
             raise HTTPException(status.HTTP_409_CONFLICT, "This widget session has ended.")
+        agent_id = call_sess.agent_id
+        _, version = await _published(write_db, workspace_id, agent_id)
+        if version.id != call_sess.agent_version_id:
+            await _finish_widget(write_db, call_sess, datetime.now(UTC))
+            return WidgetMessageResponse(
+                reply_text="This assistant has changed. Start a new session.", turn_ref="agent-updated",
+                session_status="completed",
+            )
         now = datetime.now(UTC)
         reserved = await reserve_call(write_db, workspace_id=workspace_id, call_id=session_id)
         if call_sess.answered_at is None:
@@ -288,7 +304,10 @@ async def send_widget_message(
 
         # Load conversation policy if exists
         policy_res = await write_db.execute(
-            select(ConversationPolicy).where(ConversationPolicy.workspace_id == workspace_id)
+            select(ConversationPolicy).where(
+                ConversationPolicy.workspace_id == workspace_id,
+                ConversationPolicy.agent_version_id == version.id,
+            )
         )
         policy_row = policy_res.scalars().first()
         policy_snapshot = (
@@ -330,9 +349,9 @@ async def send_widget_message(
             write_db, workspace_id=workspace_id, call_session_id=session_id,
             call_session=call_sess, result=result,
         )
-        reply_text = _tool_failure_reply(call_sess.language) if failed else result.reply_text
+        reply_text = _spoken_tool_reply(result, failed, call_sess.language)
         tools_executed_names = list(result.state.get("tool_results", {}))
-        appointment_booked = "book_appointment" in tools_executed_names
+        appointment_booked = not failed and "book_appointment" in tools_executed_names
 
         agent_turn_ref = f"turn-{sequence_index + 1}"
         write_db.add(
@@ -384,18 +403,9 @@ async def send_widget_message(
 @router.post("/session/{session_id}/end")
 async def end_widget_session(session_id: uuid.UUID) -> dict[str, Any]:
     """Ends the widget session and persists final transcript."""
-    engine = get_engine()
-    async with AsyncSession(engine) as session:
-        res = await session.execute(select(CallSession).where(CallSession.id == session_id))
-        call_sess = res.scalar_one_or_none()
-        if not call_sess or not (call_sess.state or {}).get("web_widget_session"):
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "Widget session not found")
-        workspace_id = call_sess.workspace_id
-
+    workspace_id = await _route(session_id)
     async with workspace_scoped_session(workspace_id) as write_db:
-        call_sess = await write_db.scalar(select(CallSession).where(
-            CallSession.id == session_id, CallSession.workspace_id == workspace_id,
-        ).with_for_update())
+        call_sess = await _locked_widget(write_db, workspace_id, session_id)
         if call_sess.status == "in_progress":
             await _finish_widget(write_db, call_sess, datetime.now(UTC))
     return {"status": call_sess.status, "session_id": str(session_id), "duration_seconds": call_sess.duration_seconds}
@@ -434,40 +444,67 @@ class CheckInstallResponse(BaseModel):
     details: dict[str, Any] = {}
 
 
+async def _check_public_page(raw_url: str) -> tuple[int, bool]:
+    """Resolve and pin each hop. No proxy, private network or unchecked redirects."""
+    import asyncio
+    import ipaddress
+    import socket
+
+    import httpx
+
+    url = httpx.URL(raw_url)
+    for _ in range(4):
+        if (url.scheme not in {"http", "https"} or not url.host or url.userinfo
+                or url.port not in {None, 80, 443} or "%" in url.host):
+            raise ValueError("Invalid public URL")
+        addresses = await asyncio.get_running_loop().getaddrinfo(
+            url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
+        ips = [ipaddress.ip_address(row[4][0]) for row in addresses]
+        if not ips or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in ips):
+            raise ValueError("Public web addresses only")
+        # Pin to a verified address while retaining both Host and TLS
+        # hostname verification. A fresh client avoids cross-host reuse.
+        headers = {"Host": url.netloc.decode("ascii"), "User-Agent": "JKR-Widget-Checker/1.0",
+                   "Accept-Encoding": "identity"}
+        async with httpx.AsyncClient(timeout=6.0, trust_env=False, follow_redirects=False) as client:
+            async with client.stream(
+                "GET", url.copy_with(host=str(ips[0])), headers=headers,
+                extensions={"sni_hostname": url.raw_host.decode("ascii")},
+            ) as response:
+                if response.has_redirect_location:
+                    url = url.join(response.headers["location"])
+                    continue
+                if not response.is_success or response.headers.get("content-encoding", "identity") != "identity":
+                    raise ValueError("Unsupported page")
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    if len(content) + len(chunk) > 2_000_000:
+                        raise ValueError("Page too large")
+                    content.extend(chunk)
+                return response.status_code, b"jkr-widget.js" in content
+    raise ValueError("Too many redirects")
+
+
 @router.post("/check-install", response_model=CheckInstallResponse)
 async def check_widget_installed(payload: CheckInstallRequest) -> CheckInstallResponse:
-    """Verifies whether the embed snippet is present on a given target URL."""
+    import asyncio
     import httpx
 
     target_url = payload.url.strip()
     if not target_url.startswith(("http://", "https://")):
         target_url = f"https://{target_url}"
-
     try:
-        async with httpx.AsyncClient(
-            timeout=8.0, follow_redirects=True, headers={"User-Agent": "JKR-Widget-Checker/1.0"}
-        ) as client:
-            resp = await client.get(target_url)
-            html = resp.text
-
-            if "jkr-widget.js" in html:
-                return CheckInstallResponse(
-                    installed=True,
-                    url=target_url,
-                    message="Widget script successfully detected on your website!",
-                    details={"status_code": resp.status_code, "has_script": True},
-                )
-            else:
-                return CheckInstallResponse(
-                    installed=False,
-                    url=target_url,
-                    message="Widget script was not found in the HTML of this page. Ensure you pasted the script tag right before the closing </body> tag.",
-                    details={"status_code": resp.status_code, "has_script": False},
-                )
-    except Exception as exc:
+        async with asyncio.timeout(10):
+            code, installed = await _check_public_page(target_url)
+    except (ValueError, OSError, httpx.HTTPError, httpx.InvalidURL):
         return CheckInstallResponse(
-            installed=False,
-            url=target_url,
-            message=f"Could not reach {target_url}: {str(exc)}",
-            details={"error": str(exc)},
+            installed=False, url=target_url, message="Could not verify this public website. Check its URL and try again.",
         )
+    return CheckInstallResponse(
+        installed=installed, url=target_url,
+        message=("Widget script successfully detected on your website!" if installed
+                 else "Widget script was not found. Add the script tag before the closing </body> tag."),
+        details={"status_code": code, "has_script": installed},
+    )

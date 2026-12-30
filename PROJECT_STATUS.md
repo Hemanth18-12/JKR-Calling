@@ -1,3 +1,48 @@
+# JKR Calling V3 review handoff
+
+Branch `phase/jkr-business-intelligence-v3` builds on `ea95100` and includes the prior local booking work. [Draft PR #28](https://github.com/Hemanth18-12/JKR-Calling/pull/28) targets main. No merge, production release, live call, paid inference, real message, payment, number purchase or Play publication was performed. GitHub ran the configured Vercel preview. This is a partial implementation awaiting field verification.
+
+## PR #28 release audit
+
+- **1c9cf33** locks the Render build, restores the missing MinIO dependency tree, removes live-by-default dialing and rejects wildcard or malformed test destinations. The startup shell removes migration URL overrides before launching the API. **67a1f8c** enforces the no-batch policy after a failed TTS handshake, reports effective voice modes, removes sender and database details from health responses and repairs the stale intelligence test import.
+- **Local release rehearsal** used a separate source snapshot, Python 3.12.16 (Blueprint pins 3.12.8), isolated PostgreSQL, pgvector 0.8.1 and Redis. An offline dependency sync initially lacked cached packages. Normal dependency installation and locked sync passed. Migrated from empty to 8d1c295e742b, then startup applied 0ba34bc791d1. Restart, API /health, /health/db and bundled worker /health passed on loopback. jkr_app had neither superuser nor BYPASSRLS and both widget tables forced RLS. After shutdown, downgrade to 8d1c295e742b and upgrade to head passed on the disposable database. Hosted Render and real data recovery remain unverified.
+- **Local tests** passed 1,119 API/package/integration tests with 7 warnings, 25 voice, 18 campaign, 11 intelligence and 29 web tests. Intelligence initially failed collection because the shared helpers moved to jkr_db.pipeline. Two additional warm/cold mock WebSocket runs passed with the optional Silero environment. Offline Silero detected quiet speech across all five sample profiles and short yes/no, rejecting the noise and silence fixtures. The stock build lacks the optional model and runtime. No live latency result was obtained.
+- **Mock providers** covered business profile validation, appointment receipt and collisions, consented one-time WhatsApp branch map, signed inbound routing, cached greetings and speech recovery. Carrier routing, template approval, delivery receipts, provider quality and handset latency remain unverified.
+- **Artifacts** passed the local Vercel-configured Next production build, Android debug APK build and signature verification, release AAB build and archive integrity, and Android lint with two warnings (Gradle version and resource qualifier). No connected Android device was available for installation. No deployment, merge, live calls, messages or paid API usage. See [staging settings and rollback](docs/DEPLOYMENT_CHECKLIST.md) and [acceptance](docs/MANUAL_ACCEPTANCE_TESTS.md).
+
+## Completed milestones
+
+| Commits | Changes |
+| --- | --- |
+| 36cb505, 6ef3384, 9be4060 | Preserve ambiguous time and booking context, distinguish callbacks, use objective-specific openings and approved business answers, block inferred marketing and duplicate handoffs. |
+| 43bf361, ec11cfb, 2b472ab | Parallel recognition and TTS setup, scoped optional greeting cache, interruption, session trace, optional local Silero and paired simulations. |
+| 124067d, ca3b8ae, 4e234d1 | Versioned business facts and branches, CRM history, notes, stages, preferences, masked export and authorized CSV intake. |
+| 1d0e60b, c092682, 8c743fb, e479335 | Restricted widget route migration, public URL validation, dedicated signed inbound routing, wallet admission and campaign simulation safeguards. |
+| 3bb91bc | Use the selected agent in Test Lab and isolate simulated actions and billing. |
+| 2bda7a9, cdfd86f, 22e380b | Owner rescheduling, scheduled reminders, consented booking updates and requested branch maps, optional post-commit Calendar and Sheets export. |
+| a30cd18 | Android 1.1.0 review build, release and device verification guidance. |
+
+## Earlier verification
+
+- Final `python -m pytest -q packages tests services/api/tests` completed **1,112 passed, 0 failed, 7 warnings** in 23.02 seconds. Local PostgreSQL 16, pgvector 0.8.1 and Redis were isolated. The runtime role jkr_app had neither superuser nor bypass-RLS. Alembic upgraded from 8d1c295e742b to 0ba34bc791d1 with a separate migration connection. Coverage includes five profiles, receipt and slot conflicts, interruptions, signed inbound routing, restricted widget access, local mock delivery, deferred export and wallet safeguards.
+- Separate workers passed **25 voice** and **18 campaign** tests. Web Node passed **29**. TypeScript and Next production build passed. ESLint reported **13 warnings** for image elements and hook dependencies. On a30cd18 all eleven PR checks passed including Vercel preview.
+- `tests/e2e/offline-layout.cjs` visited 15 routes at 360, 390, 768, 1024 and 1440 pixels using Chrome, local fixtures and blocked external requests. **75 layouts** passed route, width and uncaught-error checks. Additional interactions included the business form, appointment time change dialog, signup navigation, wallet credit display and empty transcript/recording state. Screenshots are in the sibling `JKR-v3-screens` directory. This excludes the legacy signup-through-campaign scenario, real sign-in, full visual accessibility review and submission to production services.
+- Android offline Gradle assembleDebug, lintDebug and bundleRelease succeeded with all 84 tasks rerun. APK v2 signature verified. Debug artifact `apps/android/app/build/outputs/apk/debug/app-debug.apk` and unsigned release artifact `apps/android/app/build/outputs/bundle/release/app-release.aab` are local. Lint reported **0 errors, 2 warnings** for Gradle age and the v26 icon qualifier. ADB listed no devices. Installation, cold launch, OAuth, browser behavior and Digital Asset Links remain unverified. The TWA loads its configured web origin. Use the staging override in [Android instructions](apps/android/README.md).
+- Resolved test failures included two SQLite timestamp comparisons after slot protection, a missing pytest import in the interruption test, and Android resource linking after an icon folder move. Restored the v26 resource path. No test assertions were removed to obtain these results.
+
+## Latency decision
+
+Reported English batch totals were 12.194 and 15.930 seconds. The last streaming report had 1.824 seconds recognition, 1.874 seconds generation and about seven seconds initial silence. Provider traces were unavailable. Forty simulations per scenario gave batch median/p95 8.54/9.29 seconds, previous and current ordinary streaming 1.63/2.10, published facts 0.96/1.20 and bookings 1.20/1.48. Prepared greeting median/p95 was 0.32/0.49 versus 1.11/1.48 previously. Slower finalization reached 3.00/3.45 seconds, missing the goal. Real phone onset remains unverified. The local mock WebSocket median improved slightly while p95 increased. See [measurement details](docs/VOICE_PERFORMANCE.md).
+
+## Current gates and remaining work
+
+- Review [configuration and pricing](docs/PROVIDER_CONFIGURATION.md), [deployment and rollback](docs/DEPLOYMENT_CHECKLIST.md), [business onboarding](docs/BUSINESS_ONBOARDING.md), [inbound routes](docs/INBOUND_CALLING.md), [WhatsApp setup](docs/WHATSAPP_SETUP.md) and [acceptance steps](docs/MANUAL_ACCEPTANCE_TESTS.md).
+- Prioritize real Telugu-English transcription and handset onset under approved conditions. Startup, recognition accuracy, actual routing, warm and cold timing, regional limits and data terms require live evidence. General personalized speech caching remains disabled. Interrupted sessions can lose diagnostics. There is no verified diagnosis of the historical WhatsApp failure.
+- Paid campaign launch stays blocked. Callback requests create a staff work item. Live transfer, missed-call recovery, voicemail, verified history disclosure, staff and branch calendars, holidays, capacity, external availability and bidirectional changes remain incomplete. Linked external bookings require manual reconciliation.
+- Further work includes reviewed document-to-fact extraction, stock verification, multichannel catalogue and offer delivery, full funnel analytics, automated payment refunds, missing-callback reconciliation, deletion operations, device tests and Play review. Billing conversion and previous paid balances were preserved.
+
+---
+
 # Voice intelligence v2
 
 Branch `phase/voice-intelligence-v2` from `fd0166e` (main, PR #21). GitHub showed zero open issues and PRs. The latest main regression and Vercel checks passed. Historical Vercel build logs are unavailable here.

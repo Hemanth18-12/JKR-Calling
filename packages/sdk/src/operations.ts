@@ -21,6 +21,8 @@ export const operationsApi = {
     apiFetch<AppointmentOut[]>(`/appointments${qs(workspaceId, status)}`, { ...opts, method: "GET" }),
   createAppointment: (workspaceId: string, data: { contact_id?: string; customer_name?: string; phone?: string; scheduled_for: string; duration_minutes?: number; location?: string; notes?: string }, opts?: ApiFetchOptions) =>
     apiFetch<AppointmentOut>(`/appointments${qs(workspaceId)}`, { ...opts, method: "POST", body: data }),
+  moveAppointment: (workspaceId: string, appointmentId: string, previous: string, scheduled_for: string) =>
+    apiFetch<AppointmentOut>(`/appointments/${appointmentId}/reschedule${qs(workspaceId)}`, { method: "POST", body: { previous, scheduled_for } }),
   cancelAppointment: (workspaceId: string, appointmentId: string, opts?: ApiFetchOptions) =>
     apiFetch<AppointmentOut>(`/appointments/${appointmentId}/cancel${qs(workspaceId)}`, { ...opts, method: "POST" }),
 };

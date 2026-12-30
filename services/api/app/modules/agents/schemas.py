@@ -3,7 +3,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .business import BusinessProfile
 
 
 class AgentCreate(BaseModel):
@@ -171,6 +173,14 @@ class AgentVersionUpdate(BaseModel):
     code_switching_behavior: str | None = None
     restricted_phrases: list[str] | None = None
     escalation_policy: dict | None = None
+
+    @field_validator("escalation_policy")
+    @classmethod
+    def validate_business_profile(cls, policy: dict | None) -> dict | None:
+        if policy and "business_profile" in policy:
+            profile = BusinessProfile.model_validate(policy["business_profile"])
+            return {**policy, "business_profile": profile.model_dump(exclude_none=True)}
+        return policy
 
 
 class AgentDetail(AgentOut):

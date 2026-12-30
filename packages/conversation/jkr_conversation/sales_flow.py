@@ -28,21 +28,21 @@ def sales_opening(business: str, product: str | None, language: str) -> str:
     profile = get_language_profile(language)
     if profile.code == "te-en-IN":
         subject = product or "మా products and services"
-        return f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. {subject} గురించి తెలుసుకోవాలనే interest ఉందా అండి?"
+        return f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. {subject} గురించి చెప్పడానికి call చేశాను. ఇప్పుడు మాట్లాడటానికి time ఉందా అండి?"
     if profile.code == "hi-en-IN":
         subject = product or "हमारे products और services"
-        return f"नमस्ते जी, मैं {business} से AI assistant हूँ। क्या आपको {subject} के बारे में जानने में interest है?"
+        return f"नमस्ते जी, मैं {business} से AI assistant हूँ। {subject} के बारे में बताने के लिए call किया है। अभी बात करने का time है?"
     prefix = profile.base_language
     if product:
         return {
-            "en": f"Hello, I'm an AI assistant from {business}, calling about {product}. Would you be interested?",
-            "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {product} గురించి తెలుసుకోవడానికి మీకు ఆసక్తి ఉందా?",
-            "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। क्या आप {product} के बारे में जानना चाहेंगे?",
+            "en": f"Hello, I'm an AI assistant from {business}, calling about {product}. Is now a good time to talk?",
+            "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {product} గురించి చెప్పడానికి మాట్లాడుతున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
+            "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। {product} के बारे में बताने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
         }[prefix]
     return {
-        "en": f"Hello, I'm an AI assistant from {business}. Would you be interested in learning about our products or services?",
-        "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. మా ఉత్పత్తులు లేదా సేవల గురించి తెలుసుకోవడానికి ఆసక్తి ఉందా?",
-        "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। क्या आप हमारे उत्पादों या सेवाओं के बारे में जानना चाहेंगे?",
+        "en": f"Hello, I'm an AI assistant from {business}. I’m calling about our services. Is now a good time to talk?",
+        "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. మా సేవల గురించి చెప్పడానికి మాట్లాడుతున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। हमारी सेवाओं के बारे में बताने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
     }[prefix]
 
 def stage_question(stage: str, language: str) -> str:
@@ -70,7 +70,7 @@ def stage_question(stage: str, language: str) -> str:
 
 def guard_sales(decision, *, state: dict, extraction, utterance: str):
     stage = state.get("sales_stage")
-    if stage not in {"interest", "offer"}:
+    if stage not in {"permission", "interest", "offer"}:
         return decision
     if decision.action in {"SAFETY_STOP", "HUMAN_HANDOFF"} or decision.reason in {"max_turns_reached", "max_duration_reached"}:
         return decision
@@ -80,7 +80,10 @@ def guard_sales(decision, *, state: dict, extraction, utterance: str):
         return replace(decision, action="COMPLETE_OBJECTIVE", reason="sales_declined", target_field=None, rag_query=None, answer_question_first=False)
     if (not extraction.detected_question and not extraction.objection and answer in YES
             and (stage == "interest" or answer not in _INTEREST_ONLY)):
-        if stage == "interest":
+        if stage == "permission" and answer not in _INTEREST_ONLY:
+            state["sales_stage"] = "interest"
+            return replace(decision, action="ASK_FIELD", reason="sales_interest", target_field=None, rag_query=None, answer_question_first=False)
+        if stage in {"permission", "interest"}:
             state["sales_stage"] = "offer"
             state["product_interest"] = "interested"
             return replace(decision, action="ASK_FIELD", reason="sales_offer", target_field=None, rag_query=None, answer_question_first=False)
@@ -93,6 +96,30 @@ def guard_sales(decision, *, state: dict, extraction, utterance: str):
         state["uncertain_fields"] = []
         state["missing_fields"] = ["preferred_date", "preferred_time"]
         return replace(decision, action="ASK_FIELD", reason="sales_date", target_field="preferred_date", rag_query=None, answer_question_first=False)
+    if stage == "permission":
+        state["sales_stage"] = "interest"
+        stage = "interest"
     # Questions and concerns remain eligible for grounded answers, never booking.
     return replace(decision, action="ASK_FIELD", reason="sales_wait_" + stage, target_field=None)
 
+
+
+def outbound_opening(business: str, objective: str, product: str | None, language: str) -> str:
+    """Use only public, stable speech in greetings. Save personal context for verified callers."""
+    if objective in SALES_OBJECTIVES:
+        return sales_opening(business, product, language)
+    subjects = {
+        "collect_feedback": ("your feedback", "మీ అభిప్రాయం", "आपकी राय", "మీ feedback", "आपके feedback"),
+        "renewal_reminder": ("renewal options", "పునరుద్ధరణ అవకాశాలు", "नवीनीकरण के विकल्प", "renewal options", "renewal options"),
+        "callback": ("your callback request", "మీరు కోరిన తిరుగు పిలుపు", "आपके अनुरोध", "మీ callback request", "आपकी callback request"),
+    }
+    en, te, hi, te_mix, hi_mix = subjects.get(
+        objective, ("our support services", "మా సహాయ సేవలు", "हमारी सहायता सेवाओं", "మా support services", "हमारी support services")
+    )
+    return {
+        "en-IN": f"Hi, I'm an AI assistant from {business}. I'm calling about {en}. Is this a good time?",
+        "te-IN": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {te} గురించి మాట్లాడాలని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "hi-IN": f"नमस्कार, मैं {business} का एआई सहायक हूँ। {hi} के बारे में फ़ोन किया है। क्या अभी बात कर सकते हैं?",
+        "te-en-IN": f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. {te_mix} గురించి call చేశాను. ఇప్పుడు మాట్లాడటానికి time ఉందా?",
+        "hi-en-IN": f"नमस्ते, मैं {business} की AI assistant हूँ। {hi_mix} के बारे में call किया है। क्या अभी बात करना convenient है?",
+    }[get_language_profile(language).code]

@@ -57,7 +57,14 @@ class CallTurnOut(BaseModel):
     started_at: datetime
 
 
+class VoiceTiming(BaseModel):
+    turn: str
+    stages: dict[str, list[int]]
+    config: dict[str, str]
+
+
 class CallLatencyMetricOut(BaseModel):
+    provider: str | None = None
     stage: str
     duration_ms: int
     is_simulated: bool
@@ -111,6 +118,7 @@ class CallDetail(BaseModel):
     turns: list[CallTurnOut]
     interruptions: list[InterruptionEventOut]
     latency_metrics: list[CallLatencyMetricOut]
+    voice_timings: list[VoiceTiming] = []
     outcome: CallOutcomeOut | None
     is_mock: bool = False
     end_reason: str | None = None

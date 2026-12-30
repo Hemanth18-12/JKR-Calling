@@ -34,6 +34,7 @@ import time
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -208,6 +209,43 @@ async def get_cached_audio(redis: Any, *, audio_id: str) -> bytes | None:
         return None
 
 
+async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, language_code, text,
+                                   speaker, pace, settings) -> str | None:
+    """Cache only the final, approved script. A miss has one synthesis owner."""
+    import hashlib
+    from app.live_providers._speech_common import select_tts_provider, require_wav
+    from app.live_providers.tts_recovery import synthesize_with_recovery
+
+    provider = select_tts_provider(settings)
+    key_data = (str(workspace_id), str(version_id), profile, language_code, provider,
+                settings.cartesia_model, settings.cartesia_voice_id, "bulbul:v3", speaker, pace, text)
+    digest = hashlib.sha256(json.dumps(key_data).encode()).hexdigest()
+    key = f"jkr:voice:greeting:v1:{digest}"
+    lock = key + ":loading"
+    owner = uuid.uuid4().hex
+    try:
+        cached = await redis.get(key)
+        if cached:
+            require_wav(base64.b64decode(cached, validate=True))
+            return key
+        if not await redis.set(lock, owner, nx=True, ex=12):
+            # Let the other dial finish warming the cache. Never race it.
+            return key
+        try:
+            if not await redis.get(key):
+                audio = await synthesize_with_recovery(
+                    text=text, language_code=language_code, settings=settings, speaker=speaker, pace=pace,
+                )
+                require_wav(audio)
+                await redis.set(key, base64.b64encode(audio).decode("ascii"), ex=3600)
+            return key
+        finally:
+            await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end", 1, lock, owner)
+    except Exception as exc:
+        logger.warning("Greeting preparation failed (%s)", type(exc).__name__)
+        return None
+
+
 async def _speak(
     text: str, *, language_code: str, settings: Settings, redis: Any, speaker: str | None = None, pace: float = 1.0
 ) -> tuple[str, str]:
@@ -354,7 +392,7 @@ async def start_live_test_call(
     if not biz_name or any(p in biz_name.lower() for p in ["hackathon", "test biz", "original name"]):
         biz_name = agent.name.strip() if agent.name else "Our Business"
 
-    from jkr_conversation.sales_flow import SALES_OBJECTIVES, product_label, sales_opening
+    from jkr_conversation.sales_flow import SALES_OBJECTIVES, outbound_opening, product_label
     sales = version.primary_objective in SALES_OBJECTIVES
     product = product_label(agent.description)
     if sales:
@@ -375,6 +413,9 @@ async def start_live_test_call(
         objective=version.primary_objective, language=language_profile,
     )
     conversation_state["live_real_call"] = True
+    profile = (getattr(version, "escalation_policy", None) or {}).get("business_profile")
+    if isinstance(profile, dict):
+        conversation_state["business_profile"] = profile
     timezone = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id))
     conversation_state["timezone"] = timezone or "Asia/Kolkata"
     conversation_state["business_identity"] = biz_name
@@ -382,11 +423,18 @@ async def start_live_test_call(
     conversation_state["service_name"] = service_name
     conversation_state["calling_reason"] = calling_reason
     if sales:
-        conversation_state["sales_stage"] = "interest"
+        conversation_state["sales_stage"] = "permission"
         conversation_state["product_label"] = product
 
     async with workspace_scoped_session(workspace_id) as write_db:
         contact = await _get_or_create_contact(write_db, workspace_id=workspace_id, phone_e164=to_e164)
+        from jkr_db.models.contacts import SuppressionEntry
+
+        blocked = await write_db.scalar(select(SuppressionEntry.id).where(
+            SuppressionEntry.workspace_id == workspace_id, SuppressionEntry.phone_e164 == to_e164,
+        ))
+        if blocked or contact.is_suppressed or contact.consent_status in {"revoked", "opted_out", "denied"}:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This number is excluded from outbound calls")
         if resolved_cust_name:
             contact.full_name = resolved_cust_name
             conversation_state["customer_name"] = resolved_cust_name
@@ -429,12 +477,11 @@ async def start_live_test_call(
         write_db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id, event_type="call_started", payload={"live_real_call": True}))
 
     # Live calls use a single opening; do not concatenate two stored scripts.
-    from app.modules.live_call.audio_quality import support_opening
     from app.modules.agents.safety import detect_abusive_content
     from jkr_conversation.formatter import clean_spoken_text
-    greeting = sales_opening(biz_name, product, language_profile) if sales else support_opening(biz_name, language_profile)
+    greeting = outbound_opening(biz_name, version.primary_objective, product, language_profile)
     if detect_abusive_content(greeting):
-        greeting = support_opening("our company", language_profile)
+        greeting = outbound_opening("our company", version.primary_objective, None, language_profile)
     greeting = clean_spoken_text(greeting, language=language_code)
 
     token = uuid.uuid4().hex
@@ -442,8 +489,14 @@ async def start_live_test_call(
 
     # Publish call state before the provider can invoke the answer webhook.
     # Pre-synthesize before dialing: an immediate answer must never race Redis.
+    greeting_key = None
+    prepare_at = time.monotonic()
     if settings.twilio_voice_transport == "media_stream":
-        # The streaming transport synthesizes its own greeting; do not pay twice.
+        if settings.voice_greeting_cache_enabled:
+            greeting_key = await _prepare_stream_greeting(
+                redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
+                language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace, settings=settings,
+            )
         greeting_kind, greeting_content = None, None
     else:
         greeting_kind, greeting_content = await _speak(
@@ -482,6 +535,8 @@ async def start_live_test_call(
         "next_sequence_index": 0,
         # Pre-synthesized above — handle_voice_webhook uses this directly
         # instead of calling _speak() again once the customer answers.
+        "greeting_cache_key": greeting_key,
+        "greeting_prepare_ms": int((time.monotonic() - prepare_at) * 1000) if greeting_key else None,
         "greeting_kind": greeting_kind,
         "greeting_content": greeting_content,
     }
@@ -604,6 +659,11 @@ _END_REASON_BY_PLANNER_REASON = {
 
 
 def _end_reason_for(result: ConversationTurnResult) -> str:
+    # Pending callback requests never imply an established transfer.
+    if result.planner_reason in {"callback_requested", "handoff_unavailable"} or any(
+        tool.tool_name == "create_human_callback" for tool in getattr(result, "tool_calls_requested", ())
+    ):
+        return "completed"
     return _END_REASON_BY_PLANNER_REASON.get(
         result.planner_reason, "transferred" if result.planner_action == "HUMAN_HANDOFF" else "completed"
     )
@@ -682,7 +742,6 @@ def _silence_closing(language_code: str) -> str:
 
 
 def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     if not isinstance(output, dict) or output.get("status", "scheduled") not in {"scheduled", "already_scheduled"}:
         return False
@@ -701,11 +760,66 @@ def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
         return False
 
 
+def _confirmed_booking_reply(receipt: dict, state: dict) -> str:
+    """Speak only the verified slot. Delivery is handled by the notification worker."""
+    zone = ZoneInfo(state.get("timezone") or "Asia/Kolkata")
+    slot = datetime.fromisoformat(receipt["scheduled_for"]).astimezone(zone)
+    day = slot.strftime("%d %B")
+    clock = slot.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    language = state.get("language", "en-IN")
+    if slot.date() == datetime.now(zone).date():
+        day = "ఈ రోజు" if language.startswith("te") else "आज" if language.startswith("hi") else "today"
+    if language == "te-en-IN":
+        return f"మీ appointment {day}, {clock}కి confirm అయింది అండి."
+    if language == "hi-en-IN":
+        return f"आपका appointment {day} को {clock} के लिए confirm हो गया है।"
+    if language == "te-IN":
+        return f"మీ అపాయింట్‌మెంట్ {day}, {clock}కి ఖరారైంది అండి."
+    if language == "hi-IN":
+        return f"आपका अपॉइंटमेंट {day} को {clock} के लिए पक्का हो गया है।"
+    return f"Your appointment is confirmed for {day} at {clock}."
+
+
+def _spoken_tool_reply(result: ConversationTurnResult, failed: bool, language_code: str) -> str:
+    if getattr(result, "planner_action", None) == "HUMAN_HANDOFF":
+        receipt = result.state.get("tool_results", {}).get("create_human_callback") or {}
+        try:
+            saved = not failed and bool(uuid.UUID(str(receipt["handoff_id"])).int)
+        except (ValueError, KeyError, TypeError):
+            saved = False
+        lang = result.state.get("language", language_code)
+        if saved:
+            return {
+                "te-IN": "మా సిబ్బంది మీకు ఫోన్ చేయాలన్న అభ్యర్థన నమోదు చేశాను అండి.",
+                "hi-IN": "हमारी टीम से फ़ोन के लिए आपका अनुरोध दर्ज हो गया है।",
+                "te-en-IN": "మీ callback request నమోదు చేశాను అండి.",
+                "hi-en-IN": "आपकी callback request दर्ज हो गई है।",
+            }.get(lang, "I've recorded your request for a call from our team.")
+        return {
+            "te-IN": "క్షమించండి, మీ అభ్యర్థనను నమోదు చేయలేకపోయాను. దయచేసి మా కార్యాలయాన్ని సంప్రదించండి.",
+            "hi-IN": "क्षमा करें, आपका अनुरोध दर्ज नहीं हो सका। कृपया सीधे हमारी टीम से संपर्क करें।",
+            "te-en-IN": "మీ callback request save కాలేదు అండి. మా team ని నేరుగా contact చేయండి.",
+            "hi-en-IN": "आपकी callback request save नहीं हुई। कृपया सीधे हमारी team से संपर्क करें।",
+        }.get(lang, "I couldn't record a callback request. Please contact our team directly.")
+    if failed:
+        return _tool_failure_reply(language_code)
+    if any(t.tool_name == "book_appointment" and t.tool_input.get("require_exact_slot")
+           for t in result.tool_calls_requested):
+        receipt = result.state.get("tool_results", {}).get("book_appointment")
+        return _confirmed_booking_reply(receipt, result.state) if receipt else _tool_failure_reply(language_code)
+    return result.reply_text
+
+
 async def _execute_tool_calls(
     db: AsyncSession, *, workspace_id: uuid.UUID, call_session_id: uuid.UUID,
     call_session: CallSession | None, result: ConversationTurnResult,
 ) -> bool:
     """Require an actual booking receipt before speaking a success reply."""
+    requested_branch = result.state.pop("requested_map_branch", None)
+    if (requested_branch and call_session and not call_session.is_mock and call_session.contact_id
+            and not result.tool_calls_requested):
+        from app.modules.operations.whatsapp import queue_map
+        await queue_map(db, call_session, requested_branch)
     any_real_tool_failed = False
     for tool_call in result.tool_calls_requested:
         try:
@@ -899,6 +1013,8 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         from app.modules.live_call.transport.media_tokens import create_media_session_token
         from app.modules.live_call.transport.twilio_media_stream import build_media_stream_twiml
 
+        state["answered_webhook_at"] = datetime.now(UTC).isoformat()
+        await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
         session_token = create_media_session_token(
             secret=settings.session_secret, call_session_id=call_session_id, workspace_id=workspace_id,
             twilio_call_sid=form.get("CallSid", ""), redis_state_token=token,
@@ -1115,7 +1231,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
-        reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
+        reply = _spoken_tool_reply(result, tool_failed, language_code)
         # live_call has no real warm-transfer capability yet, so a human-
         # handoff decision closes the call here too — unlike Test Lab, which
         # keeps the session open after an acknowledged handoff.
@@ -1296,7 +1412,7 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
-        reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
+        reply = _spoken_tool_reply(result, tool_failed, language_code)
         state["recent_turns"].append({"speaker": "customer", "text": speech_result})
         state["recent_turns"].append({"speaker": "agent", "text": reply})
         state["agent_turns"] += 1

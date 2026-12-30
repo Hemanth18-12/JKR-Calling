@@ -187,3 +187,29 @@ async def test_yes_to_booking_offer_starts_booking_without_confirming_it():
     assert next_turn.state["objective"] == "book_appointment"
     assert not next_turn.call_should_end
     assert not next_turn.tool_calls_requested
+
+
+@pytest.mark.parametrize("mode", ["legacy", "fast"])
+async def test_dental_context_survives_repeated_booking_request(mode):
+    state = {"live_real_call": True, "language": "en-IN", "objective": "book_appointment",
+             "sales_stage": "interest", "product_label": "Dental care"}
+    first = await live_turn("Can you book my appointment for today 5 o'clock?", state, engine_mode=mode)
+    assert "5 AM or 5 PM" in first.reply_text
+    second = await live_turn("You have called about dental care, right? Then I need to book that appointment only.",
+                             first.state, engine_mode=mode)
+    assert second.state["known_fields"]["preferred_date"] == "today"
+    assert second.state["known_fields"]["reason_for_visit"] == "Dental care"
+    assert not second.tool_calls_requested
+    recap = await live_turn("PM", second.state, engine_mode=mode)
+    assert "today at 5:00 PM" in recap.reply_text
+    assert not recap.tool_calls_requested
+    result = await live_turn("yes", recap.state, engine_mode=mode)
+    assert result.tool_calls_requested[0].tool_input["preferred_time"] == "17:00"
+
+
+async def test_goodbye_does_not_schedule_or_ask_again():
+    first = await live_turn("Tomorrow at 4 PM")
+    goodbye = await live_turn("Goodbye.", first.state)
+    assert goodbye.call_should_end
+    assert not goodbye.tool_calls_requested
+    assert "?" not in goodbye.reply_text

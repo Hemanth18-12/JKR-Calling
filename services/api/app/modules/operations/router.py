@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from fastapi import Request, APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
@@ -90,6 +91,23 @@ async def create_appointment_endpoint(
         notes=payload.notes,
     )
     return AppointmentOut(**row)
+
+
+class MoveAppointment(BaseModel):
+    previous: datetime
+    scheduled_for: datetime
+
+
+@router.post("/appointments/{appointment_id}/reschedule", response_model=AppointmentOut)
+async def move_appointment(
+    appointment_id: uuid.UUID, payload: MoveAppointment,
+    auth: AuthContext = Depends(require_permission("contacts:edit")),
+    db: AsyncSession = Depends(workspace_db_for("contacts:edit")),
+) -> AppointmentOut:
+    await service.change_appointment(db, workspace_id=auth.workspace_id, appointment_id=appointment_id,
+                                     scheduled_for=payload.scheduled_for, previous=payload.previous)
+    rows = await service.list_appointments(db, workspace_id=auth.workspace_id, status_filter=None)
+    return next(AppointmentOut(**r) for r in rows if r["id"] == appointment_id)
 
 
 @router.post("/appointments/{appointment_id}/cancel", response_model=AppointmentOut)

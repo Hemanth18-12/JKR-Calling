@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -185,6 +186,8 @@ class Settings(BaseSettings):
     # persistent audio connection that <Record> mode doesn't have); with
     # transport=record it's silently ignored — see effective_stt_mode.
     # Batch fallback endpointing: a staging deployment may tune this without changing code.
+    twilio_inbound_routes: str = "[]"
+    voice_greeting_cache_enabled: bool = False
     voice_short_turns_enabled: bool = False
     sarvam_realtime_v4_enabled: bool = False
     groq_api_key: str = ""
@@ -247,6 +250,7 @@ class Settings(BaseSettings):
     # likely production direction after benchmarking, never auto-enabled.
     turn_detection_mode: str = "provider"  # "provider" | "vad" | "hybrid"
     turn_profile: str = "balanced"  # "fast" | "balanced" | "patient" — informational under "provider"
+    silero_onnx_path: str = ""
     local_vad_enabled: bool = False  # only meaningful under "vad"/"hybrid"; forwarding audio through EnergyVAD is skipped entirely otherwise
 
     @property
@@ -325,11 +329,13 @@ class Settings(BaseSettings):
     def authorized_test_numbers_list(self) -> list[str]:
         return [n.strip() for n in self.authorized_test_numbers.split(",") if n.strip()]
 
-    def is_authorized_test_number(self, phone: str) -> bool:
+    @property
+    def authorized_test_numbers_valid(self) -> bool:
         numbers = self.authorized_test_numbers_list
-        if "*" in numbers:
-            return True
-        return phone in numbers
+        return bool(numbers) and all(re.fullmatch(r"\+[1-9][0-9]{6,14}", n) for n in numbers)
+
+    def is_authorized_test_number(self, phone: str) -> bool:
+        return self.authorized_test_numbers_valid and phone in self.authorized_test_numbers_list
 
     @property
     def effective_public_webhook_base_url(self) -> str:

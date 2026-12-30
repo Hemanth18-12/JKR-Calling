@@ -294,7 +294,7 @@ async def test_recording_turn_persists_customer_speech_and_replies(monkeypatch):
     async def engine(*args, **kwargs):
         assert kwargs["customer_utterance"] == "అవును, interested"
         return SimpleNamespace(
-            latency_ms={}, state={}, reply_text="Great అండి, మీకు ఏది కావాలి?",
+            latency_ms={}, state={}, tool_calls_requested=[], reply_text="Great అండి, మీకు ఏది కావాలి?",
             call_should_end=False, planner_action="ASK_QUESTION",
         )
     async def no_tools(*args, **kwargs):

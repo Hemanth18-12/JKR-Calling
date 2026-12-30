@@ -15,6 +15,14 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
   const [viewMode, setViewMode] = React.useState<"list" | "calendar">("list");
 
   // Create appointment modal state
+  const [moving, setMoving] = React.useState<AppointmentOut | null>(null);
+  const move = (a: AppointmentOut) => {
+    setMoving(a);
+    setAppointmentDate(workspaceDate(new Date(a.scheduled_for), timeZone));
+    setAppointmentTime("");
+    setCreateError(null);
+    setIsCreateOpen(true);
+  };
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
   const [customerName, setCustomerName] = React.useState("");
   const [customerPhone, setCustomerPhone] = React.useState("+91");
@@ -31,7 +39,9 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
     setCreateError(null);
     try {
       const scheduledIso = appointmentInstant(appointmentDate, appointmentTime, timeZone);
-      await operationsApi.createAppointment(workspaceId, {
+      if (moving) {
+        await operationsApi.moveAppointment(workspaceId, moving.id, moving.scheduled_for, scheduledIso);
+      } else await operationsApi.createAppointment(workspaceId, {
         customer_name: customerName,
         phone: customerPhone,
         scheduled_for: scheduledIso,
@@ -40,7 +50,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
         duration_minutes: 30,
       });
       toast({
-        title: "Appointment Scheduled",
+        title: moving ? "Appointment moved" : "Appointment scheduled",
         description: "The appointment is saved in your workspace calendar.",
         variant: "success",
       });
@@ -55,6 +65,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
   };
 
   const cancel = async (appointmentId: string) => {
+    if (!window.confirm("Cancel this appointment?")) return;
     setBusyId(appointmentId);
     try {
       await operationsApi.cancelAppointment(workspaceId, appointmentId);
@@ -209,10 +220,12 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
             onClick={() => {
               setCreateError(null);
               setAppointmentDate(workspaceDate(new Date(), timeZone));
+              setMoving(null);
+              setAppointmentTime("11:00");
               setIsCreateOpen(true);
             }}
           >
-            <Plus className="h-3.5 w-3.5 mr-1" /> Schedule Appointment
+            <Plus className="h-3.5 w-3.5 mr-1" /> {moving ? "Reschedule appointment" : "Schedule appointment"}
           </Button>
           <Button
             size="sm"
@@ -287,7 +300,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           size="sm"
                           variant="outline"
@@ -301,10 +314,11 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                           {a.status.replace(/_/g, " ")}
                         </Badge>
                         {a.whatsapp_status && <span className="text-xs text-muted-foreground">WhatsApp · {a.whatsapp_status.replace(/_/g, " ")}</span>}
-                        {a.status === "scheduled" || a.status === "confirmed" ? (
+                        {["scheduled", "confirmed", "rescheduled"].includes(a.status) && Date.parse(a.scheduled_for) > Date.now() ? (
+                          <><Button size="sm" variant="outline" onClick={() => move(a)}>Reschedule</Button>
                           <Button size="sm" variant="ghost" className="text-xs text-danger hover:text-danger" onClick={() => cancel(a.id)} loading={busyId === a.id}>
                             Cancel
-                          </Button>
+                          </Button></>
                         ) : null}
                       </div>
                     </div>
@@ -370,10 +384,11 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                       >
                         <Download className="h-3 w-3 mr-1" /> Calendar invite (.ics)
                       </Button>
-                      {a.status === "scheduled" || a.status === "confirmed" ? (
+                      {["scheduled", "confirmed", "rescheduled"].includes(a.status) && Date.parse(a.scheduled_for) > Date.now() ? (
+                        <><Button size="sm" variant="outline" onClick={() => move(a)}>Reschedule</Button>
                         <Button size="sm" variant="ghost" className="w-full text-xs h-7 text-danger hover:text-danger" onClick={() => cancel(a.id)}>
                           Cancel Booking
-                        </Button>
+                        </Button></>
                       ) : null}
                     </div>
                   </CardContent>
@@ -391,10 +406,10 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
             <CardHeader className="flex flex-row items-center justify-between pb-3">
               <div>
                 <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <Calendar className="h-4 w-4 text-primary" /> Schedule Appointment
+                  <Calendar className="h-4 w-4 text-primary" /> {moving ? "Reschedule appointment" : "Schedule appointment"}
                 </CardTitle>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Creates appointment and syncs to Google Calendar & Google Sheets.
+                  {moving ? `Move ${moving.contact_name || "this customer"} from ${new Date(moving.scheduled_for).toLocaleString("en-IN", {timeZone})} (${timeZone}). Confirm the new time with the customer first.` : "Save an appointment in your workspace calendar."}
                 </p>
               </div>
               <Button size="sm" variant="ghost" className="h-7 w-7 p-0" onClick={() => setIsCreateOpen(false)}>
@@ -403,7 +418,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
             </CardHeader>
             <CardContent>
               <form onSubmit={handleCreateAppointment} className="space-y-3.5">
-                <div>
+                {!moving && <><div>
                   <Label htmlFor="apt-name" className="text-xs font-medium">Customer / Patient Name</Label>
                   <Input
                     id="apt-name"
@@ -424,7 +439,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                     required
                     className="mt-1"
                   />
-                </div>
+                </div></>}
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div>
                     <Label htmlFor="apt-date" className="text-xs font-medium">Date</Label>
@@ -449,7 +464,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                     />
                   </div>
                 </div>
-                <div>
+                {!moving && <><div>
                   <Label htmlFor="apt-loc" className="text-xs font-medium">Location</Label>
                   <Input
                     id="apt-loc"
@@ -466,14 +481,14 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                     onChange={(e) => setAppointmentNotes(e.target.value)}
                     className="mt-1"
                   />
-                </div>
+                </div></>}
                 {createError ? <p className="text-xs text-danger">{createError}</p> : null}
                 <div className="flex justify-end gap-2 pt-2">
                   <Button type="button" variant="ghost" size="sm" onClick={() => setIsCreateOpen(false)}>
                     Cancel
                   </Button>
                   <Button type="submit" size="sm" loading={submitting}>
-                    Schedule & Sync
+                    {moving ? "Confirm new time" : "Save appointment"}
                   </Button>
                 </div>
               </form>

@@ -131,3 +131,20 @@ async def test_live_call_guard_does_not_dial_or_save_call_when_no_stt(monkeypatc
     db.add.assert_not_called()
     db.flush.assert_not_called()
     dial.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", ["*", "+12025550123,*", "+12025550123,invalid", "12025550123"])
+def test_invalid_outbound_allowlist_fails_closed(bad):
+    settings = _settings(authorized_test_numbers=bad, sarvam_api_key="mock")
+    assert not settings.is_authorized_test_number("+12025550123")
+    assert not settings.is_authorized_test_number("+12025550199")
+    report = assess_voice_readiness(settings, "en-IN")
+    assert not report.ready
+    assert any("E.164" in blocker for blocker in report.call_blockers)
+
+
+def test_allowlist_requires_exact_e164_destination():
+    settings = _settings(authorized_test_numbers=" +12025550123, +12025550124 ", sarvam_api_key="mock")
+    assert settings.is_authorized_test_number("+12025550124")
+    assert not settings.is_authorized_test_number("+12025550125")
+    assert assess_voice_readiness(settings, "te-IN").ready

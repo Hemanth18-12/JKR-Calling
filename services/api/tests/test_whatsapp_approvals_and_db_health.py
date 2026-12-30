@@ -98,6 +98,15 @@ def test_health_db_monitoring_endpoint(client: TestClient):
     assert "database" in data
     assert "pool" in data
     assert "latency_ms" in data["database"]
+    assert not {"host", "name"}.intersection(data["database"])
+
+
+def test_health_uses_effective_modes_and_omits_sender(client: TestClient, monkeypatch):
+    monkeypatch.setenv("BREVO_SENDER_EMAIL", "private@example.test")
+    data = client.get("/health").json()
+    assert data["voice_pipeline_revision"] == "business-v3"
+    assert data["effective_stt_mode"] in {"batch", "streaming"}
+    assert "brevo_sender" not in data
 
 
 def test_signed_screenshot_token_roundtrip_and_security():

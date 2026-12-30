@@ -42,7 +42,7 @@ def requests_appointment(text: str) -> bool:
     ))
 
 
-def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResult:
+def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | None = None) -> ExtractionResult:
     """Recover explicit dates and clocks from the customer's own words, including mixed speech."""
     fields = dict(extraction.extracted_fields)
     confidence = dict(extraction.field_confidence)
@@ -52,6 +52,11 @@ def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResu
         confidence.pop(key, None)
     text = _answer(utterance)
     uncertain = dict(extraction.uncertain_fields)
+    state = state if state is not None else {}
+    pending_clock = state.get("ambiguous_clock")
+    if pending_clock and text in {"am", "pm", "morning", "evening", "ఉదయం", "సాయంత్రం", "सुबह", "शाम"}:
+        period = "AM" if text == "am" or text in _AM else "PM"
+        text = f"{pending_clock} {period.casefold()}"
     if not extraction.detected_question and not extraction.objection and text not in _YES and text not in _NO:
         dates = list(_DAY.finditer(text))
         if len(dates) == 1:
@@ -78,8 +83,12 @@ def extract_slot(extraction: ExtractionResult, utterance: str) -> ExtractionResu
         # component. A subsequent "yes" must never reconfirm a stale slot.
         if len(dates) > 1:
             uncertain["preferred_date"] = text
-        if clocks and "preferred_time" not in fields:
-            uncertain["preferred_time"] = text
+        if clocks:
+            state.pop("ambiguous_clock", None)
+            if "preferred_time" not in fields:
+                uncertain["preferred_time"] = text
+                if len(clocks) == 1 and 1 <= hour <= 12 and minute < 60 and not period and not suffix:
+                    state["ambiguous_clock"] = f"{hour}:{minute:02d}"
         for key in keys:
             if key in fields:
                 confidence[key] = 1.0
@@ -103,6 +112,8 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
     if previous and answer in _NO:
         state["appointment_declined"] = True
         return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_declined", target_field=None, answer_question_first=False, rag_query=None)
+    if state.get("ambiguous_clock") and not extraction.detected_question and not extraction.objection:
+        return replace(decision, action="ASK_FIELD", reason="clarify_meridiem", target_field="preferred_time")
     if decision.action in {"CLARIFY", "CONFIRM_FIELD", "HANDLE_OBJECTION"}:
         return decision
     if decision.action != "COMPLETE_OBJECTIVE":

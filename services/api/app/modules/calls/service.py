@@ -193,6 +193,12 @@ async def get_call_detail(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
         select(CallLatencyMetric).where(CallLatencyMetric.call_session_id == call_id).order_by(CallLatencyMetric.recorded_at)
     )
     outcome_result = await db.execute(select(CallOutcome).where(CallOutcome.call_session_id == call_id))
+    timing_result = await db.execute(
+        select(CallEvent.payload).where(
+            CallEvent.workspace_id == workspace_id, CallEvent.call_session_id == call_id,
+            CallEvent.event_type == "voice_timing",
+        ).order_by(CallEvent.created_at, CallEvent.id).limit(200)
+    )
     diagnostic_result = await db.execute(
         select(CallEvent).where(
             CallEvent.workspace_id == workspace_id,
@@ -211,6 +217,7 @@ async def get_call_detail(db: AsyncSession, *, workspace_id: uuid.UUID, call_id:
         "call_session": call_session,
         "turns": list(turns_result.scalars().all()),
         "interruptions": list(interruptions_result.scalars().all()),
+        "voice_timings": list(timing_result.scalars().all()),
         "latency_metrics": list(latency_result.scalars().all()),
         "outcome": outcome_result.scalar_one_or_none(),
         "audio_input_events": list(reversed(diagnostic_result.scalars().all())),

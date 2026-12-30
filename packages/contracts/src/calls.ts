@@ -103,8 +103,13 @@ export const CallDetail = z.object({
   interruptions: z.array(
     z.object({ classification: z.string(), stop_latency_ms: z.number().nullable(), occurred_at: z.string() })
   ),
+  voice_timings: z.array(z.object({
+    turn: z.string(),
+    stages: z.record(z.string(), z.array(z.number())),
+    config: z.record(z.string(), z.string()),
+  })).optional(),
   latency_metrics: z.array(
-    z.object({ stage: z.string(), duration_ms: z.number(), is_simulated: z.boolean(), recorded_at: z.string() })
+    z.object({ provider: z.string().nullish(), stage: z.string(), duration_ms: z.number(), is_simulated: z.boolean(), recorded_at: z.string() })
   ),
   outcome: z
     .object({

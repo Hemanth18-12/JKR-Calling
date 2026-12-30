@@ -296,3 +296,16 @@ async def test_invalid_destination_never_sent(twilio):
     )
     assert result[0] == "failed"
     twilio.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["cancelled", "rescheduled", "reminder"])
+def test_changes_never_reuse_booking_template(action, appointment, workspace, twilio, monkeypatch):
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", _SID)
+    appointment.status = action if action != "reminder" else "scheduled"
+    payload = notifications.build_appointment_confirmation(appointment, workspace, action=action)
+    assert not payload["content_sid"]
+    assert "is confirmed" not in payload["body"]
+    monkeypatch.setenv(f"TWILIO_WHATSAPP_APPOINTMENT_{action.upper()}_CONTENT_SID_TE", _SID)
+    telugu = notifications.build_appointment_confirmation(appointment, workspace, action=action, language="te-IN")
+    assert telugu["template_language"] == "te" and telugu["content_sid"] == _SID
+    assert not twilio.called

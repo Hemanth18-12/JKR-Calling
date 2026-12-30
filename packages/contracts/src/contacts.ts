@@ -111,3 +111,25 @@ export const SUPPRESSION_REASON_OPTIONS = [
   { value: "workspace_block", label: "Workspace block" },
   { value: "manual_block", label: "Manual block" },
 ] as const;
+
+export const LEAD_STAGES = ["new", "interested", "warm", "hot", "appointment_requested", "appointment_confirmed", "callback_requested", "converted", "not_interested"] as const;
+
+export type ContactProfile = {
+  notes: string;
+  interests: string;
+  assigned_agent_id: string | null;
+  next_callback_at: string | null;
+  can_edit: boolean;
+  history: {
+    id: string;
+    kind: string;
+    status: string;
+    channel: string | null;
+    created_at: string;
+    scheduled_for: string | null;
+    is_mock: boolean;
+  }[] | null;
+};
+
+export type ContactProfileEdit = Pick<ContactProfile, "notes" | "interests" | "assigned_agent_id">
+  & Pick<ContactOut, "preferred_language" | "conversion_status">;

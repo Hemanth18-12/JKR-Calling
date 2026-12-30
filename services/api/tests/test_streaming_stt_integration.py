@@ -203,6 +203,19 @@ async def _seed_and_cache_redis_state(workspace_id: uuid.UUID, call_session_id: 
         "recent_turns": [{"speaker": "agent", "text": "Namaskaram, can we talk?"}],
         "agent_turns": 1, "next_sequence_index": 0,
     }
+    if get_settings().voice_greeting_cache_enabled:
+        from app.modules.live_call.service import _prepare_stream_greeting
+
+        kwargs = dict(workspace_id=workspace_id, version_id=uuid.uuid4(), profile="te-en-IN",
+                      text="Namaskaram, can we talk?", speaker=None, pace=1.0, settings=get_settings(),
+                      language_code="te-IN")
+        key = await _prepare_stream_greeting(redis, **kwargs)
+        assert key and key == await _prepare_stream_greeting(redis, **kwargs)
+        redis_state["greeting_cache_key"] = key
+        for field, value in [("workspace_id", uuid.uuid4()), ("pace", 1.1), ("text", "New greeting")]:
+            other = await _prepare_stream_greeting(redis, **{**kwargs, field: value})
+            assert other and key != other
+            await redis.delete(other)
     await redis.set(_redis_key(redis_state_token), json.dumps(redis_state), ex=REDIS_TTL_SECONDS)
     return redis_state_token
 
@@ -223,10 +236,20 @@ async def _delete_redis_key(redis_state_token: str) -> None:
     await get_redis().delete(_redis_key(redis_state_token))
 
 
-def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch, caplog):
+@pytest.mark.parametrize("warm", [False, True])
+def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch, caplog, warm):
     import logging
 
     caplog.set_level(logging.INFO, logger="jkr.live_call.media_stream")
+    monkeypatch.setenv("VOICE_GREETING_CACHE_ENABLED", str(warm))
+    synthesized = []
+    original = _FakeTTS.synthesize
+
+    async def counted(self, **kwargs):
+        synthesized.append(kwargs["text"])
+        return await original(self, **kwargs)
+
+    monkeypatch.setattr(_FakeTTS, "synthesize", counted)
     monkeypatch.setattr(streaming_bridge, "SarvamStreamingSTT", _FakeStreamingSTT)
     monkeypatch.setattr("app.live_providers.tts_recovery.SarvamTTS", _FakeTTS)
     monkeypatch.setenv("SARVAM_API_KEY", "fake")
@@ -293,6 +316,13 @@ def test_streaming_stt_round_trip_reaches_real_engine_exactly_once(monkeypatch, 
         assert customer_turns[0].text == _FAKE_TRANSCRIPT_TEXT
         assert [t.speaker for t in turns] == ["agent", "customer", "agent"]
         assert turns[-1].text.strip()
+        assert synthesized.count("Namaskaram, can we talk?") == (3 if warm else 1)
+        _reset_db_engine()
+        events = asyncio.run(_fetch_call_events(workspace_id, call_session_id))
+        rows = [e.payload for e in events if e.event_type == "voice_timing"]
+        assert any("greeting_first_media" in r["stages"] for r in rows)
+        assert any("turn_to_first_media" in r["stages"] for r in rows)
+        assert all(r["config"]["recognition"] == "streaming" for r in rows)
     finally:
         _reset_db_engine()
         asyncio.run(_delete_redis_key(redis_state_token))

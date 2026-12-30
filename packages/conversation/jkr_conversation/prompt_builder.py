@@ -438,6 +438,19 @@ async def generate(
             "hi": "उस समय जगह खाली नहीं है। आपको और कौन सा समय ठीक रहेगा?",
         }[lang_prefix(language)]
 
+    if decision.reason == "clarify_meridiem":
+        from jkr_conversation.language import lang_prefix
+        clock = state["ambiguous_clock"].removesuffix(":00")
+        return {
+            "en": f"Do you mean {clock} AM or {clock} PM?",
+            "te": f"ఉదయం {clock} గంటలకా, సాయంత్రం {clock} గంటలకా అండి?",
+            "hi": f"सुबह {clock} बजे या शाम {clock} बजे?",
+        }[lang_prefix(language)]
+
+    if decision.reason == "sales_interest":
+        from jkr_conversation.sales_flow import stage_question
+        return stage_question("interest", language)
+
     if decision.reason == "confirm_appointment_slot":
         from jkr_conversation.appointment_confirmation import recap_slot
         return recap_slot(state, language)

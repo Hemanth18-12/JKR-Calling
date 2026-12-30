@@ -35,7 +35,7 @@ async def create_campaign(
         audience_segment_id=payload.audience_segment_id, required_fields=payload.required_fields,
         optional_fields=payload.optional_fields, success_conditions=payload.success_conditions,
         stop_conditions=payload.stop_conditions, max_attempts=payload.max_attempts,
-        daily_budget_paise=payload.daily_budget_paise, created_by=auth.user.id,
+        daily_budget_paise=payload.daily_budget_paise, created_by=auth.user.id, daily_call_limit=payload.daily_call_limit,
     )
     return CampaignOut.model_validate(campaign)
 
@@ -75,6 +75,7 @@ async def update_schedule(
     schedule = await service.update_schedule(
         db, workspace_id=auth.workspace_id, campaign_id=campaign_id, calling_window_start=payload.calling_window_start,
         calling_window_end=payload.calling_window_end, days_of_week=payload.days_of_week,
+        boundaries=payload.model_dump(include={"starts_at", "ends_at"}, exclude_unset=True),
     )
     return CampaignScheduleOut.model_validate(schedule)
 

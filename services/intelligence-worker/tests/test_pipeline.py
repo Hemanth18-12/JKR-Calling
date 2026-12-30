@@ -1,4 +1,4 @@
-from app.pipeline import _build_summary, _classify_outcome, _evaluate_quality
+from jkr_db.pipeline import _build_summary, _classify_outcome, _evaluate_quality
 
 
 def test_classify_outcome_appointment_booked():

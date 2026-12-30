@@ -16,11 +16,11 @@ from jkr_conversation.language import lang_prefix
 from jkr_conversation.schemas import ExtractionResult
 
 DO_NOT_CALL_TRIGGERS = [
-    "do not call", "don't call", "do not call again", "stop calling", "never call",
+    "do not call", "don't call", "don’t call", "stop contacting", "do not call again", "stop calling", "never call",
     "remove my number", "delete my number", "remove number", "take me off", "take off your list",
     "remove me from", "unsubscribe", "dnc", "do not contact",
-    "నాకు వద్దు", "call చేయకండి", "మళ్ళీ కాల్ చేయకండి", "malli call cheyyakandi", "నంబర్ తీసేయండి", "నెంబర్ తీసేయండి",
-    "मत करो कॉल", "दोबारा कॉल मत करना", "कॉल मत करना", "नंबर हटा दो", "लिस्ट से हटाओ", "नंबर डिलीट करो",
+    "నాకు వద్దు", "call చేయకండి", "కాల్ చేయకండి", "ఫోన్ చేయకండి", "మళ్ళీ కాల్ చేయకండి", "malli call cheyyakandi", "నంబర్ తీసేయండి", "నెంబర్ తీసేయండి",
+    "मत करो कॉल", "फोन मत करो", "कॉल मत करो", "कॉल न करें", "दोबारा कॉल मत करना", "कॉल मत करना", "नंबर हटा दो", "लिस्ट से हटाओ", "नंबर डिलीट करो",
 ]
 
 WRONG_NUMBER_TRIGGERS = [
@@ -28,7 +28,7 @@ WRONG_NUMBER_TRIGGERS = [
 ]
 
 HUMAN_HANDOFF_TRIGGERS = [
-    "talk to a person", "talk to someone", "real person", "human agent", "speak to a manager",
+    "speak to a person", "speak to someone", "talk to a human", "speak to a human", "talk to a person", "talk to someone", "real person", "human agent", "speak to a manager",
     "మనిషితో మాట్లాడాలి", "మనిషిని కలపండి", "इंसान से बात", "किसी आदमी से बात करनी है",
 ]
 
@@ -88,9 +88,9 @@ WRONG_NUMBER_ACK = {
 }
 
 HUMAN_HANDOFF_ACK = {
-    "te": "సరే అండి, నేను మా టీమ్ మెంబర్‌ని కలుపుతున్నాను, ఒక్క నిమిషం.",
-    "hi": "ठीक है, मैं आपको हमारी टीम के किसी सदस्य से जोड़ रहा हूँ, एक मिनट रुकिए।",
-    "en": "Sure, let me connect you with a member of our team — one moment.",
+    "te": "సరే అండి, మా సిబ్బందితో మాట్లాడాలనుకుంటున్నారని అర్థమైంది.",
+    "hi": "जी, आप हमारी टीम के किसी सदस्य से बात करना चाहते हैं।",
+    "en": "I understand you'd like to speak with a member of our team.",
 }
 
 # Spec §16: never invent pricing/medical/eligibility/etc. — if the customer
@@ -193,3 +193,20 @@ def fallback_text(*, kind: str, language: str) -> str:
     to say *something* safe)."""
     table = _FALLBACK_TABLES[kind]
     return table.get(lang_prefix(language), table["en"])
+
+
+def requests_callback(text: str) -> bool:
+    """Match affirmative requests. Never use speech as a forwarding destination."""
+    import re
+
+    words = text.casefold().strip().rstrip("?.!।")
+    if re.search(r"\b(?:no|not|never|don't|don’t|cancel|stop|instead of|why|if)\b|వద్దు|చేయకండి|नहीं|मत", words):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:please|can you|could you|would you|can someone|could someone|please can you)\s+)?"
+        r"(?:call me(?: back)?|call back|(?:i (?:need|want)|schedule|arrange|request) a callback)"
+        r"(?: (?:please|today|tomorrow|later|next week|in the (?:morning|evening)|at \d{1,2}(?::\d{2})?\s*(?:am|pm)?))*"
+        r"|(?:నాకు )?(?:రేపు |తర్వాత |మళ్లీ )?(?:call|కాల్|ఫోన్) చేయండి(?: అండి)?"
+        r"|(?:मुझे )?(?:कल |बाद में |फिर )?(?:call|कॉल|फोन|फ़ोन) (?:करें|करना|कीजिए|कर दीजिए)",
+        words,
+    ))

@@ -154,7 +154,7 @@ async def _receive_loop(websocket: WebSocket, session: RealtimeMediaSession, str
 
         if isinstance(parsed, TwilioStartEvent):
             fmt = parsed.start.mediaFormat
-            if (parsed.start.callSid != session.twilio_call_sid
+            if (streaming_started.is_set() or parsed.start.callSid != session.twilio_call_sid
                     or parsed.start.streamSid != parsed.streamSid
                     or (fmt.encoding, fmt.sampleRate, fmt.channels) != ("audio/x-mulaw", 8000, 1)):
                 raise ValueError("Unexpected Twilio stream identity or format")
@@ -199,10 +199,8 @@ async def _connect_streaming_tts(
     after Media Streams itself starts, before the greeting is even
     synthesized) so the first REAL turn's SpeakableChunk never pays
     WebSocket handshake latency. Any failure here just leaves
-    session.tts_streaming_session as None — the call falls back to batch
-    TTS for its entire duration rather than failing call setup over a
-    provider hiccup, same posture as every other optional-enhancement
-    connect failure in this codebase (e.g. mid-call VAD).
+    session.tts_streaming_session as None. The reply bridge enforces
+    TTS_STREAM_FAILURE_POLICY before any batch request.
 
     P7 — also creates the call's RealtimePipelineCoordinator, always
     alongside TTSStreamingSession, never on its own (spec §92-94: every
@@ -239,6 +237,7 @@ async def _connect_streaming_tts(
             context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
         ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
     except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
+        session.record_timing("tts_connect_failed", (time.perf_counter() - t0) * 1000)
         log_event("tts_stream_connect_failed", call_session_id=session.call_session_id, error_type=type(exc).__name__)
         if tts_session is not None:
             try:
@@ -250,6 +249,10 @@ async def _connect_streaming_tts(
         "tts_stream_connected", call_session_id=session.call_session_id,
         connect_ms=int((time.perf_counter() - t0) * 1000),
     )
+    session.voice_routes["streaming_voice"] = (
+        "cartesia " + model if select_tts_provider(settings) == "cartesia" else "sarvam bulbul:v3"
+    )
+    session.record_timing("tts_connect", (time.perf_counter() - t0) * 1000)
     session.tts_streaming_session = tts_session
     coordinator = RealtimePipelineCoordinator(call_session_id=session.call_session_id, media_session=session)
     coordinator.attach_tts_session(tts_session)
@@ -277,62 +280,99 @@ async def _processing_loop(
     tts_speaker = redis_state.get("tts_speaker")
     tts_pace = redis_state.get("tts_pace", 1.0)
 
-    if settings.effective_tts_mode == "streaming":
-        await _connect_streaming_tts(
-            session, language_code=language_code, tts_speaker=tts_speaker, tts_pace=tts_pace, settings=settings,
-        )
-
-    async with workspace_scoped_session(workspace_id) as db:
-        result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        call_session = result.scalar_one_or_none()
-        if call_session is not None:
-            call_session.status = "in_progress"
-            call_session.answered_at = datetime.now(UTC)
-
-        greeting = redis_state["recent_turns"][-1]["text"] if redis_state.get("recent_turns") else ""
-        if greeting:
-            # P9 §70-72/§154-155 — the greeting now goes through the SAME
-            # RealtimePipelineCoordinator ownership/identity/PlaybackUnit
-            # model as every other response, closing the one bypass P8's
-            # own results doc flagged ("greeting playback is not currently
-            # routed through the coordinator"). Reuses speak_turn_reply()
-            # unchanged — it already handles a known (not LLM-streamed)
-            # reply text via chunk_text_for_tts()+send_chunk(), the exact
-            # shape a greeting is, and already falls back to the batch PCM
-            # path unchanged when no coordinator exists (TTS_MODE=batch),
-            # so this does not regress cached-greeting latency for that
-            # configuration. This closes the REPLAY-PROTECTION gap (late/
-            # duplicate greeting audio is now caught by the same output
-            # gate as everything else) — it does NOT by itself make the
-            # greeting concurrently interruptible in real time (no signal-
-            # processing loop runs during _processing_loop's own greeting
-            # await), which remains explicit future work, not a P9 claim.
-            feed = await begin_response_feed(session.pipeline_coordinator, turn_id="greeting")
-            spoken = await speak_turn_reply(
-                reply_text=greeting, session=session, language_code=language_code, settings=settings,
-                speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
-            )
-            if spoken.fatal_failure:
-                log_event("media_stream_failed", call_session_id=call_session_id, reason="greeting_tts_failed")
-                session.close(failed=True)
-                return
-            await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=redis_state, speaker="agent", text=greeting)
-    await _save_redis_state(redis, redis_state_token, redis_state)
-
+    session.greeting_ready = asyncio.Event()
+    listener = None
     if settings.effective_stt_mode == "streaming":
         from app.modules.live_call.transport.streaming_bridge import run_streaming_turn_loop
 
-        fell_back_to_batch = await run_streaming_turn_loop(
+        listener = asyncio.create_task(run_streaming_turn_loop(
             session, workspace_id=workspace_id, call_session_id=call_session_id, agent_id=agent_id,
             redis_state=redis_state, settings=settings, redis=redis, redis_state_token=redis_state_token,
             language_code=language_code, tts_speaker=tts_speaker,
+        ))
+        session.register_task(listener)
+
+    warmup = None
+    if settings.effective_tts_mode == "streaming":
+        warmup = asyncio.create_task(_connect_streaming_tts(
+            session, language_code=language_code, tts_speaker=tts_speaker, tts_pace=tts_pace, settings=settings,
+        ))
+        session.register_task(warmup)
+
+    greeting = redis_state["recent_turns"][-1]["text"] if redis_state.get("recent_turns") else ""
+    if redis_state.get("greeting_prepare_ms") is not None:
+        session.record_timing("greeting_prepare", redis_state["greeting_prepare_ms"])
+    if redis_state.get("answered_webhook_at"):
+        elapsed = (datetime.now(UTC) - datetime.fromisoformat(redis_state["answered_webhook_at"])).total_seconds()
+        if elapsed >= 0:
+            session.answer_at = time.monotonic() - elapsed
+            session.record_timing("answer_to_stream", elapsed * 1000)
+
+    cached = None
+    key = redis_state.get("greeting_cache_key")
+    if greeting and key and settings.voice_greeting_cache_enabled:
+        from .audio_codec import wav_bytes_to_pcm16
+
+        try:
+            async with asyncio.timeout(0.3):
+                data = await redis.get(key)
+                while not data and await redis.get(key + ":loading"):
+                    await asyncio.sleep(0.025)
+                    data = await redis.get(key)
+                if data:
+                    pcm, rate, channels = wav_bytes_to_pcm16(base64.b64decode(data, validate=True))
+                    if pcm and channels == 1:
+                        cached = (pcm, rate)
+        except Exception as exc:
+            log_event("greeting_cache_unavailable", call_session_id=call_session_id, error_type=type(exc).__name__)
+    if not greeting:
+        session.greeting_started_at = None
+
+    async with workspace_scoped_session(workspace_id) as db:
+        result = await db.execute(select(CallSession).where(CallSession.id == call_session_id).with_for_update())
+        call_session = result.scalar_one_or_none()
+        if call_session is None or call_session.status in {"completed", "failed", "no_answer", "busy", "abandoned", "canceled"}:
+            session.close()
+            return
+        # Serialize reconnects across replicas. Never replay an existing introduction.
+        from jkr_db.models.calls import CallTurn
+        if await db.scalar(select(CallTurn.id).where(CallTurn.call_session_id == call_session_id).limit(1)):
+            session.close()
+            return
+        call_session.status = "in_progress"
+        call_session.answered_at = call_session.answered_at or datetime.now(UTC)
+        if greeting:
+            await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id,
+                                state=redis_state, speaker="agent", text=greeting)
+    if cached:
+        session.voice_routes["greeting"] = "cached"
+        session.cached_greeting_mark = await _send_pcm_reply(session, pcm16_bytes=cached[0], sample_rate=cached[1])
+    await _save_redis_state(redis, redis_state_token, redis_state)
+
+    if warmup:
+        await warmup
+    if greeting and not cached:
+        feed = await begin_response_feed(session.pipeline_coordinator, turn_id="greeting")
+        if settings.effective_barge_in_enabled and feed.handle:
+            session.greeting_ready.set()
+        spoken = await speak_turn_reply(
+            reply_text=greeting, session=session, language_code=language_code, settings=settings,
+            speaker=tts_speaker, pace=tts_pace, response_handle=feed.handle, callback_fired=feed.callback_fired(),
         )
+        if spoken.fatal_failure:
+            log_event("media_stream_failed", call_session_id=call_session_id, reason="greeting_tts_failed")
+            session.close(failed=True)
+            return
+    session.greeting_ready.set()
+    if listener:
+        fell_back_to_batch = await listener
         if not fell_back_to_batch:
             return
         # settings.stt_stream_failure_policy == "batch_next_turn" and the
         # streaming connection exhausted its reconnect attempts — the
         # session is still open (not closed/failed), so continue the call
         # on the proven batch path rather than dropping the customer.
+        session.voice_routes["stt_fallback"] = "batch"
         log_event("media_stream_stt_fallback_to_batch", call_session_id=call_session_id)
 
     await _run_batch_turn_loop(
@@ -528,7 +568,16 @@ async def _send_loop(websocket: WebSocket, session: RealtimeMediaSession, settin
         else:
             payload_b64 = encode_twilio_media_payload(chunk.data, sample_rate=chunk.sample_rate)
         await websocket.send_json(build_outbound_media_message(stream_sid=session.twilio_stream_sid or "", payload_b64=payload_b64))
-        if session.reply_started_at is not None:
+        now = time.monotonic()
+        if session.greeting_started_at is not None:
+            session.record_timing("greeting_first_media", (now - session.greeting_started_at) * 1000, turn="greeting")
+            if session.answer_at is not None:
+                session.record_timing("answer_to_first_media", (now - session.answer_at) * 1000, turn="greeting")
+            session.greeting_started_at = None
+        elif session.reply_started_at is not None:
+            session.record_timing("turn_to_first_media", (now - session.reply_started_at) * 1000)
+            if session.speech_ended_at is not None:
+                session.record_timing("speech_end_to_media", (now - session.speech_ended_at) * 1000)
             log_event("turn_to_first_media", call_session_id=session.call_session_id,
                       duration_ms=round((time.monotonic() - session.reply_started_at) * 1000, 1))
             session.reply_started_at = None
@@ -599,7 +648,8 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
 
     redis = get_redis()
     redis_state = await _load_redis_state(redis, token_payload.redis_state_token)
-    if redis_state is None:
+    if (redis_state is None or redis_state.get("workspace_id") != str(workspace_id)
+            or redis_state.get("call_session_id") != str(call_session_id)):
         await websocket.close(code=WS_CLOSE_CALL_NOT_FOUND)
         return
 
@@ -612,13 +662,15 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
     # RealtimePipelineCoordinator.interrupt_active_response() can trigger a
     # real Twilio clear without needing this handler's `websocket` itself.
     session.send_twilio_clear = lambda: clear_agent_audio(websocket, session)
-    await registry.add(session)
+    if not await registry.add(session):
+        await websocket.close(code=WS_CLOSE_CALL_ALREADY_ENDED)
+        return
     session.transition_to(MediaSessionStatus.CONNECTING)
     session.transition_to(MediaSessionStatus.CONNECTED)
     log_event("media_stream_connected", call_session_id=call_session_id)
 
     streaming_started = asyncio.Event()
-    failed = False
+    failed = expired = False
     tasks: dict[asyncio.Task, str] = {}
     try:
         receive_task = asyncio.create_task(_receive_loop(websocket, session, streaming_started, settings))
@@ -638,7 +690,12 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
         # unobserved while customers heard silence, and processing exceptions
         # were ignored unless they happened to be WebSocketDisconnect.
         tasks = {receive_task: "receive", processing_task: "process", send_task: "send", watchdog_task: "watchdog"}
-        done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        timeout = None
+        if redis_state.get("inbound_expires_at"):
+            expiry = datetime.fromisoformat(redis_state["inbound_expires_at"])
+            timeout = max(0, (expiry - datetime.now(UTC)).total_seconds())
+        done, _pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        expired = not done
         failed = _media_tasks_failed(session, tasks, done)
     except WebSocketDisconnect:
         failed = True
@@ -653,7 +710,18 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
                 log_event("tts_stream_close_failed", call_session_id=call_session_id,
                           error_type=type(exc).__name__)
         await registry.remove(call_session_id)
-        if failed:
+        if redis_state.get("inbound_expires_at"):
+            from app.modules.live_call.service import _finalize_call
+
+            if expired:
+                await websocket.close()
+            async with workspace_scoped_session(workspace_id) as db:
+                await _finalize_call(
+                    db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
+                    end_reason="time_limit" if expired else "customer_hangup", had_exchange=True,
+                    language_code=redis_state.get("language_code", "en-IN"),
+                )
+        elif failed:
             # Also finalize when a child task already called close(failed=True).
             # _finalize_call guards existing terminal rows against duplicates.
             async with workspace_scoped_session(workspace_id) as db:
@@ -664,6 +732,47 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
                     end_reason="error", had_exchange=session.metrics.inbound_frames > 0, language_code=redis_state.get("language_code", "en-IN"),
                 )
         try:
+            await _flush_timings(session, settings, redis_state)
+        except Exception as exc:
+            log_event("media_timing_save_failed", call_session_id=call_session_id, error_type=type(exc).__name__)
+        try:
             await websocket.close()
         except Exception:  # noqa: BLE001 — socket may already be closed by the client; closing an already-closed socket must never crash cleanup
             pass
+
+
+async def _flush_timings(session: RealtimeMediaSession, settings: Settings, state: dict) -> None:
+    """Best-effort diagnostics outside the reply and billing transactions."""
+    import os
+    import re
+    from jkr_db.models.calls import CallEvent
+    from app.live_providers._speech_common import select_tts_provider
+    from app.modules.live_call.service import _record_latency
+
+    if not session.timing_samples:
+        return
+    revision = os.getenv("RENDER_GIT_COMMIT", "")
+    config = {
+        "revision": revision[:12] if re.fullmatch("[a-fA-F0-9]{7,64}", revision) else "unknown",
+        "transport": "media_stream",
+        "recognition": settings.effective_stt_mode,
+        "synthesis": settings.effective_tts_mode,
+        "engine": settings.conversation_engine_mode,
+        "generation": settings.llm_response_mode,
+        "endpoint": settings.effective_turn_detection_mode,
+        "interruptions": str(settings.effective_barge_in_enabled).lower(),
+        "language": state.get("language_profile") or state.get("language_code") or "unknown",
+        "primary_voice": select_tts_provider(settings),
+        **session.voice_routes,
+    }
+    turns = {}
+    async with workspace_scoped_session(session.workspace_id) as db:
+        for stage, duration, turn in session.timing_samples:
+            turns.setdefault(turn, {}).setdefault(stage, []).append(duration)
+            # STT, endpoint and engine metrics are already durable with the transcript.
+            if not stage.startswith(("engine_", "stt_")) and stage != "speech_end_to_commit":
+                await _record_latency(db, workspace_id=session.workspace_id, call_session_id=session.call_session_id,
+                                      stage=stage, duration_ms=duration)
+        for turn, stages in turns.items():
+            db.add(CallEvent(workspace_id=session.workspace_id, call_session_id=session.call_session_id,
+                             event_type="voice_timing", payload={"turn": turn, "stages": stages, "config": config}))

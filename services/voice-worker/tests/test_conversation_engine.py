@@ -201,3 +201,39 @@ async def test_full_flow_reaches_appointment_booked_outcome(workspace_and_agent)
     assert outcome["status"] == "completed"
     assert outcome["outcome_category"] == "appointment_booked"
     assert outcome["lead_score"] == "hot"
+
+
+@pytest.mark.asyncio
+async def test_business_preview_does_not_consume_trial_or_paid_credit(workspace_and_agent, monkeypatch):
+    from datetime import timedelta
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.coins import CoinWallet, CoinTransaction
+    from jkr_db.models.billing import UsageEvent
+
+    workspace_id, agent_id = workspace_and_agent
+    monkeypatch.setattr(conversation_engine, "enqueue", lambda *args, **kwargs: None)
+    async with workspace_scoped_session(workspace_id) as db:
+        agent = await db.get(Agent, agent_id)
+        agent.business_identity = "Fictional Fabric Store"
+        version = await db.get(AgentVersion, agent.published_version_id)
+        version.escalation_policy = {"business_profile": {"prices": "Cotton sample pack"}}
+        db.add(CoinWallet(workspace_id=workspace_id, balance_coins=300, trial_seconds_remaining=120))
+        await db.flush()
+        created = await conversation_engine.start_session(db, workspace_id=workspace_id, agent_id=agent_id)
+        call_id = created["call_id"]
+        assert agent.business_identity in created["greeting"]
+        assert "Dental" not in created["greeting"]
+    await asyncio.sleep(0.05)
+    async with workspace_scoped_session(workspace_id) as db:
+        reply = await conversation_engine.submit_user_turn(db, workspace_id=workspace_id, call_id=call_id, text="Prices?")
+        assert "Cotton sample pack" in reply.agent_turn.text
+        call = await db.get(CallSession, call_id)
+        call.answered_at = datetime.now(UTC) - timedelta(seconds=60)
+        await db.flush()
+        await conversation_engine.end_session(db, workspace_id=workspace_id, call_id=call_id)
+        assert call.duration_seconds >= 60
+        wallet = (await db.execute(select(CoinWallet).where(CoinWallet.workspace_id == workspace_id))).scalar_one()
+        assert (wallet.balance_coins, wallet.trial_seconds_remaining, wallet.total_spent_coins) == (300, 120, 0)
+        assert not (await db.execute(select(CoinTransaction).where(CoinTransaction.workspace_id == workspace_id))).scalars().all()
+        assert not (await db.execute(select(UsageEvent).where(UsageEvent.call_session_id == call_id))).scalars().all()
+        await db.delete(wallet)

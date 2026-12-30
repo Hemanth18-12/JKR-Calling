@@ -113,6 +113,7 @@ class TurnResult:
     reply_text: str
     force_close: bool
     had_speech: bool
+    timings: dict[str, int] | None = None
 
 
 async def synthesize_for_stream(
@@ -168,7 +169,7 @@ async def speak_turn_reply(
 
     `response_handle` is None under TTS_MODE=batch (or when no
     TTSStreamingSession exists for this call) — falls straight to the
-    original batch REST path, byte-identical to pre-P6 behavior.
+    original batch REST path when the configured policy allows it.
 
     `callback_fired` tells this function whether reply_text was already
     spoken via on_speakable_chunk during process_turn() (an LLM-streamed
@@ -185,6 +186,8 @@ async def speak_turn_reply(
             for chunk_text in chunk_text_for_tts(reply_text):
                 await response_handle.send_chunk(chunk_text)
         outcome = await response_handle.finish()
+        if getattr(response_handle, "superseded", False) is True:
+            return SpokenReplyOutcome(mark_name=None, fatal_failure=False)
         if not outcome.failed and outcome.bytes_sent > 0:
             return SpokenReplyOutcome(mark_name=outcome.final_mark_name, fatal_failure=False, first_audio_ms=outcome.first_audio_ms)
         if outcome.bytes_sent > 0:
@@ -199,7 +202,7 @@ async def speak_turn_reply(
             )
             return SpokenReplyOutcome(mark_name=outcome.final_mark_name, fatal_failure=False, first_audio_ms=outcome.first_audio_ms)
         log_event(
-            "tts_stream_failed_before_audio_falling_back_to_batch", call_session_id=session.call_session_id,
+            "tts_stream_failed_before_audio", call_session_id=session.call_session_id,
             response_id=outcome.response_id, reason="failed_or_empty_stream",
         )
         # The provider may continue generating an abandoned response.
@@ -214,17 +217,24 @@ async def speak_turn_reply(
             except Exception as exc:
                 log_event("tts_stream_close_failed", call_session_id=session.call_session_id,
                           error_type=type(exc).__name__)
-        if settings.tts_stream_failure_policy == "fail":
-            return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
-        # falls through to the batch path below — spec §71
+
+    # A failed initial handshake also leaves us without a response handle.
+    if settings.effective_tts_mode == "streaming" and settings.tts_stream_failure_policy == "fail":
+        log_event("tts_stream_batch_disabled", call_session_id=session.call_session_id)
+        return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
 
     from app.modules.live_call.transport.twilio_media_stream import (
         _send_pcm_reply,  # local import: avoids a circular import (twilio_media_stream.py imports this module)
     )
 
+    tts_start = time.monotonic()
     synthesized = await synthesize_for_stream(
         reply_text, language_code=language_code, settings=settings, speaker=speaker, pace=pace,
     )
+    stage = "tts_failed" if synthesized is None else "tts_synthesize"
+    if session.timing_turn == "greeting":
+        stage = "greeting_" + stage
+    session.record_timing(stage, (time.monotonic() - tts_start) * 1000)
     if synthesized is None:
         return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
     mark_name = await _send_pcm_reply(session, pcm16_bytes=synthesized[0], sample_rate=synthesized[1])
@@ -351,7 +361,7 @@ async def process_known_transcript_turn(
         _slot_available,
         _sarvam_language_code,
         _execute_tool_calls,
-        _tool_failure_reply,
+        _spoken_tool_reply,
         _persist_turn,
         _record_latency,
     )
@@ -397,7 +407,7 @@ async def process_known_transcript_turn(
     if result.state.get("language"):
         redis_state["language_profile"] = result.state["language"]
         redis_state["language_code"] = _sarvam_language_code(result.state["language"])
-    reply = _tool_failure_reply(redis_state.get("language_code", "en-IN")) if tool_failed else result.reply_text
+    reply = _spoken_tool_reply(result, tool_failed, redis_state.get("language_code", "en-IN"))
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})
     redis_state["recent_turns"].append({"speaker": "agent", "text": reply})
     redis_state["agent_turns"] = redis_state.get("agent_turns", 0) + 1
@@ -407,4 +417,4 @@ async def process_known_transcript_turn(
     if force_close:
         redis_state["pending_end_reason"] = _end_reason_for(result)
 
-    return TurnResult(reply_text=reply, force_close=force_close, had_speech=True)
+    return TurnResult(reply_text=reply, force_close=force_close, had_speech=True, timings=result.latency_ms)

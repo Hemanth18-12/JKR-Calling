@@ -113,3 +113,21 @@ async def twilio_status_webhook(
     signature = request.headers.get("X-Twilio-Signature")
     await service.handle_status_webhook(token=token, form=form, signature=signature, settings=settings, redis=get_redis())
     return Response(status_code=204)
+
+
+@router.post("/webhooks/twilio/inbound")
+async def twilio_inbound_webhook(request: Request, settings: Settings = Depends(get_settings)) -> Response:
+    from app.modules.live_call.inbound import answer
+
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    xml = await answer(settings=settings, form=form, redis=get_redis(), signature=request.headers.get("X-Twilio-Signature"))
+    return Response(content=xml, media_type="application/xml")
+
+
+@router.post("/webhooks/twilio/inbound/status")
+async def twilio_inbound_status(request: Request, settings: Settings = Depends(get_settings)) -> Response:
+    from app.modules.live_call.inbound import settle
+
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    await settle(settings=settings, form=form, signature=request.headers.get("X-Twilio-Signature"))
+    return Response(status_code=204)

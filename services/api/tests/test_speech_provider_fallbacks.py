@@ -169,3 +169,20 @@ async def test_audio_cache_write_failure_degrades_to_say(monkeypatch):
         "hello", language_code="en-IN", redis=None,
         settings=Settings(tts_provider="sarvam", sarvam_tts_api_key="test"),
     ) == ("say", "hello")
+
+
+async def test_failed_stream_setup_respects_no_batch_policy(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    batch = AsyncMock(return_value=None)
+    monkeypatch.setattr(transitional_bridge, "synthesize_for_stream", batch)
+    session = RealtimeMediaSession(call_session_id=uuid.uuid4(), workspace_id=uuid.uuid4(), twilio_call_sid="CA1")
+    settings = Settings(_env_file=None, twilio_voice_transport="media_stream", tts_mode="streaming",
+                        tts_stream_failure_policy="fail", sarvam_api_key="", sarvam_tts_api_key="", cartesia_api_key="")
+    await _connect_streaming_tts(session, language_code="en-IN", tts_speaker=None, tts_pace=1, settings=settings)
+    result = await transitional_bridge.speak_turn_reply(
+        reply_text="hello", session=session, language_code="en-IN", settings=settings,
+        speaker=None, response_handle=None, callback_fired=False,
+    )
+    assert result.fatal_failure
+    batch.assert_not_awaited()

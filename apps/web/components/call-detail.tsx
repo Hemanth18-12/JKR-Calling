@@ -158,10 +158,13 @@ export function CallDetail({ call, toolExecutions, workspaceId }: { call: CallDe
                 <CardTitle className="flex items-center gap-2 text-base"><Gauge className="h-4 w-4 text-primary" /> Backend timing</CardTitle>
                 <Badge variant="outline">{latency.kind}</Badge>
               </div>
-              <CardDescription>Average saved stage timings, not end-to-end phone latency.</CardDescription>
+              <CardDescription>Each average uses its own samples. Playback marks cannot verify what a caller heard.</CardDescription>
             </CardHeader>
             <CardContent>
-              <Metric label="Audio retrieval" value={latency.fetch} />
+              {latency.greeting !== null && <Metric label="Answer webhook to greeting" value={latency.greeting} />}
+              {latency.onset !== null && <Metric label="Speech end to first media" value={latency.onset} />}
+              {latency.media !== null && <Metric label="Committed turn to first media" value={latency.media} />}
+              {(!call.voice_timings?.length || latency.fetch !== null) && <Metric label="Audio retrieval" value={latency.fetch} />}
               <Metric label="Speech recognition" value={latency.stt} />
               {latency.endpoint !== null && <Metric label="Speech end to endpoint" value={latency.endpoint} />}
               {latency.streamFinalize !== null && <Metric label="Streaming STT finalization" value={latency.streamFinalize} />}
@@ -170,6 +173,27 @@ export function CallDetail({ call, toolExecutions, workspaceId }: { call: CallDe
               <Metric label="Speech synthesis" value={latency.tts} />
               {latency.firstAudio !== null && <Metric label="Streaming first audio" value={latency.firstAudio} />}
               <Metric label="Backend turn total" value={latency.total} />
+              {!!call.voice_timings?.length && <details className="col-span-full min-w-0">
+                <summary className="cursor-pointer text-sm font-medium">Voice settings and turn timings</summary>
+                <dl className="my-3 grid gap-1 text-xs">
+                  {Object.entries(call.voice_timings[0]?.config ?? {}).map(([key, value]) => (
+                    <div className="flex justify-between gap-3" key={key}>
+                      <dt className="capitalize">{key.replaceAll("_", " ")}</dt><dd className="break-all">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {call.voice_timings.map(({ turn, stages }, index) => (
+                  <details key={index} className="border-t py-2 text-xs">
+                    <summary className="cursor-pointer capitalize">{turn}</summary>
+                    {Object.entries(stages).map(([key, values]) => (
+                      <div className="mt-1 flex justify-between gap-2" key={key}>
+                        <span className="capitalize">{key.replaceAll("_", " ")}</span>
+                        <span className="tabular-nums">{values.join(", ")} ms</span>
+                      </div>
+                    ))}
+                  </details>
+                ))}
+              </details>}
             </CardContent>
           </Card>
           <Card>
