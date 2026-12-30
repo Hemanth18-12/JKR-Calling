@@ -175,11 +175,16 @@ async def health() -> dict:
         "status": "ok",
         "env": settings.app_env,
         "git_commit": os.getenv("RENDER_GIT_COMMIT"),
-        "voice_pipeline_revision": "provider-recovery-v2",
+        "voice_pipeline_revision": "business-v3",
         "voice_transport": settings.twilio_voice_transport,
         "configured_tts_provider": settings.tts_provider,
         "email_provider": provider,
-        "brevo_sender": os.getenv("BREVO_SENDER_EMAIL", "default"),
+        "effective_stt_mode": settings.effective_stt_mode,
+        "effective_tts_mode": settings.effective_tts_mode,
+        "effective_turn_detection_mode": settings.effective_turn_detection_mode,
+        "effective_barge_in_enabled": settings.effective_barge_in_enabled,
+        "greeting_cache_enabled": settings.voice_greeting_cache_enabled,
+        "short_turns_enabled": settings.voice_short_turns_enabled,
         "event_loop_lag_ms": event_loop_lag_monitor.current_lag_ms,
         "event_loop_max_lag_ms": event_loop_lag_monitor.max_lag_ms,
     }
@@ -190,10 +195,9 @@ async def health() -> dict:
 async def health_db() -> JSONResponse:
     """Dedicated database health check for monitoring only (not keep-alive)."""
     import time
-    from jkr_db.session import get_database_info, get_database_pool_stats, get_engine
+    from jkr_db.session import get_database_pool_stats, get_engine
     from sqlalchemy import text
 
-    info = get_database_info()
     pool_stats = get_database_pool_stats()
     start_time = time.perf_counter()
 
@@ -209,8 +213,6 @@ async def health_db() -> JSONResponse:
                 "status": "healthy",
                 "database": {
                     "connected": True,
-                    "host": info.get("host", "unknown"),
-                    "name": info.get("database", "unknown"),
                     "latency_ms": latency_ms,
                 },
                 "pool": pool_stats,
@@ -224,10 +226,8 @@ async def health_db() -> JSONResponse:
                 "status": "unhealthy",
                 "database": {
                     "connected": False,
-                    "host": info.get("host", "unknown"),
-                    "name": info.get("database", "unknown"),
                     "latency_ms": latency_ms,
-                    "error": f"{type(exc).__name__}: {str(exc)}",
+                    "error": type(exc).__name__,
                 },
                 "pool": pool_stats,
             },

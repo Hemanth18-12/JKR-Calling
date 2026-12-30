@@ -169,7 +169,7 @@ async def speak_turn_reply(
 
     `response_handle` is None under TTS_MODE=batch (or when no
     TTSStreamingSession exists for this call) — falls straight to the
-    original batch REST path, byte-identical to pre-P6 behavior.
+    original batch REST path when the configured policy allows it.
 
     `callback_fired` tells this function whether reply_text was already
     spoken via on_speakable_chunk during process_turn() (an LLM-streamed
@@ -202,7 +202,7 @@ async def speak_turn_reply(
             )
             return SpokenReplyOutcome(mark_name=outcome.final_mark_name, fatal_failure=False, first_audio_ms=outcome.first_audio_ms)
         log_event(
-            "tts_stream_failed_before_audio_falling_back_to_batch", call_session_id=session.call_session_id,
+            "tts_stream_failed_before_audio", call_session_id=session.call_session_id,
             response_id=outcome.response_id, reason="failed_or_empty_stream",
         )
         # The provider may continue generating an abandoned response.
@@ -217,9 +217,11 @@ async def speak_turn_reply(
             except Exception as exc:
                 log_event("tts_stream_close_failed", call_session_id=session.call_session_id,
                           error_type=type(exc).__name__)
-        if settings.tts_stream_failure_policy == "fail":
-            return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
-        # falls through to the batch path below — spec §71
+
+    # A failed initial handshake also leaves us without a response handle.
+    if settings.effective_tts_mode == "streaming" and settings.tts_stream_failure_policy == "fail":
+        log_event("tts_stream_batch_disabled", call_session_id=session.call_session_id)
+        return SpokenReplyOutcome(mark_name=None, fatal_failure=True)
 
     from app.modules.live_call.transport.twilio_media_stream import (
         _send_pcm_reply,  # local import: avoids a circular import (twilio_media_stream.py imports this module)

@@ -199,10 +199,8 @@ async def _connect_streaming_tts(
     after Media Streams itself starts, before the greeting is even
     synthesized) so the first REAL turn's SpeakableChunk never pays
     WebSocket handshake latency. Any failure here just leaves
-    session.tts_streaming_session as None — the call falls back to batch
-    TTS for its entire duration rather than failing call setup over a
-    provider hiccup, same posture as every other optional-enhancement
-    connect failure in this codebase (e.g. mid-call VAD).
+    session.tts_streaming_session as None. The reply bridge enforces
+    TTS_STREAM_FAILURE_POLICY before any batch request.
 
     P7 — also creates the call's RealtimePipelineCoordinator, always
     alongside TTSStreamingSession, never on its own (spec §92-94: every
