@@ -477,3 +477,51 @@ async def test_changed_slot_revokes_stale_messages_and_rechecks_expected_time(mo
         assert await claim(ws) is None
     finally:
         await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_map_request_uses_approved_branch_once_with_service_consent(monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from app.modules.operations import whatsapp
+    from app.config import Settings
+    from jkr_db.models.agents import ToolDefinition
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.contacts import Contact, ConsentEvent
+    from jkr_db.models.tools import FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    send = AsyncMock(return_value=("submitted", "SMlocal", None))
+    monkeypatch.setattr("jkr_db.tools_engine._dispatch_twilio_message", send)
+    monkeypatch.setenv("TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN", "HX" + "2" * 32)
+    monkeypatch.setattr(whatsapp, "status_url", lambda *a: "https://example.invalid/callback")
+    try:
+        async with workspace_scoped_session(ws) as db:
+            call = await db.get(CallSession, seeded["call_session"].id)
+            call.state = {"business_profile": {"branches": [
+                {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"},
+            ]}}
+            contact = await db.get(Contact, call.contact_id)
+            contact.consent_status = "granted"
+            db.add(ConsentEvent(workspace_id=ws, contact_id=contact.id, source="whatsapp_opt_in", purpose="service",
+                                granted_at=datetime.now(UTC) - timedelta(minutes=1)))
+            db.add(ToolDefinition(workspace_id=ws, name="send_whatsapp", description="WhatsApp",
+                                  required_permission="contacts:edit", is_enabled=True))
+            await db.flush()
+            for branch in ("missing", "East", "East"):
+                await whatsapp.queue_map(db, call, branch)
+            send.assert_not_awaited()
+        task_id = await whatsapp.claim(ws)
+        assert task_id and await whatsapp.claim(ws) is None
+        for _ in range(2):
+            await whatsapp.submit(Settings(_env_file=None), ws, task_id)
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["content_variables"]["3"] == "https://maps.app.goo.gl/test"
+        assert send.await_args.kwargs["require_template"]
+        async with workspace_scoped_session(ws) as db:
+            task = await db.get(FollowUpTask, task_id)
+            assert task.payload["delivery_status"] == "submitted"
+    finally:
+        await _cleanup(ws)

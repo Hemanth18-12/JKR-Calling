@@ -145,3 +145,15 @@ async def test_callback_window_never_replaces_a_pending_slot(utterance, enabled)
 def test_callback_parser_rejects_negation_and_forwarding(text):
     from jkr_conversation.policy import requests_callback
     assert not requests_callback(text)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Where is your office?", None), ("Send me the location on WhatsApp", "East"),
+    ("Do not send a location on WhatsApp", None), ("Send him the WhatsApp location", None),
+    ("WhatsApp లో location పంపండి", "East"), ("WhatsApp पर लोकेशन भेजिए", "East"),
+])
+async def test_map_request_requires_explicit_channel_and_action(text, expected):
+    state = conversation({"branches": [{"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"}]})
+    result = await turn(state, text)
+    assert result.state.get("requested_map_branch") == expected
+    assert "goo.gl" not in result.reply_text

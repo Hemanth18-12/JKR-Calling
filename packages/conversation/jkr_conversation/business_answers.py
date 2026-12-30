@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from jkr_conversation.language import get_language_profile
 
 _TOPICS = {
-    "location": r"\b(?:address|location|directions|nearest branch|where (?:are you|is your|is the)|where.*located|where.*branch)\b|చిరునామా|ఎక్కడ|పక్కన|ఎక్క‌డ|पता कहाँ|कहाँ|कहां|पता बत|address kya|ekkada",
+    "location": r"\b(?:address|location|directions|map|maps|nearest branch|where (?:are you|is your|is the)|where.*located|where.*branch)\b|చిరునామా|లొకేషన్|ఎక్కడ|పక్కన|ఎక్క‌డ|लोकेशन|पता कहाँ|कहाँ|कहां|पता बत|address kya|ekkada",
     "offer": r"\b(?:discounts?|offers?|deals?|coupons?)\b|రాయితీ|ఆఫర్|డిస్కౌంట్|छूट|ऑफ़र|ऑफर|डिस्काउंट",
     "hours": r"\b(?:opening hours|working hours|business hours|hours|timings?|when do you open|when do you close|what time do you (?:open|close))\b|పని వేళలు|ఎప్పుడు తెరుస్తారు|సమయాలు|कब खुल|कब बंद|खुलने का समय",
     "prices": r"\b(?:fees?|costs?|charges?|prices?|pricing|how much)\b|ధర|ఎంత ఖర్చు|ఫీజు|రుసుము|कीमत|शुल्क|फीस|कितना खर्च",
@@ -142,3 +142,17 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
     if not value:
         return unknown if topic == "offer" else None  # let normal document retrieval try
     return BusinessAnswer(topic, _FACT[language].format(value=value), source)
+
+
+def requests_map(text: str) -> bool:
+    """Only a direct request naming both the channel and the item qualifies."""
+    text = text.casefold().strip(" .?!")
+    if re.search(r"\b(?:not|never|no|don.t|stop|cancel|dont)\b|వద్ద|కాదు|అక్కర్లేదు|పంపక|मत|नहीं|नही", text):
+        return False
+    if re.search(r"\d|\b(?:him|her|them|their|friend|someone|instead|later|if|another)\b", text):
+        return False
+    return bool(
+        re.search(r"whats[ -]?app|వాట్సా|व्हाट्स", text)
+        and re.search(r"\b(?:location|address|maps?|directions)\b|చిరునామా|లొకేషన్|पता|लोकेशन", text)
+        and re.search(r"^(?:(?:can|could|would) you |please )?(?:send|share)\b|పంపండి|పంపించండి|भेजिए|भेज दो|भेजें", text)
+    )

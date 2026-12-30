@@ -815,6 +815,11 @@ async def _execute_tool_calls(
     call_session: CallSession | None, result: ConversationTurnResult,
 ) -> bool:
     """Require an actual booking receipt before speaking a success reply."""
+    requested_branch = result.state.pop("requested_map_branch", None)
+    if (requested_branch and call_session and not call_session.is_mock and call_session.contact_id
+            and not result.tool_calls_requested):
+        from app.modules.operations.whatsapp import queue_map
+        await queue_map(db, call_session, requested_branch)
     any_real_tool_failed = False
     for tool_call in result.tool_calls_requested:
         try:

@@ -135,6 +135,23 @@ async def execute_tool(
     matching `seed_default_agent_tools`'s all-on default."""
     if tool_name in {"book_appointment", "reschedule_appointment", "cancel_appointment"}:
         await lock_calendar(db, workspace_id)
+    if tool_name == "send_whatsapp" and tool_input.get("map_task"):
+        try:
+            map_id = uuid.UUID(str(tool_input["map_task"]))
+        except ValueError as exc:
+            raise ToolInputError("Invalid map request") from exc
+        if not call_session_id or not agent_version_id or tool_input.get("appointment_id"):
+            raise ToolInputError("Invalid map request")
+        task = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.id == map_id, FollowUpTask.workspace_id == workspace_id,
+            FollowUpTask.contact_id == contact_id, FollowUpTask.call_session_id == call_session_id,
+            FollowUpTask.channel == "whatsapp",
+        ).with_for_update())
+        if (not task or task.payload.get("outcome_category") != "requested_map"
+                or task.payload.get("delivery_status") != "sending"):
+            raise ToolInputError("No active map request")
+        idempotency_key = f"map-{map_id}"
+        tool_input = {"map_task": str(map_id), "branch": task.payload.get("branch"), "callback_url": tool_input.get("callback_url")}
     if tool_name == "send_whatsapp" and tool_input.get("appointment_id"):
         appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=str(tool_input["appointment_id"]))
         if appointment.contact_id != contact_id or appointment.call_session_id != call_session_id:
@@ -248,6 +265,14 @@ async def _dispatch(
             ))).scalar_one_or_none()
             if session is None or session.contact_id != contact_id:
                 raise ToolInputError("Message contact must match the current workspace call")
+            if tool_input.get("map_task"):
+                if session.is_mock:
+                    raise ToolInputError("Cannot send a real location from a simulation")
+                choices = (session.state.get("business_profile") or {}).get("branches", [])
+                selected = [b for b in choices if b.get("name") == tool_input.get("branch")]
+                if len(selected) != 1 or not selected[0].get("maps_url"):
+                    raise ToolInputError("No approved location")
+                tool_input = {**tool_input, "location": selected[0]}
             if session.is_mock:
                 tool_input = {**tool_input, "simulate": True}
         return await _run_send_message(db, channel="whatsapp" if tool_name == "send_whatsapp" else "sms", workspace_id=workspace_id, contact_id=contact_id, tool_input=tool_input)
@@ -669,6 +694,8 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
     appointment_id = tool_input.get("appointment_id") if channel == "whatsapp" else None
     if channel == "whatsapp":
         purposes = ("appointment_reminder", "transactional", "service") if appointment_id else ("marketing",)
+        if tool_input.get("map_task"):
+            purposes = ("service",)
         consent = await db.execute(select(ConsentEvent.id).where(
             ConsentEvent.workspace_id == workspace_id,
             ConsentEvent.contact_id == contact_id,
@@ -700,14 +727,23 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         content_sid = confirmation["content_sid"]
         content_variables = confirmation["content_variables"]
 
-    if appointment_id and not tool_input.get("simulate") and not tool_input.get("callback_url"):
+    if tool_input.get("map_task"):
+        site = tool_input["location"]
+        lang = (contact.preferred_language or "en").split("-")[0].upper()
+        if lang not in {"HI", "TE", "EN"}:
+            lang = "EN"
+        content_sid = os.getenv(f"TWILIO_WHATSAPP_LOCATION_CONTENT_SID_{lang}") or os.getenv("TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN")
+        content_variables = {str(i): " ".join(site[key].split()) for i, key in enumerate(("name", "address", "maps_url"), 1)}
+        body = " · ".join(content_variables.values())
+    templated = bool(appointment_id or tool_input.get("map_task"))
+    if templated and not tool_input.get("simulate") and not tool_input.get("callback_url"):
         return {"status": "failed", "error": "Appointment confirmation requires a delivery callback"}
     msg_status, provider_msg_id, error_detail = await _dispatch_twilio_message(
         channel=channel, to_e164=contact.phone_e164, body=body,
         media_url=tool_input.get("media_url"),
         content_sid=content_sid, content_variables=content_variables,
-        require_template=bool(appointment_id), simulate=tool_input.get("simulate") is True,
-        callback_url=tool_input.get("callback_url") if appointment_id else None,
+        require_template=templated, simulate=tool_input.get("simulate") is True,
+        callback_url=tool_input.get("callback_url") if templated else None,
     )
     message = Message(
         workspace_id=workspace_id,

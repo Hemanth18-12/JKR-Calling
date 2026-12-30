@@ -596,6 +596,10 @@ async def process_turn(
         new_state["pending_confirmation"] = None
 
     t0 = time.perf_counter()
+    new_state.pop("requested_map_branch", None)
+    if (business_answer and business_answer.source == "branches.address"
+            and business_answers.requests_map(customer_utterance) and live):
+        new_state["requested_map_branch"] = new_state.get("selected_branch")
     raw_reply = business_answer.text if business_answer else await prompt_builder.generate(
         decision=decision, extraction=extraction, state=new_state, rag_chunks=rag_chunks,
         conversation_policy=conversation_policy, business_identity=business_identity,
