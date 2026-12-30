@@ -163,7 +163,9 @@ export function CallDetail({ call, toolExecutions, workspaceId }: { call: CallDe
             <CardContent>
               <Metric label="Audio retrieval" value={latency.fetch} />
               <Metric label="Speech recognition" value={latency.stt} />
+              {latency.endpoint !== null && <Metric label="Speech end to endpoint" value={latency.endpoint} />}
               {latency.streamFinalize !== null && <Metric label="Streaming STT finalization" value={latency.streamFinalize} />}
+              {latency.firstToken !== null && <Metric label="First reply token" value={latency.firstToken} />}
               <Metric label="Reply generation" value={latency.llm} />
               <Metric label="Speech synthesis" value={latency.tts} />
               {latency.firstAudio !== null && <Metric label="Streaming first audio" value={latency.firstAudio} />}

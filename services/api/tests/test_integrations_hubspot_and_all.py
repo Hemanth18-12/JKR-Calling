@@ -25,7 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB, ARRAY
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.integrations import Integration, IntegrationCredential, WebhookEndpoint, WebhookDelivery
 from jkr_db.models.contacts import Contact
-from jkr_db.models.tools import Appointment
+from jkr_db.models.tools import Appointment, FollowUpTask
 
 # SQLite list serializer for PostgreSQL ARRAY column
 sqlite3.register_adapter(list, json.dumps)
@@ -60,6 +60,7 @@ async def memory_db():
                 WebhookDelivery.__table__,
                 Contact.__table__,
                 Appointment.__table__,
+                FollowUpTask.__table__,
             ],
         )
     session_factory = async_sessionmaker(engine, expire_on_commit=False)

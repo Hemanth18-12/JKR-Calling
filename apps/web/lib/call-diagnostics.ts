@@ -67,6 +67,8 @@ export function summarizeLatency(metrics: CallDetail["latency_metrics"] = []) {
   return {
     kind: live.length ? "Measured backend" : simulated.length ? "Simulated" : "Not measured",
     stt: mean(s => s === "stt_transcribe"),
+    endpoint: mean(s => s === "speech_end_to_commit"),
+    firstToken: mean(s => s === "llm_ttft"),
     streamFinalize: mean(s => s === "stt_stream_finalize"),
     llm: mean(s => s === "engine_generation"),
     tts: mean(s => s === "tts_synthesize"),

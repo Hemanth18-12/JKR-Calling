@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from jkr_conversation.engine import process_turn
+from jkr_conversation.language import get_language_profile
 from jkr_conversation.schemas import ConversationPolicySnapshot
 from jkr_conversation.state import new_conversation_state
 from jkr_db.models.agents import Agent, AgentVersion, ConversationPolicy, VoicePersona
@@ -20,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
+from app.modules.live_call.audio_quality import support_opening
 from app.modules.live_call.service import (
     _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _tool_failure_reply,
 )
@@ -73,6 +75,12 @@ class WidgetMessageResponse(BaseModel):
     tools_executed: list[str] = []
 
 
+def _widget_greeting(agent: Agent, version: AgentVersion | None, business: str, profile: str) -> str:
+    if version and version.greeting_text and profile == agent.primary_language:
+        return version.greeting_text.replace("{business}", business).replace("{business_identity}", business).strip()
+    return support_opening(business, profile)
+
+
 @router.get("/config/{agent_id}", response_model=WidgetConfigResponse)
 async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
     """Public endpoint to fetch widget configuration for embedding on any site."""
@@ -88,16 +96,15 @@ async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
             vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
             version = vres.scalar_one_or_none()
 
-        biz_name = (agent.business_identity or "").strip() or "Aaha Dental Care"
-        greeting = (version.greeting_text if version else "నమస్కారం! నేను ఏఐ అసిస్టెంట్‌ని. మీకు ఎలా సహాయపడగలను?")
-        greeting = greeting.replace("{business}", biz_name).replace("{business_identity}", biz_name)
+        biz_name = (agent.business_identity or "").strip() or agent.name
+        greeting = _widget_greeting(agent, version, biz_name, agent.primary_language or "te-IN")
 
         return WidgetConfigResponse(
             agent_id=str(agent.id),
             name=agent.name,
             business_identity=biz_name,
             primary_language=agent.primary_language or "te-IN",
-            supported_languages=["te-IN", "hi-IN", "en-IN"],
+            supported_languages=["te-IN", "te-en-IN", "hi-IN", "hi-en-IN", "en-IN"],
             greeting_text=greeting,
             primary_objective=version.primary_objective if version else "book_appointment",
             theme_color="#4f46e5",
@@ -125,10 +132,8 @@ async def start_widget_session(
         vres = await session.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
         version = vres.scalar_one_or_none()
 
-    from jkr_conversation.language import get_language_profile
-    profile = get_language_profile(payload.language or agent.primary_language).code
-    language_code = _sarvam_language_code(profile)
-    biz_name = (agent.business_identity or "").strip() or "Aaha Dental Care"
+    profile = get_language_profile(payload.language or agent.primary_language or "te-IN").code
+    biz_name = (agent.business_identity or "").strip() or agent.name
 
     conversation_state = new_conversation_state(
         objective=version.primary_objective if version else "book_appointment",
@@ -140,8 +145,7 @@ async def start_widget_session(
     conversation_state["customer_name"] = payload.visitor_name or "Website Visitor"
     conversation_state["customer_phone"] = payload.visitor_phone
 
-    greeting_text = (version.greeting_text if version else "నమస్కారం! నేను ఆహా డెంటల్ కేర్ నుండి ఏఐ అసిస్టెంట్‌ని. మీకు ఎలా సహాయపడగలను?")
-    greeting_text = greeting_text.replace("{business}", biz_name).replace("{business_identity}", biz_name).strip()
+    greeting_text = _widget_greeting(agent, version, biz_name, profile)
 
     async with workspace_scoped_session(workspace_id) as write_db:
         allowed, _, reason = await check_call_allowed(write_db, workspace_id=workspace_id)
@@ -176,7 +180,7 @@ async def start_widget_session(
             agent_version_id=version.id if version else None,
             contact_id=contact_id,
             idempotency_key=f"widget-{uuid.uuid4()}",
-            language=language_code,
+            language=profile,
             state=conversation_state,
             started_at=datetime.now(UTC),
             answered_at=None,
@@ -196,7 +200,7 @@ async def start_widget_session(
                 sequence_index=0,
                 speaker="agent",
                 text=greeting_text,
-                language=language_code,
+                language=profile,
                 is_interrupted=False,
                 started_at=datetime.now(UTC),
                 ended_at=datetime.now(UTC),
@@ -217,7 +221,7 @@ async def start_widget_session(
         agent_name=agent.name,
         business_identity=biz_name,
         greeting=greeting_text,
-        language=language_code,
+        language=profile,
         theme_color="#4f46e5",
     )
 
@@ -315,7 +319,7 @@ async def send_widget_message(
             customer_utterance=payload.message,
             conversation_policy=policy_snapshot,
             agent_id=agent_id,
-            business_identity=state.get("business_identity", "Aaha Dental Care"),
+            business_identity=state.get("business_identity", ""),
             recent_turns=recent_turns,
             engine_mode=settings.conversation_engine_mode,
             response_mode=settings.llm_response_mode,
@@ -357,7 +361,7 @@ async def send_widget_message(
     try:
         kind, play_target = await _speak(
             reply_text,
-            language_code=call_sess.language or "te-IN",
+            language_code=_sarvam_language_code(call_sess.language or "te-IN"),
             settings=settings,
             redis=get_redis(),
             speaker="kavitha" if "te" in (call_sess.language or "") else "shubh",

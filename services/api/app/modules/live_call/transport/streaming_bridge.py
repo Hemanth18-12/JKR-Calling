@@ -605,6 +605,10 @@ async def _commit_turn_to_engine(
     # separate database connection on each partial/final event.
     metrics, turn_state.pending_metrics = turn_state.pending_metrics, []
     session.reply_started_at = time.monotonic()
+    if committed.speech_ended_at is not None:
+        metrics.append(("speech_end_to_commit", max(0, int(
+            (committed.committed_at - committed.speech_ended_at) * 1000
+        ))))
     if turn_state.final_at is not None:
         metrics.append(("stt_final_to_commit", int((session.reply_started_at - turn_state.final_at) * 1000)))
         log_event("turn_endpoint", call_session_id=call_session_id,

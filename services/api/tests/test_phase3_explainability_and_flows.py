@@ -11,14 +11,15 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.modules.coins import service as coin_service
-from app.modules.operations import service as ops_service
+from app.modules.operations import service as ops_service, whatsapp
 from app.modules.widget.router import CheckInstallRequest, check_widget_installed
 from jkr_conversation.engine import process_turn
 from jkr_conversation.policy import detect_human_handoff
@@ -53,6 +54,10 @@ def compile_array_sqlite(type_, compiler, **kw):
 async def memory_db():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
+        # Single-connection SQLite fixtures have no competing writers.
+        # Real advisory lock behavior is exercised on PostgreSQL.
+        raw = await conn.get_raw_connection()
+        await raw.driver_connection.create_function("pg_advisory_xact_lock", 1, lambda key: None)
         await conn.run_sync(
             Workspace.metadata.create_all,
             tables=[
@@ -313,8 +318,24 @@ async def test_human_handoff_escalation_lifecycle(memory_db: AsyncSession, setup
     assert resolved.resolved_at is not None
 
 
+async def _process_queued_confirmation(db, workspace_id, monkeypatch):
+    @asynccontextmanager
+    async def session(scope):
+        assert scope == workspace_id
+        yield db
+        await db.flush()
+
+    monkeypatch.setattr(whatsapp, "workspace_scoped_session", session)
+    settings = Settings(_env_file=None, public_webhook_base_url="https://example.invalid")
+    task_id = await whatsapp.claim(workspace_id)
+    assert task_id is not None
+    await whatsapp.submit(settings, workspace_id, task_id)
+    await whatsapp.submit(settings, workspace_id, task_id)
+    assert await whatsapp.claim(workspace_id) is None
+
+
 @pytest.mark.asyncio
-async def test_appointment_booking_and_follow_up_lifecycle(memory_db: AsyncSession, setup_workspace):
+async def test_appointment_booking_and_follow_up_lifecycle(memory_db: AsyncSession, setup_workspace, monkeypatch):
     """Test 4: Appointment booked -> FollowUpTask created with WhatsApp confirmation & calendar links."""
     ws, agent, _ = setup_workspace
 
@@ -353,9 +374,12 @@ async def test_appointment_booking_and_follow_up_lifecycle(memory_db: AsyncSessi
     fu = follow_ups[0]
     assert fu["channel"] == "whatsapp"
     assert fu["contact_name"] == "Rajesh Kumar"
+    assert fu["payload"]["delivery_status"] == "queued"
+    await _process_queued_confirmation(memory_db, ws.id, monkeypatch)
+    fu = (await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None))[0]
     assert fu["status"] == "failed"
     assert fu["payload"]["appointment_id"] == str(apt["id"])
-    assert "ToolDefinition" in fu["payload"]["error"]
+    assert fu["payload"]["error"] == "Notification could not be submitted"
 
     completed = await ops_service.complete_follow_up(memory_db, workspace_id=ws.id, task_id=fu["id"])
     assert completed.status == "completed"
@@ -379,6 +403,8 @@ async def test_manual_appointment_new_contact_does_not_grant_opt_in(memory_db, s
     )
     contact = (await memory_db.execute(select(Contact).where(Contact.id == apt["contact_id"]))).scalar_one()
     assert contact.consent_status == "none"
+    sender.assert_not_awaited()
+    await _process_queued_confirmation(memory_db, ws.id, monkeypatch)
     followups = await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None)
     assert followups[0]["status"] == "failed"
     sender.assert_not_awaited()
@@ -406,6 +432,8 @@ async def test_manual_appointment_with_opt_in_records_submitted_not_delivered(me
         memory_db, workspace_id=ws.id, contact_id=contact.id,
         scheduled_for=datetime.now(UTC) + timedelta(days=1), location="Office",
     )
+    sender.assert_not_awaited()
+    await _process_queued_confirmation(memory_db, ws.id, monkeypatch)
     followups = await ops_service.list_follow_ups(memory_db, workspace_id=ws.id, status_filter=None)
     assert followups[0]["payload"]["appointment_id"] == str(apt["id"])
     assert followups[0]["status"] == "pending"
