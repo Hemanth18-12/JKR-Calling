@@ -2,6 +2,14 @@
 
 Branch `phase/jkr-business-intelligence-v3` builds on `ea95100` and includes the prior local booking work. [Draft PR #28](https://github.com/Hemanth18-12/JKR-Calling/pull/28) targets main. No merge, production release, live call, paid inference, real message, payment, number purchase or Play publication was performed. GitHub ran the configured Vercel preview. This is a partial implementation awaiting field verification.
 
+## PR #28 release audit
+
+- **1c9cf33** locks the Render build, restores the missing MinIO dependency tree, removes live-by-default dialing and rejects wildcard or malformed test destinations. The startup shell removes migration URL overrides before launching the API. **67a1f8c** enforces the no-batch policy after a failed TTS handshake, reports effective voice modes, removes sender and database details from health responses and repairs the stale intelligence test import.
+- **Local release rehearsal** used a separate source snapshot, Python 3.12.16 (Blueprint pins 3.12.8), isolated PostgreSQL, pgvector 0.8.1 and Redis. An offline dependency sync initially lacked cached packages. Normal dependency installation and locked sync passed. Migrated from empty to 8d1c295e742b, then startup applied 0ba34bc791d1. Restart, API /health, /health/db and bundled worker /health passed on loopback. jkr_app had neither superuser nor BYPASSRLS and both widget tables forced RLS. After shutdown, downgrade to 8d1c295e742b and upgrade to head passed on the disposable database. Hosted Render and real data recovery remain unverified.
+- **Local tests** passed 1,119 API/package/integration tests with 7 warnings, 25 voice, 18 campaign, 11 intelligence and 29 web tests. Intelligence initially failed collection because the shared helpers moved to jkr_db.pipeline. Two additional warm/cold mock WebSocket runs passed with the optional Silero environment. Offline Silero detected quiet speech across all five sample profiles and short yes/no, rejecting the noise and silence fixtures. The stock build lacks the optional model and runtime. No live latency result was obtained.
+- **Mock providers** covered business profile validation, appointment receipt and collisions, consented one-time WhatsApp branch map, signed inbound routing, cached greetings and speech recovery. Carrier routing, template approval, delivery receipts, provider quality and handset latency remain unverified.
+- **Artifacts** passed the local Vercel-configured Next production build, Android debug APK build and signature verification, release AAB build and archive integrity, and Android lint with two warnings (Gradle version and resource qualifier). No connected Android device was available for installation. No deployment, merge, live calls, messages or paid API usage. See [staging settings and rollback](docs/DEPLOYMENT_CHECKLIST.md) and [acceptance](docs/MANUAL_ACCEPTANCE_TESTS.md).
+
 ## Completed milestones
 
 | Commits | Changes |
@@ -14,7 +22,7 @@ Branch `phase/jkr-business-intelligence-v3` builds on `ea95100` and includes the
 | 2bda7a9, cdfd86f, 22e380b | Owner rescheduling, scheduled reminders, consented booking updates and requested branch maps, optional post-commit Calendar and Sheets export. |
 | a30cd18 | Android 1.1.0 review build, release and device verification guidance. |
 
-## Verification
+## Earlier verification
 
 - Final `python -m pytest -q packages tests services/api/tests` completed **1,112 passed, 0 failed, 7 warnings** in 23.02 seconds. Local PostgreSQL 16, pgvector 0.8.1 and Redis were isolated. The runtime role jkr_app had neither superuser nor bypass-RLS. Alembic upgraded from 8d1c295e742b to 0ba34bc791d1 with a separate migration connection. Coverage includes five profiles, receipt and slot conflicts, interruptions, signed inbound routing, restricted widget access, local mock delivery, deferred export and wallet safeguards.
 - Separate workers passed **25 voice** and **18 campaign** tests. Web Node passed **29**. TypeScript and Next production build passed. ESLint reported **13 warnings** for image elements and hook dependencies. On a30cd18 all eleven PR checks passed including Vercel preview.

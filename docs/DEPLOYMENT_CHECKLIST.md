@@ -1,5 +1,41 @@
 # Staging, rollback and release gates
 
+## Render staging settings for PR #28
+
+Use a separate service, empty queues, isolated Redis and a disposable PostgreSQL database. The following values describe the locally checked configuration. Compare against the Render dashboard manually. Existing services can retain old variables and custom start commands. Keep provider credentials absent on offline staging and block external provider traffic. Disable real Firebase, email, payment and Google integrations for fixture tests. The live call switch alone does not guard every provider endpoint.
+
+```dotenv
+APP_ENV=production
+ENABLE_LIVE_CALLS=false
+AUTHORIZED_TEST_NUMBERS=
+TWILIO_INBOUND_ROUTES=[]
+APPOINTMENT_WHATSAPP_ENABLED=false
+APPOINTMENT_REMINDERS_ENABLED=false
+DEFER_CALL_CALENDAR_SYNC=false
+TWILIO_VOICE_TRANSPORT=media_stream
+STT_MODE=streaming
+STT_STREAM_FAILURE_POLICY=batch_next_turn
+TTS_PROVIDER=sarvam
+TTS_MODE=streaming
+TTS_STREAM_FAILURE_POLICY=batch_fallback
+LLM_RESPONSE_MODE=streaming
+TURN_DETECTION_MODE=hybrid
+LOCAL_VAD_ENABLED=true
+BARGE_IN_ENABLED=true
+SARVAM_REALTIME_V4_ENABLED=true
+CONVERSATION_ENGINE_MODE=fast
+VOICE_SHORT_TURNS_ENABLED=true
+VOICE_GREETING_CACHE_ENABLED=true
+GROQ_STT_FALLBACK_ENABLED=false
+GROQ_STREAMING_LLM_ENABLED=false
+```
+
+- Use `DATABASE_URL=postgresql+asyncpg://jkr_app:<encoded-password>@<host>:5432/<database>` and `MIGRATIONS_DATABASE_URL_SYNC=postgresql+psycopg://<migration-owner>:<encoded-password>@<host>:5432/<database>` with the appropriate TLS settings. Remove stale DATABASE_URL_SYNC. Use the same physical database. The Blueprint unsets both migration overrides before starting Uvicorn. Prefer a separate migration job with the owner secret scoped only to that job where supported.
+- Set REDIS_URL to the isolated internal connection string. Set API_BASE_URL and PUBLIC_WEBHOOK_BASE_URL to the same staging HTTPS API origin, APP_BASE_URL to the staging web origin and VOICE_WORKER_BASE_URL to http://127.0.0.1:8100 for the bundled worker. Use independent SESSION_SECRET, CSRF_SECRET and CREDENTIALS_ENCRYPTION_KEY for a new environment. Preserve existing keys when updating a service.
+- Leave SILERO_ONNX_PATH unset on the stock build. LOCAL_VAD_ENABLED alone uses energy detection. Evaluate provider fallback costs before enabling live traffic. Use TTS_STREAM_FAILURE_POLICY=fail and STT_STREAM_FAILURE_POLICY=fail to disable switching from streaming to batch. Batch providers may have their own recovery behavior.
+- Use the build and start commands in [render.yaml](../render.yaml) from services/api. Confirm the intended revision with Alembic and check /health for business-v3, media_stream, both streaming modes, hybrid and barge-in. Check /health/db and the internal worker /health. Health reports configuration and connectivity only. Verify cached playback and provider selection per call using traces.
+- Keep AUTHORIZED_TEST_NUMBERS empty during offline checks. Before an approved live test set only exact, consented E.164 destinations separated by commas. Any wildcard or malformed number blocks the list. Review all stored overrides before enabling calls. Inbound numbers use a separate signed route configuration.
+
 ## Before enabling traffic
 
 1. Inspect the draft diff. Back up PostgreSQL and rehearse recovery on a disposable copy. Use the deployment migration owner with MIGRATIONS_DATABASE_URL_SYNC and the application role with DATABASE_URL. From the repository root run `python -m alembic -c packages/db/alembic.ini upgrade head` then `python -m alembic -c packages/db/alembic.ini current`. Expect 0ba34bc791d1. Verify pgvector and both exact widget lookup policies. Confirm jkr_app has neither superuser nor BYPASSRLS. Never use the migration URL in a running web service.
