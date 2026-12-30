@@ -4,6 +4,8 @@ import type {
   ContactCreate,
   ContactDetail,
   ContactOut,
+  ContactProfile,
+  ContactProfileEdit,
   SegmentCreate,
   SegmentOut,
   SuppressionCreate,
@@ -23,6 +25,10 @@ export const contactsApi = {
     apiFetch<ContactOut>(`/contacts${qs(workspaceId)}`, { ...opts, method: "POST", body: data }),
   get: (workspaceId: string, contactId: string, opts?: ApiFetchOptions) =>
     apiFetch<ContactDetail>(`/contacts/${contactId}${qs(workspaceId)}`, { ...opts, method: "GET" }),
+  profile: (workspaceId: string, contactId: string, opts?: ApiFetchOptions) =>
+    apiFetch<ContactProfile>(`/contacts/${contactId}/profile${qs(workspaceId)}`, { ...opts, method: "GET" }),
+  editProfile: (workspaceId: string, contactId: string, data: ContactProfileEdit, opts?: ApiFetchOptions) =>
+    apiFetch<ContactOut>(`/contacts/${contactId}/profile${qs(workspaceId)}`, { ...opts, method: "PATCH", body: data }),
   recordConsent: (workspaceId: string, contactId: string, data: ConsentEventCreate, opts?: ApiFetchOptions) =>
     apiFetch<ConsentEventOut>(`/contacts/${contactId}/consent${qs(workspaceId)}`, { ...opts, method: "POST", body: data }),
   listConsent: (workspaceId: string, contactId: string, opts?: ApiFetchOptions) =>

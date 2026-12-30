@@ -7,13 +7,15 @@ from jkr_db.phone import mask_for_display
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import AuthContext, require_permission, workspace_db_for
-from app.modules.contacts import service
+from app.modules.contacts import profile, service
 from app.modules.contacts.schemas import (
     ConsentEventCreate,
     ConsentEventOut,
     ContactCreate,
     ContactDetail,
     ContactOut,
+    ProfileEdit,
+    ProfileOut,
     SegmentCreate,
     SegmentOut,
     SuppressionCreate,
@@ -50,13 +52,16 @@ async def export_contacts_csv_endpoint(
     auth: AuthContext = Depends(require_permission("contacts:view")),
     db: AsyncSession = Depends(workspace_db_for("contacts:view")),
 ) -> Response:
-    csv_text = await service.export_contacts_csv(db, workspace_id=auth.workspace_id)
+    csv_text = await service.export_contacts_csv(
+        db, workspace_id=auth.workspace_id,
+        unmasked="contacts:view_unmasked" in auth.permissions or auth.user.is_platform_super_admin,
+    )
     return Response(
         content=csv_text,
         media_type="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": 'attachment; filename="contacts-export.csv"',
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
         },
     )
 
@@ -70,6 +75,34 @@ async def get_contact(
     contact = await service.get_contact(db, workspace_id=auth.workspace_id, contact_id=contact_id)
     unmasked = "contacts:view_unmasked" in auth.permissions or auth.user.is_platform_super_admin
     return ContactDetail(**service.contact_out(contact), phone_e164=contact.phone_e164 if unmasked else None)
+
+
+@router.get("/{contact_id}/profile", response_model=ProfileOut)
+async def get_profile(
+    contact_id: uuid.UUID,
+    auth: AuthContext = Depends(require_permission("contacts:view")),
+    db: AsyncSession = Depends(workspace_db_for("contacts:view")),
+) -> ProfileOut:
+    admin = auth.user.is_platform_super_admin
+    return await profile.read_profile(
+        db, workspace_id=auth.workspace_id, contact_id=contact_id,
+        include_history=admin or "calls:view" in auth.permissions,
+        can_edit=admin or "contacts:edit" in auth.permissions,
+    )
+
+
+@router.patch("/{contact_id}/profile", response_model=ContactOut)
+async def edit_profile(
+    contact_id: uuid.UUID,
+    payload: ProfileEdit,
+    auth: AuthContext = Depends(require_permission("contacts:edit")),
+    db: AsyncSession = Depends(workspace_db_for("contacts:edit")),
+    _viewer: AuthContext = Depends(require_permission("contacts:view")),
+) -> ContactOut:
+    contact = await profile.update_profile(
+        db, workspace_id=auth.workspace_id, contact_id=contact_id, data=payload,
+    )
+    return ContactOut(**service.contact_out(contact))
 
 
 @router.post("/{contact_id}/consent", response_model=ConsentEventOut, status_code=201)

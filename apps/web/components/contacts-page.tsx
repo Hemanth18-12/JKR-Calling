@@ -4,6 +4,7 @@ import {
   CONSENT_PURPOSE_OPTIONS,
   CONSENT_SOURCE_OPTIONS,
   ContactCreate,
+  LEAD_STAGES,
   SUPPRESSION_REASON_OPTIONS,
   SuppressionCreate,
   type ContactOut,
@@ -28,6 +29,8 @@ import { Download, ShieldOff, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { useForm } from "react-hook-form";
+
+import { ContactProfilePanel } from "./contact-profile";
 
 function NewContactForm({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
@@ -139,6 +142,7 @@ function SuppressForm({ workspaceId }: { workspaceId: string }) {
 function ConsentRow({ workspaceId, contact }: { workspaceId: string; contact: ContactOut }) {
   const router = useRouter();
   const { toast } = useToast();
+  const [showProfile, setShowProfile] = React.useState(false);
   const [open, setOpen] = React.useState(false);
   const [purpose, setPurpose] = React.useState("marketing");
   const [source, setSource] = React.useState("verbal_recorded");
@@ -150,6 +154,7 @@ function ConsentRow({ workspaceId, contact }: { workspaceId: string; contact: Co
       await contactsApi.recordConsent(workspaceId, contact.id, { purpose: purpose as never, source: source as never });
       toast({ title: "Consent recorded", variant: "success" });
       setOpen(false);
+      setShowProfile(false);
       router.refresh();
     } catch (err) {
       toast({ title: "Could not record consent", description: err instanceof ApiClientError ? err.message : undefined, variant: "danger" });
@@ -160,12 +165,14 @@ function ConsentRow({ workspaceId, contact }: { workspaceId: string; contact: Co
 
   return (
     <div className="border-b border-border py-3 last:border-0">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 break-words">
           <p className="text-sm font-medium">{contact.full_name}</p>
           <p className="text-xs text-muted-foreground">{contact.phone_masked}{contact.lead_source ? ` · ${contact.lead_source}` : ""}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs">{(contact.conversion_status || "new").replaceAll("_", " ")}</span>
+          <Button size="sm" variant="secondary" aria-expanded={showProfile} onClick={()=>setShowProfile(o=>!o)}>{showProfile ? "Close profile" : "Profile"}</Button>
           {contact.is_suppressed ? <Badge variant="danger">suppressed</Badge> : null}
           <Badge variant={contact.consent_status === "granted" ? "success" : "secondary"}>{contact.consent_status}</Badge>
           <Button size="sm" variant="outline" onClick={() => setOpen((o) => !o)}>
@@ -173,6 +180,7 @@ function ConsentRow({ workspaceId, contact }: { workspaceId: string; contact: Co
           </Button>
         </div>
       </div>
+      {showProfile && <ContactProfilePanel workspaceId={workspaceId} contact={contact}/>}
       {open ? (
         <div className="mt-3 flex flex-wrap items-end gap-2 rounded-md border border-border bg-surface-raised p-3">
           <div>
@@ -211,8 +219,17 @@ export function ContactsPage({
 }) {
   const { toast } = useToast();
 
+  const [search,setSearch] = React.useState("");
+  const [filter,setFilter] = React.useState("");
+  const [sort,setSort] = React.useState("latest");
+  const shown = contacts.filter(c =>
+    (!filter || (filter==="suppressed" ? c.is_suppressed : !c.is_suppressed && (c.conversion_status || "new")===filter))
+    && [c.full_name,c.phone_masked,c.lead_source,c.email,c.preferred_language].some(v=>v?.toLowerCase().includes(search.trim().toLowerCase()))
+  );
+  if(sort==="name") shown.sort((a,b)=>a.full_name.localeCompare(b.full_name));
+  if(sort==="last") shown.sort((a,b)=>(Date.parse(b.last_call_at || "")||0)-(Date.parse(a.last_call_at || "")||0));
   const exportContactsCsv = () => {
-    if (contacts.length === 0) {
+    if (shown.length === 0) {
       toast({ title: "No contacts to export", variant: "danger" });
       return;
     }
@@ -228,20 +245,14 @@ export function ContactsPage({
       "Suppressed",
       "Created At",
     ];
-    const rows = contacts.map((c) =>
-      [
-        `"${c.id}"`,
-        `"${(c.full_name || "").replace(/"/g, '""')}"`,
-        `"${c.phone_masked || ""}"`,
-        `"${c.email || ""}"`,
-        `"${(c.lead_source || "").replace(/"/g, '""')}"`,
-        `"${c.preferred_language || ""}"`,
-        `"${(c.location || "").replace(/"/g, '""')}"`,
-        `"${c.consent_status || "unknown"}"`,
-        `"${c.is_suppressed ? "Yes" : "No"}"`,
-        `"${c.created_at}"`,
-      ].join(",")
-    );
+    const rows = shown.map(c => [
+      c.id, c.full_name, c.phone_masked, c.email, c.lead_source, c.preferred_language, c.location,
+      c.consent_status, c.is_suppressed ? "Yes" : "No", c.created_at
+    ].map(value => {
+      const text = value ?? "";
+      const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
+      return '"' + safe.replaceAll('"','""') + '"';
+    }).join(","));
 
     const csvContent = [headers.join(","), ...rows].join("\r\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
@@ -253,13 +264,13 @@ export function ContactsPage({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    toast({ title: "CSV Exported", description: `Exported ${contacts.length} contact(s) to CSV.`, variant: "success" });
+    toast({ title: "CSV Exported", description: `Exported ${shown.length} contact(s) to CSV.`, variant: "success" });
   };
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <Card className="lg:col-span-2">
-        <CardHeader className="flex flex-row items-center justify-between">
+      <Card className="min-w-0 lg:col-span-2">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle>Contacts & Leads</CardTitle>
             <CardDescription>{contacts.length} contact{contacts.length === 1 ? "" : "s"}. Consent gates every campaign dispatch.</CardDescription>
@@ -269,10 +280,22 @@ export function ContactsPage({
           </Button>
         </CardHeader>
         <CardContent>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input aria-label="Search contacts" placeholder="Search name or source" type="search" value={search} onChange={e=>setSearch(e.target.value)}/>
+            <select className="h-10 min-w-0 rounded-md border border-border bg-surface px-2 text-sm" aria-label="Lead stage filter" value={filter} onChange={e=>setFilter(e.target.value)}>
+              <option value="">All stages</option>
+              {LEAD_STAGES.map(stage=><option key={stage} value={stage}>{stage.replaceAll("_"," ")}</option>)}
+              <option value="suppressed">Do not contact</option>
+            </select>
+            <select className="h-10 min-w-0 rounded-md border border-border bg-surface px-2 text-sm" aria-label="Sort contacts" value={sort} onChange={e=>setSort(e.target.value)}>
+              <option value="latest">Newest</option><option value="name">Name</option><option value="last">Last call</option>
+            </select>
+          </div>
+          <p role="status" className="mt-3 text-xs text-muted-foreground">{shown.length} shown · CSV includes these contacts with masked numbers</p>
           {contacts.length === 0 ? (
             <p className="text-sm text-muted-foreground">No contacts yet: add your first one.</p>
           ) : (
-            contacts.map((c) => <ConsentRow key={c.id} workspaceId={workspaceId} contact={c} />)
+            shown.map((c) => <ConsentRow key={workspaceId+c.id} workspaceId={workspaceId} contact={c} />)
           )}
         </CardContent>
       </Card>

@@ -168,7 +168,11 @@ async def get_segment_contact_ids(db: AsyncSession, *, workspace_id: uuid.UUID, 
     return [row[0] for row in result.all()]
 
 
-async def export_contacts_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> str:
+def _spreadsheet_safe(value: str) -> str:
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
+async def export_contacts_csv(db: AsyncSession, *, workspace_id: uuid.UUID, unmasked: bool = False) -> str:
     import csv, io
     contacts = await list_contacts(db, workspace_id=workspace_id)
     output = io.StringIO()
@@ -176,7 +180,7 @@ async def export_contacts_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> s
     writer.writerow([
         "Contact ID",
         "Full Name",
-        "Phone (E.164)",
+        "Phone (E.164)" if unmasked else "Phone (Masked)",
         "Email",
         "Lead Source",
         "Preferred Language",
@@ -188,10 +192,10 @@ async def export_contacts_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> s
     ])
     for c in contacts:
         created_str = c.created_at.strftime("%Y-%m-%d %H:%M:%S UTC") if c.created_at else ""
-        writer.writerow([
+        writer.writerow(map(_spreadsheet_safe, [
             str(c.id),
             c.full_name or "",
-            c.phone_e164 or "",
+            c.phone_e164 if unmasked else mask_for_display(c.phone_e164),
             c.email or "",
             c.lead_source or "",
             c.preferred_language or "",
@@ -200,6 +204,6 @@ async def export_contacts_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> s
             "Yes" if c.is_suppressed else "No",
             c.conversion_status or "lead",
             created_str,
-        ])
+        ]))
     return output.getvalue()
 
