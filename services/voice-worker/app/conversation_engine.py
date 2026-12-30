@@ -18,12 +18,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from jkr_conversation.engine import process_turn
-from jkr_conversation.formatter import SpokenResponseFormatter
+from jkr_conversation.sales_flow import outbound_opening, product_label
 from jkr_conversation.schemas import ConversationPolicySnapshot
 from jkr_conversation.state import classify_provisional_outcome, new_conversation_state
 from jkr_db.models.agents import Agent, AgentVersion, ConversationPolicy, VoicePersona
 from jkr_db.models.contacts import Contact
-from jkr_db.models.billing import UsageEvent
 from jkr_db.models.calls import (
     CallEvent,
     CallLatencyMetric,
@@ -35,12 +34,10 @@ from jkr_db.models.calls import (
     CallTurn,
 )
 from jkr_db.models.calls import InterruptionEvent as InterruptionEventModel
-from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, execute_tool
 from jkr_messaging import enqueue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.providers.mock import MockSTT, MockTTS
 from app.session_registry import CallRuntime
 from app.session_registry import discard as registry_discard
@@ -125,7 +122,7 @@ def _fill_greeting(
 ) -> str:
     biz = (business_identity or "").strip()
     if not biz or any(p in biz.lower() for p in ["hackathon", "test biz", "original name"]):
-        biz = "Aaha Dental Care"
+        biz = "our business"
     service = (service_name or "").strip() or "అపాయింట్‌మెంట్"
 
     res = text
@@ -260,18 +257,18 @@ async def start_session(
     conversation_state["formality"] = version.formality
     conversation_state["energy"] = version.energy
     conversation_state["response_length"] = version.response_length
-    clean_biz = (agent.business_identity or "").strip()
-    if not clean_biz or any(p in clean_biz.lower() for p in ["hackathon", "test biz", "original name"]):
-        clean_biz = "Aaha Dental Care"
+    clean_biz = (agent.business_identity or agent.name or "our business").strip()
+    product = product_label(agent.description)
     conversation_state["customer_name"] = resolved_name
     conversation_state["customer_phone"] = resolved_phone
     conversation_state["workspace_id"] = str(workspace_id)
     conversation_state["is_mock"] = True
     conversation_state["business_identity"] = clean_biz
-    conversation_state["service_name"] = "appointment and consultation"
-    conversation_state["calling_reason"] = (
-        f"following up regarding your inquiry with {clean_biz} to confirm your appointment"
-    )
+    conversation_state["service_name"] = product or ""
+    conversation_state["calling_reason"] = version.primary_objective.replace("_", " ")
+    profile = (version.escalation_policy or {}).get("business_profile")
+    if isinstance(profile, dict):
+        conversation_state["business_profile"] = profile
     conversation_state["recent_turns"] = []
 
     call_session = CallSession(
@@ -284,7 +281,7 @@ async def start_session(
         campaign_id=campaign_id,
         idempotency_key=f"test-{uuid.uuid4()}",
         language=language,
-        state=conversation_state,
+        state=_make_json_safe(conversation_state),
         started_at=datetime.now(UTC),
         answered_at=None,
         is_mock=True,
@@ -311,25 +308,29 @@ async def start_session(
     conversation_state["accidental_interruption_phrases"] = policy.accidental_interruption_phrases if policy else []
     conversation_state["min_interruption_ms"] = policy.min_interruption_ms if policy else 250
 
-    from app.providers.dograh import dograh_engine
-    dograh_session = dograh_engine.create_session(call_session.id, initial_context=conversation_state)
+    # Simulate the selected agent. The standalone Kelly demo has dental-specific
+    # prompts and must never stand in for an unrelated workspace's agent.
+    manager = TurnManager(
+        call_id=call_session.id,
+        accidental_interruption_phrases=conversation_state["accidental_interruption_phrases"],
+        min_interruption_ms=conversation_state["min_interruption_ms"],
+    )
     registry_put(
         call_session.id,
         CallRuntime(
-            turn_manager=dograh_session,
+            turn_manager=manager,
             language=language,
-            engine="dograh",
-            dograh_session=dograh_session,
+            engine="shared",
             human_transfer_enabled=policy.human_transfer_enabled if policy else True,
             policy=_policy_snapshot(policy),
-            business_identity=agent.business_identity,
+            business_identity=clean_biz,
         ),
     )
 
-    greeting = dograh_session.get_greeting()
+    greeting = outbound_opening(clean_biz, version.primary_objective, product, language)
     conversation_state["recent_turns"].append({"speaker": "agent", "text": greeting})
-
-    turn_record = dograh_session.start_agent_turn(greeting)
+    call_session.state = _make_json_safe(conversation_state)
+    turn_record = manager.start_agent_turn(greeting)
     await _persist_agent_turn(
         db, workspace_id=workspace_id, call_id=call_session.id, sequence_index=0,
         turn_ref=turn_record.turn_ref, text=greeting, language=language,
@@ -566,7 +567,7 @@ async def submit_user_turn(
         )
 
     # Everything from here down — field extraction, knowledge retrieval,
-    # next-action planning, response generation — is the legacy engine
+    # next-action planning, response generation — uses the shared engine.
     result = await process_turn(
         db, workspace_id=workspace_id, call_session_id=call_id, state=state,
         customer_utterance=transcript.text, conversation_policy=runtime.policy,
@@ -578,17 +579,13 @@ async def submit_user_turn(
     recent_turns.append({"speaker": "agent", "text": result.reply_text})
     state["recent_turns"] = recent_turns
 
+    # A simulated turn may demonstrate the requested action, but it must
+    # never populate a real appointment, dispatch a callback, or send a message.
     for tool_call in result.tool_calls_requested:
-        try:
-            execution = await execute_tool(
-                db, workspace_id=workspace_id, tool_name=tool_call.tool_name, tool_input=tool_call.tool_input,
-                idempotency_key=f"call-{call_id}-{tool_call.idempotency_suffix}", call_session_id=call_id,
-                contact_id=call_session.contact_id, agent_version_id=call_session.agent_version_id,
-            )
-            if execution.status == "succeeded":
-                state.setdefault("tool_results", {})[tool_call.tool_name] = execution.output
-        except (ToolNotDefinedError, ToolNotEnabledError):
-            pass  # tool not configured for this workspace — the call still proceeds, matching prior behavior
+        db.add(CallEvent(
+            workspace_id=workspace_id, call_session_id=call_id, event_type="simulated_tool_request",
+            payload={"tool": tool_call.tool_name, "simulated": True},
+        ))
 
     agent_sequence_index = sequence_index + 1
     turn_record = runtime.turn_manager.start_agent_turn(result.reply_text)
@@ -673,43 +670,13 @@ async def end_session(db: AsyncSession, *, workspace_id: uuid.UUID, call_id: uui
     )
     db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_id, event_type="call_ended", payload={"reason": end_reason}))
 
-    if call_session.duration_seconds is not None and call_session.duration_seconds > 0:
-        db.add(
-            UsageEvent(
-                workspace_id=workspace_id, call_session_id=call_id, event_type="telephony_seconds",
-                quantity=call_session.duration_seconds, unit="seconds", occurred_at=now,
-            )
-        )
-        try:
-            from jkr_db.models.coins import CoinWallet, CoinTransaction
-            # Idempotency check:
-            existing_tx_res = await db.execute(
-                select(CoinTransaction).where(
-                    CoinTransaction.workspace_id == workspace_id,
-                    CoinTransaction.transaction_type == "call_deduction",
-                    CoinTransaction.reference_id == str(call_id),
-                )
-            )
-            if existing_tx_res.scalar_one_or_none() is None:
-                w_res = await db.execute(select(CoinWallet).where(CoinWallet.workspace_id == workspace_id))
-                wallet = w_res.scalar_one_or_none()
-                if wallet is not None:
-                    duration = int(call_session.duration_seconds)
-                    wallet.balance_coins = max(0, wallet.balance_coins - duration)
-                    wallet.total_spent_coins += duration
-                    db.add(
-                        CoinTransaction(
-                            workspace_id=workspace_id,
-                            user_id=None,
-                            amount_coins=-duration,
-                            transaction_type="call_deduction",
-                            reference_id=str(call_id),
-                            description=f"Call usage: {duration}s connected AI conversation ({duration} coins)",
-                            balance_after=wallet.balance_coins,
-                        )
-                    )
-        except Exception as exc:
-            logger.warning("Could not deduct coins for call %s: %s", call_id, exc)
+    # This endpoint only accepts is_mock sessions. Keep duration for QA
+    # without emitting billable telephony usage or touching either balance.
+    if call_session.duration_seconds:
+        db.add(CallEvent(
+            workspace_id=workspace_id, call_session_id=call_id, event_type="simulated_duration",
+            payload={"duration_seconds": call_session.duration_seconds, "simulated": True},
+        ))
 
     await db.flush()
     registry_discard(call_id)
