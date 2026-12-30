@@ -440,3 +440,40 @@ async def test_inbound_signed_routing_reservation_and_status(monkeypatch):
             assert wallet.reserved_seconds == 0 and wallet.trial_seconds_remaining == 120
     finally:
         await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_changed_slot_revokes_stale_messages_and_rechecks_expected_time(monkeypatch):
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from jkr_db.models.tools import Appointment, FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+    from sqlalchemy import select
+    from app.modules.operations.service import change_appointment, cancel_appointment
+    from app.modules.operations.whatsapp import claim
+
+    monkeypatch.setenv("APPOINTMENT_REMINDERS_ENABLED", "true")
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    original = datetime.now(UTC) + timedelta(days=4)
+    moved = original + timedelta(hours=1)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            row = Appointment(workspace_id=ws, contact_id=seeded["contact_id"], scheduled_for=original, status="scheduled")
+            db.add(row)
+            await db.flush()
+            args = {"workspace_id": ws, "appointment_id": row.id}
+            await change_appointment(db, **args, previous=original, scheduled_for=moved)
+            assert row.scheduled_for == moved
+            with pytest.raises(HTTPException) as err:
+                await change_appointment(db, **args, previous=original, scheduled_for=moved + timedelta(hours=2))
+            assert err.value.status_code == 409
+            await cancel_appointment(db, **args)
+            await cancel_appointment(db, **args)
+            jobs = list(await db.scalars(select(FollowUpTask).where(FollowUpTask.workspace_id == ws)))
+            assert sorted(t.payload["delivery_status"] for t in jobs) == ["queued", "superseded", "superseded"]
+            cancellation = next(t for t in jobs if t.payload["outcome_category"] == "appointment_cancelled")
+        assert await claim(ws) == cancellation.id
+        assert await claim(ws) is None
+    finally:
+        await _cleanup(ws)

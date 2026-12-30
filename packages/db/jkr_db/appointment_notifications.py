@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -13,15 +13,21 @@ from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask
 
 
+def utc_slot(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 def _single_line(value: str) -> str:
     # WhatsApp template variables must not contain newlines.
     return " ".join(value.split())
 
 
 def build_appointment_confirmation(
-    appointment: Appointment, workspace: Workspace, *, language: str | None = None, customer_name: str | None = None,
+    appointment: Appointment, workspace: Workspace, *, action: str = "booked", language: str | None = None, customer_name: str | None = None,
 ) -> dict:
-    if appointment.status not in {"scheduled", "confirmed"} or not appointment.scheduled_for:
+    allowed = {"booked": {"scheduled", "confirmed"}, "rescheduled": {"rescheduled"},
+               "cancelled": {"cancelled"}, "reminder": {"scheduled", "confirmed", "rescheduled"}}
+    if appointment.status not in allowed.get(action, set()) or not appointment.scheduled_for:
         raise ValueError("Appointment is not confirmed")
     scheduled = appointment.scheduled_for
     if scheduled.tzinfo is None:
@@ -31,11 +37,14 @@ def build_appointment_confirmation(
     # Local-language templates are optional. Explicit English fallback is allowed
     # only when an approved English template has actually been configured.
     template_language = language if language in {"te", "hi"} else "en"
-    sid = os.getenv(f"TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_{template_language.upper()}", "").strip()
+    prefix = "TWILIO_WHATSAPP_APPOINTMENT"
+    if action != "booked":
+        prefix += "_" + action.upper()
+    sid = os.getenv(f"{prefix}_CONTENT_SID_{template_language.upper()}", "").strip()
     if not sid:
         template_language = "en"
-        sid = (os.getenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN") or
-               os.getenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID") or "").strip()
+        sid = (os.getenv(f"{prefix}_CONTENT_SID_EN") or
+               os.getenv(f"{prefix}_CONTENT_SID") or "").strip()
     name = _single_line(workspace.name)
     date = local_time.strftime("%d-%m-%Y")
     time = local_time.strftime("%I:%M %p %Z")
@@ -56,6 +65,14 @@ def build_appointment_confirmation(
         "te": "సమయం మార్చాలంటే ఈ సందేశానికి ప్రత్యుత్తరం ఇవ్వండి.",
         "hi": "समय बदलने के लिए इस संदेश का जवाब दें।",
     }[template_language]
+    if action != "booked":
+        label = {
+            "cancelled": {"en": "Appointment cancelled", "te": "అపాయింట్‌మెంట్ రద్దయింది", "hi": "अपॉइंटमेंट रद्द हो गई है"},
+            "rescheduled": {"en": "Appointment rescheduled", "te": "అపాయింట్‌మెంట్ సమయం మారింది", "hi": "अपॉइंटमेंट का समय बदल गया है"},
+            "reminder": {"en": "Appointment reminder", "te": "అపాయింట్‌మెంట్ గుర్తు", "hi": "अपॉइंटमेंट का रिमाइंडर"},
+        }[action][template_language]
+        body = f"{name} — {label}. {date}, {time}. {location}."
+        instructions = label
     return {
         "body": f"{customer}, {body} {reference}. {instructions}",
         "content_sid": sid,
@@ -94,7 +111,7 @@ async def get_appointment_workspace(db: AsyncSession, workspace_id: uuid.UUID) -
 
 async def send_appointment_confirmation(
     db: AsyncSession, *, appointment: Appointment,
-    agent_version_id: uuid.UUID | None = None, simulate: bool = False, callback_url: str | None = None,
+    task_id: uuid.UUID | None = None, agent_version_id: uuid.UUID | None = None, simulate: bool = False, callback_url: str | None = None,
 ):
     """Run the normal enabled-tool/consent path. Stable ID also covers replay."""
     from jkr_db.tools_engine import execute_tool
@@ -102,7 +119,8 @@ async def send_appointment_confirmation(
     # No fabricated customer destination or slot supplied by an LLM.
     return await execute_tool(
         db, workspace_id=appointment.workspace_id, tool_name="send_whatsapp",
-        tool_input={"appointment_id": str(appointment.id), "simulate": simulate, "callback_url": callback_url},
+        tool_input={"appointment_id": str(appointment.id), "simulate": simulate, "callback_url": callback_url,
+                    **({"notification_id": str(task_id)} if task_id else {})},
         idempotency_key=f"appointment-confirmation:{appointment.workspace_id}:{appointment.id}",
         call_session_id=appointment.call_session_id, contact_id=appointment.contact_id,
         agent_version_id=agent_version_id,
@@ -111,13 +129,37 @@ async def send_appointment_confirmation(
 
 async def queue_appointment_confirmation(db: AsyncSession, *, appointment: Appointment) -> dict:
     """Commit the notification intent with its booking. Only the worker sends."""
+    return await queue_change(db, appointment=appointment, action="booked")
+
+
+async def queue_change(db: AsyncSession, *, appointment: Appointment, action: str) -> dict:
     workspace = await get_appointment_workspace(db, appointment.workspace_id)
+    scheduled = utc_slot(appointment.scheduled_for)
+    if action != "booked":
+        # The worker takes task locks first. Skip claims already in flight.
+        pending = await db.scalars(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == appointment.workspace_id, FollowUpTask.channel == "whatsapp",
+            FollowUpTask.payload["appointment_id"].as_string() == str(appointment.id),
+            FollowUpTask.payload["delivery_status"].as_string() == "queued",
+        ).with_for_update(skip_locked=True))
+        for previous in pending:
+            previous.status = "completed"
+            previous.payload = {**previous.payload, "delivery_status": "superseded"}
     task = FollowUpTask(
         workspace_id=appointment.workspace_id, contact_id=appointment.contact_id,
         call_session_id=appointment.call_session_id, channel="whatsapp", status="pending",
-        payload={"outcome_category": "appointment_booked", "appointment_id": str(appointment.id),
-                 "delivery_status": "queued", **appointment_calendar_links(appointment, workspace)},
+        payload={"outcome_category": "appointment_" + action, "appointment_id": str(appointment.id),
+                 "slot": scheduled.isoformat(),
+                 "delivery_status": "queued", **({} if action == "cancelled" else appointment_calendar_links(appointment, workspace))},
     )
     db.add(task)
     await db.flush()
+    if action in {"booked", "rescheduled"} and os.getenv("APPOINTMENT_REMINDERS_ENABLED", "").lower() == "true":
+        due = scheduled - timedelta(hours=24)
+        if due > datetime.now(UTC):
+            db.add(FollowUpTask(
+                workspace_id=appointment.workspace_id, contact_id=appointment.contact_id,
+                call_session_id=appointment.call_session_id, channel="whatsapp", status="pending",
+                scheduled_for=due, payload={**task.payload, "outcome_category": "appointment_reminder"},
+            ))
     return {"status": "queued", "task_id": str(task.id)}

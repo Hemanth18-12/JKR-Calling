@@ -9,7 +9,7 @@ const server=http.createServer((req,res)=>{
   const usage={total_calls:0,total_call_seconds:0,usage_by_type:[],campaign_budgets:[]}
   const agent={id,name:'Local test agent',status:'draft',primary_language:'te-en-IN',business_identity:'Example store',versions:[{id}]}
   const call={call_id:id,direction:'inbound',status:'completed',language:'te-en-IN',is_mock:true,turns:[],latency_metrics:[],audio_input_diagnostics:[]}
-  const body=path.endsWith("/versions/"+id)?{id,status:"draft",escalation_policy:{},version_number:1,primary_objective:"book_appointment",greeting_text:"Example only"}:path.endsWith('/agents/'+id)?agent:path.endsWith('/calls/'+id)?call:path.endsWith('/coins/wallet')?wallet:path.endsWith('/billing/usage')?usage:path.endsWith('/auth/me')?session:path.endsWith('/workspaces')?[{id,name:'Local workspace',role:'owner',slug:'local'}]:[]
+  const body=path.endsWith('/appointments')?[{id,status:'scheduled',contact_name:'Example only',scheduled_for:'2099-06-01T14:00:00Z',duration_minutes:30,whatsapp_status:'queued'}]:path.endsWith("/versions/"+id)?{id,status:"draft",escalation_policy:{},version_number:1,primary_objective:"book_appointment",greeting_text:"Example only"}:path.endsWith('/agents/'+id)?agent:path.endsWith('/calls/'+id)?call:path.endsWith('/coins/wallet')?wallet:path.endsWith('/billing/usage')?usage:path.endsWith('/auth/me')?session:path.endsWith('/workspaces')?[{id,name:'Local workspace',timezone:'Asia/Kolkata',role:'owner',slug:'local'}]:[]
   res.writeHead(200,{'Access-Control-Allow-Origin':web,'Access-Control-Allow-Credentials':'true','Access-Control-Allow-Headers':'*','Content-Type':'application/json'})
   res.end(JSON.stringify(body))
 })
@@ -41,6 +41,11 @@ async function run(){
         if(path.endsWith('/calls/'+id)) {
           await page.getByText('No conversation recorded.').waitFor({timeout:3000})
           if(await page.locator('audio').count()) throw new Error('Unexpected audio')
+        }
+        if(path.endsWith('/appointments')){
+          await page.getByRole('button',{name:'Reschedule'}).first().click({timeout:3000})
+          await page.locator('#apt-time').fill('16:00')
+          await page.getByRole('button',{name:'Cancel',exact:true}).last().click()
         }
         if(path.endsWith('billing')) await page.getByText('120 / 120 sec').waitFor({timeout:3000})
         await page.screenshot({path:dir+'/'+(path.slice(1).replaceAll('/','-')||'landing')+'-'+width+'.png',fullPage:true})

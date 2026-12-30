@@ -141,6 +141,23 @@ async def execute_tool(
             raise ToolInputError("Appointment must match the current recipient and call")
         await db.refresh(appointment, with_for_update=True)
         idempotency_key = f"appointment-confirmation:{workspace_id}:{appointment.id}"
+        tool_input = dict(tool_input)
+        tool_input.pop("verified_action", None)
+        if notification := tool_input.get("notification_id"):
+            from jkr_db.appointment_notifications import utc_slot
+            task = await db.scalar(select(FollowUpTask).where(
+                FollowUpTask.id == uuid.UUID(notification), FollowUpTask.workspace_id == workspace_id,
+                FollowUpTask.contact_id == contact_id, FollowUpTask.channel == "whatsapp",
+            ))
+            if (not task or task.payload.get("delivery_status") != "sending"
+                    or task.payload.get("appointment_id") != str(appointment.id)
+                    or task.payload.get("slot") != utc_slot(appointment.scheduled_for).isoformat()):
+                raise ToolInputError("Stale appointment notification")
+            action = task.payload["outcome_category"].removeprefix("appointment_")
+            if action not in {"reminder", "cancelled", "rescheduled"}:
+                raise ToolInputError("Invalid notification action")
+            tool_input["verified_action"] = action
+            idempotency_key = f"appointment-{action}:{workspace_id}:{task.id}"
     existing = await db.execute(
         select(ToolExecution).where(ToolExecution.workspace_id == workspace_id, ToolExecution.idempotency_key == idempotency_key)
     )
@@ -214,6 +231,10 @@ async def _dispatch(
         return {"available": available, "available_slots": [slot.isoformat()] if available else []}
     if tool_name == "book_appointment":
         return await _run_book_appointment(db, workspace_id=workspace_id, call_session_id=call_session_id, contact_id=contact_id, tool_input=tool_input)
+    if tool_name in {"reschedule_appointment", "cancel_appointment"} and call_session_id:
+        target = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
+        if target.contact_id != contact_id or target.call_session_id != call_session_id:
+            raise ToolInputError("Verify identity with staff before changing a previous booking")
     if tool_name == "reschedule_appointment":
         return await _run_reschedule_appointment(db, workspace_id=workspace_id, tool_input=tool_input)
     if tool_name == "cancel_appointment":
@@ -503,8 +524,14 @@ async def _run_reschedule_appointment(db: AsyncSession, *, workspace_id: uuid.UU
     slot = await _requested_slot(db, workspace_id, tool_input)
     if not await slot_available(db, workspace_id, slot, appointment.duration_minutes, exclude=appointment.id):
         raise ToolInputError("Requested appointment slot is unavailable")
+    if appointment.external_calendar_event_id:
+        raise ToolInputError("External calendar changes require staff verification")
+    if appointment.scheduled_for == slot:
+        return {"appointment_id": str(appointment.id), "scheduled_for": slot.isoformat(), "status": appointment.status}
     appointment.scheduled_for = slot
     appointment.status = "rescheduled"
+    from jkr_db.appointment_notifications import queue_change
+    await queue_change(db, appointment=appointment, action="rescheduled")
     await db.flush()
     return {"appointment_id": str(appointment.id), "scheduled_for": appointment.scheduled_for.isoformat(), "status": appointment.status}
 
@@ -513,7 +540,10 @@ async def _run_cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, 
     appointment = await _get_workspace_appointment(db, workspace_id=workspace_id, appointment_id=tool_input.get("appointment_id", ""))
     if appointment.status not in {"scheduled", "confirmed", "rescheduled", "cancelled"}:
         raise ToolInputError("Appointment is no longer active")
-    appointment.status = "cancelled"
+    if appointment.status != "cancelled":
+        appointment.status = "cancelled"
+        from jkr_db.appointment_notifications import queue_change
+        await queue_change(db, appointment=appointment, action="cancelled")
     await db.flush()
     return {"appointment_id": str(appointment.id), "status": "cancelled"}
 
@@ -662,6 +692,7 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
             workspace = await get_appointment_workspace(db, workspace_id)
             confirmation = build_appointment_confirmation(
                 appointment, workspace, language=contact.preferred_language, customer_name=contact.full_name,
+                action=tool_input.get("verified_action", "booked"),
             )
         except (ValueError, KeyError) as exc:
             raise ToolInputError("Confirmed appointment and valid workspace timezone required") from exc

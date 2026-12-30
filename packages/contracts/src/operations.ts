@@ -31,7 +31,7 @@ export const HumanHandoffOut = z.object({
 export type HumanHandoffOut = z.infer<typeof HumanHandoffOut>;
 
 export const AppointmentOut = z.object({
-  whatsapp_status: z.enum(["queued", "sending", "submitted", "sent", "delivered", "failed", "mock_sent"]).nullish(),
+  whatsapp_status: z.enum(["queued", "sending", "submitted", "sent", "delivered", "failed", "superseded", "mock_sent"]).nullish(),
   id: z.string().uuid(),
   contact_id: z.string().uuid().nullable().optional(),
   contact_name: z.string().nullable().optional(),

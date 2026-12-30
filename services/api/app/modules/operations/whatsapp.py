@@ -4,10 +4,11 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, ToolInputError
 
 from app.config import Settings
-from jkr_db.appointment_notifications import send_appointment_confirmation
+from jkr_db.appointment_notifications import send_appointment_confirmation, utc_slot
 from jkr_db.models.calls import CallSession
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask, Message
@@ -29,7 +30,10 @@ async def claim(workspace_id: uuid.UUID) -> uuid.UUID | None:
             FollowUpTask.workspace_id == workspace_id,
             FollowUpTask.channel == "whatsapp",
             FollowUpTask.status == "pending",
-            FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+            FollowUpTask.payload["outcome_category"].as_string().in_(
+                ["appointment_booked", "appointment_rescheduled", "appointment_cancelled", "appointment_reminder"]
+            ),
+            or_(FollowUpTask.scheduled_for.is_(None), FollowUpTask.scheduled_for <= datetime.now(UTC)),
             FollowUpTask.payload["delivery_status"].as_string() == "queued",
         ).order_by(FollowUpTask.created_at).limit(1).with_for_update(skip_locked=True))
         if task is None:
@@ -46,16 +50,20 @@ async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID
         if not task or task.payload.get("delivery_status") != "sending":
             return
         appointment_id = task.payload.get("appointment_id")
+        action = task.payload.get("outcome_category", "appointment_booked").removeprefix("appointment_")
+        active = {"booked": ["scheduled", "confirmed"], "cancelled": ["cancelled"],
+                  "rescheduled": ["rescheduled"], "reminder": ["scheduled", "confirmed", "rescheduled"]}
         target = Appointment.id == uuid.UUID(appointment_id) if appointment_id else False
         appointment = await db.scalar(select(Appointment).where(
             target,
             Appointment.workspace_id == workspace_id,
             Appointment.contact_id == task.contact_id,
             Appointment.call_session_id == task.call_session_id,
-            Appointment.status.in_(["scheduled", "confirmed"]),
+            Appointment.status.in_(active.get(action, [])),
             Appointment.scheduled_for > datetime.now(UTC),
         ).order_by(Appointment.created_at.desc()).limit(1).with_for_update())
-        if not appointment or task.payload.get("appointment_id", str(appointment.id)) != str(appointment.id):
+        if (not appointment or task.payload.get("appointment_id") != str(appointment.id)
+                or (task.payload.get("slot") and task.payload["slot"] != utc_slot(appointment.scheduled_for).isoformat())):
             task.status = "failed"
             task.payload = {**task.payload, "delivery_status": "failed", "error": "No active appointment"}
             return
@@ -75,16 +83,24 @@ async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID
                 raise ValueError("HTTPS callback required")
             execution = await send_appointment_confirmation(
                 db, appointment=appointment, agent_version_id=agent, callback_url=url,
+                **({"task_id": task.id} if action != "booked" else {}),
             )
             output = execution.output or {}
             delivery = output.get("status", "failed")
             error = output.get("error") or execution.error
+        except (ToolNotDefinedError, ToolNotEnabledError):
+            delivery, error, output = "failed", "Notification could not be submitted", {"reason": "whatsapp_tool_disabled"}
+        except ToolInputError:
+            delivery, error, output = "failed", "Recipient or appointment could not be verified", {}
+        except ValueError:
+            delivery, error, output = "failed", "Check the appointment and HTTPS callback configuration", {}
         except Exception as exc:
             logger.warning("Appointment notification failed (%s)", type(exc).__name__)
             delivery, error, output = "failed", "Notification could not be submitted", {}
         task.status = "failed" if delivery == "failed" else "sent" if delivery in {"sent", "delivered"} else "pending"
         task.payload = {**task.payload, "appointment_id": str(appointment.id), "delivery_status": delivery,
-                        "provider_message_id": output.get("provider_message_id"), "error": error}
+                        "provider_message_id": output.get("provider_message_id"), "error": error,
+                        "failure_category": output.get("reason")}
 
 
 async def run(settings: Settings) -> None:
