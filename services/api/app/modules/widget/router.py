@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings, get_settings
 from app.modules.live_call.audio_quality import support_opening
 from app.modules.live_call.service import (
-    _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _tool_failure_reply,
+    _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _spoken_tool_reply,
 )
 
 logger = logging.getLogger("jkr_api.widget")
@@ -330,7 +330,7 @@ async def send_widget_message(
             write_db, workspace_id=workspace_id, call_session_id=session_id,
             call_session=call_sess, result=result,
         )
-        reply_text = _tool_failure_reply(call_sess.language) if failed else result.reply_text
+        reply_text = _spoken_tool_reply(result, failed, call_sess.language)
         tools_executed_names = list(result.state.get("tool_results", {}))
         appointment_booked = "book_appointment" in tools_executed_names
 

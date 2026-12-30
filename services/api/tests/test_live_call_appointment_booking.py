@@ -125,7 +125,7 @@ async def _cleanup(workspace_id: uuid.UUID) -> None:
     from sqlalchemy import select, text
 
     async with workspace_scoped_session(workspace_id) as db:
-        for table in ("appointments", "tool_executions", "tool_definitions", "call_sessions", "contacts", "agent_versions"):
+        for table in ("follow_up_tasks", "appointments", "tool_executions", "tool_definitions", "call_sessions", "contacts", "agent_versions"):
             await db.execute(text(f"DELETE FROM {table} WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
         await db.execute(text("UPDATE agents SET published_version_id = NULL WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
         await db.execute(text("DELETE FROM agents WHERE workspace_id = :wsid"), {"wsid": str(workspace_id)})
@@ -291,6 +291,12 @@ async def test_execute_tool_calls_is_idempotent_across_repeated_webhook_retries(
 
         assert len(appointments) == 1
         assert result1.state["tool_results"]["book_appointment"] == result2.state["tool_results"]["book_appointment"]
+        from jkr_db.models.tools import FollowUpTask
+        async with workspace_scoped_session(workspace_id) as db:
+            tasks = (await db.scalars(select(FollowUpTask).where(FollowUpTask.call_session_id == call_session.id))).all()
+            assert len(tasks) == 1
+            assert tasks[0].payload["delivery_status"] == "queued"
+            assert tasks[0].payload["appointment_id"] == str(appointments[0].id)
     finally:
         await _cleanup(workspace_id)
 
@@ -348,3 +354,11 @@ async def test_widget_requires_balance_and_settles_only_once(monkeypatch):
             assert wallet.reserved_seconds == 0 and wallet.balance_coins == 0
     finally:
         await _cleanup(workspace)
+
+
+@pytest.mark.parametrize("language", ["en-IN", "te-IN", "te-en-IN", "hi-IN", "hi-en-IN"])
+def test_exact_receipt_spoken_without_whatsapp_question(language):
+    receipt = {"scheduled_for": "2026-12-29T11:30:00+00:00", "appointment_id": str(uuid.uuid4())}
+    reply = service._confirmed_booking_reply(receipt, {"language": language, "timezone": "Asia/Kolkata"})
+    assert "5 PM" in reply
+    assert "?" not in reply and "whatsapp" not in reply.casefold()

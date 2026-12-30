@@ -259,7 +259,13 @@ async def process_turn(
     finish = closing_check and (no_more or answer in {
         "no", "no thanks", "no, thanks", "finish", "goodbye", "bye", "వద్దు", "नहीं",
     })
-    if booking_request or no_more or finish:
+    goodbye = live and answer in {"goodbye", "bye", "good bye", "bye bye", "వీడ్కోలు", "अलविदा"}
+    booking_context = live and new_state.get("objective") == "book_appointment"
+    slot_response = booking_context and (
+        (new_state.get("ambiguous_clock") and answer in {"am", "pm", "morning", "evening", "ఉదయం", "సాయంత్రం", "सुबह", "शाम"})
+        or (new_state.get("pending_appointment_slot") and answer in {"yes", "yes please", "yes book it", "confirm it", "అవును", "हाँ", "हां"})
+    )
+    if booking_request or no_more or finish or goodbye or slot_response:
         # Neither phrase is a field value, a callback request or consent.
         extraction = ExtractionResult(turn_intent="answer", turn_path="fast_path")
         fast_path_hit = True
@@ -298,7 +304,7 @@ async def process_turn(
     assert extraction is not None  # guaranteed by the if/else above; narrows for mypy
     extraction = policy.apply_backstop(extraction, raw_text=customer_utterance)
     if booking_request and not (extraction.do_not_call or extraction.wrong_number or extraction.wants_human):
-        if new_state.get("objective") != "book_appointment" or new_state.get("sales_stage") in {"interest", "offer"}:
+        if new_state.get("objective") != "book_appointment" or new_state.get("sales_stage") in {"permission", "interest", "offer"}:
             from jkr_conversation.state import new_conversation_state
 
             booking = new_conversation_state(objective="book_appointment", language=new_state.get("language", "en-IN"))
@@ -306,14 +312,18 @@ async def process_turn(
                         "pending_confirmation", "uncertain_fields", "appointment_readiness", "objective_status"):
                 new_state[key] = booking[key]
             new_state["sales_stage"] = "booking"
-            if new_state.get("product_label"):
-                new_state["known_fields"]["reason_for_visit"] = new_state["product_label"]
+            service = new_state.get("product_label") or new_state.get("service_name")
+            new_state["known_fields"]["reason_for_visit"] = service or "Consultation"
         new_state.pop("pending_appointment_slot", None)
         new_state.pop("pending_slot_iso", None)
         new_state.pop("reopened_from_closing", None)
     if live and new_state.get("objective") == "book_appointment":
         from jkr_conversation.appointment_confirmation import extract_slot
-        extraction = extract_slot(extraction, customer_utterance)
+        if new_state.get("ambiguous_clock") and booking_request and not any(c.isdigit() for c in customer_utterance):
+            # A restatement of the same booking intent is not a new slot.
+            extraction = replace(extraction, extracted_fields={}, uncertain_fields={})
+        else:
+            extraction = extract_slot(extraction, customer_utterance, new_state)
         if booking_request:
             extraction = replace(extraction, appointment_confirmed=False)
 
@@ -322,6 +332,8 @@ async def process_turn(
     field_confidence = dict(new_state.get("field_confidence", {}))
     uncertain = set(new_state.get("uncertain_fields", []))
     if live and new_state.get("objective") == "book_appointment":
+        if booking_request:
+            known_fields.setdefault("reason_for_visit", new_state.get("product_label") or new_state.get("service_name") or "Consultation")
         for field in ("preferred_date", "preferred_time"):
             if field in extraction.uncertain_fields:
                 known_fields.pop(field, None)
@@ -435,7 +447,7 @@ async def process_turn(
     if new_state.get("live_real_call"):
         from jkr_conversation.appointment_confirmation import guard_live_booking
         from jkr_conversation.sales_flow import guard_sales
-        if finish and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+        if (finish or goodbye) and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"} and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
             decision = PlannerDecision(action="COMPLETE_OBJECTIVE", reason="appointment_declined")
         elif (no_more and decision.action not in {"SAFETY_STOP", "HUMAN_HANDOFF"}
                 and decision.reason not in {"max_turns_reached", "max_duration_reached"}

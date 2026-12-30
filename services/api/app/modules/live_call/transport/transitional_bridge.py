@@ -351,7 +351,7 @@ async def process_known_transcript_turn(
         _slot_available,
         _sarvam_language_code,
         _execute_tool_calls,
-        _tool_failure_reply,
+        _spoken_tool_reply,
         _persist_turn,
         _record_latency,
     )
@@ -397,7 +397,7 @@ async def process_known_transcript_turn(
     if result.state.get("language"):
         redis_state["language_profile"] = result.state["language"]
         redis_state["language_code"] = _sarvam_language_code(result.state["language"])
-    reply = _tool_failure_reply(redis_state.get("language_code", "en-IN")) if tool_failed else result.reply_text
+    reply = _spoken_tool_reply(result, tool_failed, redis_state.get("language_code", "en-IN"))
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})
     redis_state["recent_turns"].append({"speaker": "agent", "text": reply})
     redis_state["agent_turns"] = redis_state.get("agent_turns", 0) + 1

@@ -34,6 +34,7 @@ import time
 import uuid
 from dataclasses import asdict
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -382,7 +383,7 @@ async def start_live_test_call(
     conversation_state["service_name"] = service_name
     conversation_state["calling_reason"] = calling_reason
     if sales:
-        conversation_state["sales_stage"] = "interest"
+        conversation_state["sales_stage"] = "permission"
         conversation_state["product_label"] = product
 
     async with workspace_scoped_session(workspace_id) as write_db:
@@ -682,7 +683,6 @@ def _silence_closing(language_code: str) -> str:
 
 
 def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
     if not isinstance(output, dict) or output.get("status", "scheduled") not in {"scheduled", "already_scheduled"}:
         return False
@@ -699,6 +699,34 @@ def _booking_confirmed(output: dict, request: dict, timezone: str) -> bool:
         return scheduled == requested
     except (KeyError, ValueError, TypeError, ZoneInfoNotFoundError):
         return False
+
+
+def _confirmed_booking_reply(receipt: dict, state: dict) -> str:
+    """Speak only the verified slot. Delivery is handled by the notification worker."""
+    zone = ZoneInfo(state.get("timezone") or "Asia/Kolkata")
+    slot = datetime.fromisoformat(receipt["scheduled_for"]).astimezone(zone)
+    day = slot.strftime("%d %B")
+    clock = slot.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    language = state.get("language", "en-IN")
+    if language == "te-en-IN":
+        return f"మీ appointment {day}, {clock}కి confirm అయింది అండి."
+    if language == "hi-en-IN":
+        return f"आपका appointment {day} को {clock} के लिए confirm हो गया है।"
+    if language == "te-IN":
+        return f"మీ అపాయింట్‌మెంట్ {day}, {clock}కి ఖరారైంది అండి."
+    if language == "hi-IN":
+        return f"आपका अपॉइंटमेंट {day} को {clock} के लिए पक्का हो गया है।"
+    return f"Your appointment is confirmed for {day} at {clock}."
+
+
+def _spoken_tool_reply(result: ConversationTurnResult, failed: bool, language_code: str) -> str:
+    if failed:
+        return _tool_failure_reply(language_code)
+    if any(t.tool_name == "book_appointment" and t.tool_input.get("require_exact_slot")
+           for t in result.tool_calls_requested):
+        receipt = result.state.get("tool_results", {}).get("book_appointment")
+        return _confirmed_booking_reply(receipt, result.state) if receipt else _tool_failure_reply(language_code)
+    return result.reply_text
 
 
 async def _execute_tool_calls(
@@ -1115,7 +1143,7 @@ async def handle_recording_webhook(*, token: str, form: dict[str, str], signatur
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
-        reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
+        reply = _spoken_tool_reply(result, tool_failed, language_code)
         # live_call has no real warm-transfer capability yet, so a human-
         # handoff decision closes the call here too — unlike Test Lab, which
         # keeps the session open after an acknowledged handoff.
@@ -1296,7 +1324,7 @@ async def handle_closing_grace_webhook(*, token: str, form: dict[str, str], sign
         if result.state.get("language"):
             state["language_profile"] = result.state["language"]
             language_code = state["language_code"] = _sarvam_language_code(state["language_profile"])
-        reply = _tool_failure_reply(language_code) if tool_failed else result.reply_text
+        reply = _spoken_tool_reply(result, tool_failed, language_code)
         state["recent_turns"].append({"speaker": "customer", "text": speech_result})
         state["recent_turns"].append({"speaker": "agent", "text": reply})
         state["agent_turns"] += 1

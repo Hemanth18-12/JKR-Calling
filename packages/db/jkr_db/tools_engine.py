@@ -459,11 +459,10 @@ async def _run_book_appointment(
     except Exception as exc:
         logger.warning("Failed to generate .ics calendar invite: %s", exc)
 
-    # For calls, confirmation is dispatched only by post-call intelligence
-    # after the call ends, not synchronously while the customer is waiting.
-    # Standalone bookings still use the same audited, consent-checked tool.
-    whatsapp_info = {"status": "pending"}
-    if call_session_id is None:
+    # The worker can see the task only after the booking commits. Post-call
+    # processing reuses this task, including failed or already sent tasks.
+    whatsapp_info = None
+    if not mock_call:
         from jkr_db.appointment_notifications import queue_appointment_confirmation
         whatsapp_info = await queue_appointment_confirmation(db, appointment=appointment)
 
