@@ -525,3 +525,31 @@ async def test_map_request_uses_approved_branch_once_with_service_consent(monkey
             assert task.payload["delivery_status"] == "submitted"
     finally:
         await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_deferred_calendar_export_claim_after_commit(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.modules.operations import calendar_worker
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws, call = seeded["workspace_id"], seeded["call_session"]
+    monkeypatch.setenv("DEFER_CALL_CALENDAR_SYNC", "true")
+    export = AsyncMock(return_value=({"status": "confirmed"}, None))
+    monkeypatch.setattr(calendar_worker, "sync_appointment", export)
+    monkeypatch.setattr("jkr_db.tools_engine.sync_appointment", export)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            result = _FakeTurnResult(tool_calls_requested=[_book_appointment_call()])
+            assert not await service._execute_tool_calls(
+                db, workspace_id=ws, call_session_id=call.id, call_session=call, result=result,
+            )
+            assert result.state["tool_results"]["book_appointment"]["appointment_id"]
+            assert not await calendar_worker.process_one(ws)
+            export.assert_not_awaited()
+        assert await calendar_worker.process_one(ws)
+        assert not await calendar_worker.process_one(ws)
+        export.assert_awaited_once()
+    finally:
+        await _cleanup(ws)

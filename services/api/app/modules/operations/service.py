@@ -203,6 +203,7 @@ async def create_appointment(
                 duration_minutes=duration_minutes,
                 location=location,
             )
+            appointment.external_calendar_event_id = gcal_event.get("id")
             gcal_link = gcal_event.get("htmlLink") or gcal_event.get("id")
             if gcal_link:
                 appointment.notes = f"{appointment.notes or ''}\n[Google Calendar: {gcal_link}]".strip()

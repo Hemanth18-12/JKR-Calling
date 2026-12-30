@@ -64,16 +64,19 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # Ensure voice-worker is running in background if on localhost/Render container
     asyncio.create_task(ensure_voice_worker_running(settings))
 
-    worker = None
+    workers = []
+    if os.getenv("DEFER_CALL_CALENDAR_SYNC", "").lower() == "true":
+        from app.modules.operations.calendar_worker import run as sync_calendar
+        workers.append(asyncio.create_task(sync_calendar()))
     if settings.appointment_whatsapp_enabled:
         from app.modules.operations.whatsapp import run
-        worker = asyncio.create_task(run(settings))
+        workers.append(asyncio.create_task(run(settings)))
     try:
         yield
     finally:
-        if worker:
+        for worker in workers:
             worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
+        await asyncio.gather(*workers, return_exceptions=True)
     event_loop_lag_monitor.stop()
     stop_voice_worker()
 

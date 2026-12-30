@@ -67,7 +67,7 @@ async def exchange_code_for_tokens(
     async with httpx.AsyncClient(timeout=15.0) as client:
         res = await client.post(GOOGLE_TOKEN_URL, data=data)
         if res.status_code != 200:
-            raise RuntimeError(f"Google token exchange failed ({res.status_code}): {res.text}")
+            raise RuntimeError(f"Google token exchange failed ({res.status_code})")
         return res.json()
 
 
@@ -86,7 +86,7 @@ async def refresh_access_token(
     async with httpx.AsyncClient(timeout=15.0) as client:
         res = await client.post(GOOGLE_TOKEN_URL, data=data)
         if res.status_code != 200:
-            raise RuntimeError(f"Google token refresh failed ({res.status_code}): {res.text}")
+            raise RuntimeError(f"Google token refresh failed ({res.status_code})")
         return res.json()
 
 
@@ -243,11 +243,9 @@ async def create_google_calendar_event(
         "description": description,
         "start": {
             "dateTime": start_time.isoformat(),
-            "timeZone": "Asia/Kolkata",
         },
         "end": {
             "dateTime": end_time.isoformat(),
-            "timeZone": "Asia/Kolkata",
         },
     }
     if location:
@@ -266,7 +264,7 @@ async def create_google_calendar_event(
     async with httpx.AsyncClient(timeout=15.0) as client:
         res = await client.post(url, json=event_body, headers=headers)
         if res.status_code not in (200, 201):
-            raise RuntimeError(f"Google Calendar event creation failed ({res.status_code}): {res.text}")
+            raise RuntimeError(f"Google Calendar event creation failed ({res.status_code})")
         data = res.json()
         data["is_simulated"] = False
         return data

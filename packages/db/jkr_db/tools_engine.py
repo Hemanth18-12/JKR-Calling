@@ -384,96 +384,23 @@ async def _run_book_appointment(
     db.add(appointment)
     await db.flush()
 
-    # Workspace configuration for branding and timezone
-    ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
-    workspace = ws_res.scalar_one_or_none()
-    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-    try:
-        local_scheduled_for = scheduled_for.astimezone(ZoneInfo((workspace.timezone if workspace else None) or "Asia/Kolkata"))
-    except ZoneInfoNotFoundError:
-        local_scheduled_for = scheduled_for.astimezone(UTC)
-
-    # --- Sync to Google Calendar if connected ---
-    gcal_info = None
-    try:
-        from jkr_db.integrations.google_calendar import (
-            create_google_calendar_event,
-            get_active_google_calendar_token,
-        )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        token, cal_id = (None, None) if mock_call else await get_active_google_calendar_token(
-            db, workspace_id=workspace_id, encryption_key=encryption_key
-        )
-        if token:
-            patient_name = contact.full_name or "Customer"
-            gcal_event = await create_google_calendar_event(
-                access_token=token,
-                calendar_id=cal_id,
-                summary=f"Appointment: {patient_name}",
-                description=f"Automated Booking via JKR Calling AI Agent\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}",
-                start_time=scheduled_for,
-                duration_minutes=30,
-                location=location,
-            )
-            gcal_info = {
-                "event_id": gcal_event.get("id"),
-                "html_link": gcal_event.get("htmlLink"),
-                "status": gcal_event.get("status"),
-            }
-            if appointment.notes:
-                appointment.notes = f"{appointment.notes}\n[Google Calendar Event: {gcal_event.get('id')}]"
-            else:
-                appointment.notes = f"[Google Calendar Event: {gcal_event.get('id')}]"
-            await db.flush()
-    except Exception as exc:
-        logger.warning("Google Calendar sync failed: %s", exc)
-
-    # --- Sync to Google Sheets if connected ---
-    gsheet_info = None
-    try:
-        from jkr_db.integrations.google_sheets import (
-            append_appointment_row,
-            get_active_google_sheets_token,
-        )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
-        gs_token, gs_cfg = (None, {}) if mock_call else await get_active_google_sheets_token(
-            db, workspace_id=workspace_id, encryption_key=encryption_key
-        )
-        if gs_token and gs_cfg.get("spreadsheet_id"):
-            patient_name = contact.full_name or "Customer"
-            await append_appointment_row(
-                access_token=gs_token,
-                spreadsheet_id=gs_cfg["spreadsheet_id"],
-                sheet_name=gs_cfg.get("sheet_name", "Appointments & Leads"),
-                values=[
-                    local_scheduled_for.strftime("%Y-%m-%d"),
-                    local_scheduled_for.strftime("%I:%M %p"),
-                    patient_name,
-                    contact.phone_e164,
-                    appointment.notes or "General Consultation",
-                    location,
-                    "Confirmed",
-                ],
-            )
-            gsheet_info = {"status": "synced", "spreadsheet_id": gs_cfg["spreadsheet_id"]}
-    except Exception as exc:
-        logger.warning("Google Sheets sync failed: %s", exc)
+    gcal_info = gsheet_info = None
+    if not mock_call:
+        if call_session_id and os.getenv("DEFER_CALL_CALENDAR_SYNC", "").lower() == "true":
+            from jkr_db.models.calls import CallEvent
+            db.add(CallEvent(workspace_id=workspace_id, call_session_id=call_session_id,
+                             event_type="appointment_sync_pending",
+                             payload={"appointment_id": str(appointment.id), "slot": scheduled_for.astimezone(UTC).isoformat()}))
+        else:
+            gcal_info, gsheet_info = await sync_appointment(db, appointment, contact)
 
     # --- Universal .ics Calendar Invite & 1-Tap Links ---
     ics_info = None
     try:
-        from jkr_db.calendar_invite import generate_ics_content, get_appointment_calendar_links
+        from jkr_db.calendar_invite import get_appointment_calendar_links
         patient_name = contact.full_name or "Customer"
         summary = f"Appointment: {patient_name}"
         description = f"Appointment with {patient_name}\nLocation: {location}\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}"
-        ics_text = generate_ics_content(
-            appointment_id=appointment.id,
-            summary=summary,
-            description=description,
-            start_time=scheduled_for,
-            duration_minutes=30,
-            location=location,
-        )
         calendar_links = get_appointment_calendar_links(
             appointment_id=appointment.id,
             summary=summary,
@@ -483,12 +410,6 @@ async def _run_book_appointment(
             location=location,
             workspace_id=workspace_id,
         )
-        invites_dir = os.path.join(os.getcwd(), "data", "calendar_invites")
-        os.makedirs(invites_dir, exist_ok=True)
-        ics_filepath = os.path.join(invites_dir, f"appointment_{appointment.id}.ics")
-        with open(ics_filepath, "w", encoding="utf-8") as f:
-            f.write(ics_text)
-
         gcal_1tap = calendar_links["google_calendar_url"]
         if appointment.notes:
             appointment.notes = f"{appointment.notes}\n[Google Calendar: {gcal_1tap}]"
@@ -497,7 +418,6 @@ async def _run_book_appointment(
         await db.flush()
 
         ics_info = {
-            "ics_file": ics_filepath,
             "ics_download_url": calendar_links["ics_download_url"],
             "google_calendar_url": calendar_links["google_calendar_url"],
             "outlook_calendar_url": calendar_links["outlook_calendar_url"],
@@ -926,3 +846,88 @@ def _run_send_email(tool_input: dict) -> dict:
         "note": "Email recorded locally as mock_sent.",
     }
 
+
+
+async def sync_appointment(db: AsyncSession, appointment: Appointment, contact: Contact):
+    """Existing opt-in Google integrations. The local appointment remains authoritative."""
+    workspace_id = appointment.workspace_id
+    scheduled_for = appointment.scheduled_for
+    location = appointment.location
+    ws_res = await db.execute(select(Workspace).where(Workspace.id == workspace_id))
+    workspace = ws_res.scalar_one_or_none()
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        local_scheduled_for = scheduled_for.astimezone(ZoneInfo((workspace.timezone if workspace else None) or "Asia/Kolkata"))
+    except ZoneInfoNotFoundError:
+        local_scheduled_for = scheduled_for.astimezone(UTC)
+
+    # --- Sync to Google Calendar if connected ---
+    gcal_info = None
+    try:
+        from jkr_db.integrations.google_calendar import (
+            create_google_calendar_event,
+            get_active_google_calendar_token,
+        )
+        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        token, cal_id = await get_active_google_calendar_token(
+            db, workspace_id=workspace_id, encryption_key=encryption_key
+        )
+        if token:
+            patient_name = contact.full_name or "Customer"
+            gcal_event = await create_google_calendar_event(
+                access_token=token,
+                calendar_id=cal_id,
+                summary=f"Appointment: {patient_name}",
+                description=f"Automated Booking via JKR Calling AI Agent\nReason: {appointment.notes or 'General Consultation'}\nPhone: {contact.phone_e164}",
+                start_time=scheduled_for,
+                duration_minutes=appointment.duration_minutes,
+                location=location,
+            )
+            appointment.external_calendar_event_id = gcal_event.get("id")
+            gcal_info = {
+                "event_id": gcal_event.get("id"),
+                "html_link": gcal_event.get("htmlLink"),
+                "status": gcal_event.get("status"),
+            }
+            if appointment.notes:
+                appointment.notes = f"{appointment.notes}\n[Google Calendar Event: {gcal_event.get('id')}]"
+            else:
+                appointment.notes = f"[Google Calendar Event: {gcal_event.get('id')}]"
+            await db.flush()
+    except Exception as exc:
+        logger.warning("Google Calendar sync failed (%s)", type(exc).__name__)
+        gcal_info = {"status": "failed"}
+
+    # --- Sync to Google Sheets if connected ---
+    gsheet_info = None
+    try:
+        from jkr_db.integrations.google_sheets import (
+            append_appointment_row,
+            get_active_google_sheets_token,
+        )
+        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        gs_token, gs_cfg = await get_active_google_sheets_token(
+            db, workspace_id=workspace_id, encryption_key=encryption_key
+        )
+        if gs_token and gs_cfg.get("spreadsheet_id"):
+            patient_name = contact.full_name or "Customer"
+            await append_appointment_row(
+                access_token=gs_token,
+                spreadsheet_id=gs_cfg["spreadsheet_id"],
+                sheet_name=gs_cfg.get("sheet_name", "Appointments & Leads"),
+                values=[
+                    local_scheduled_for.strftime("%Y-%m-%d"),
+                    local_scheduled_for.strftime("%I:%M %p"),
+                    patient_name,
+                    contact.phone_e164,
+                    appointment.notes or "General Consultation",
+                    location,
+                    "Confirmed",
+                ],
+            )
+            gsheet_info = {"status": "synced", "spreadsheet_id": gs_cfg["spreadsheet_id"]}
+    except Exception as exc:
+        logger.warning("Google Sheets sync failed (%s)", type(exc).__name__)
+        gsheet_info = {"status": "failed"}
+
+    return gcal_info, gsheet_info
