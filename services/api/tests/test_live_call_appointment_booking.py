@@ -366,3 +366,77 @@ def test_exact_receipt_spoken_without_whatsapp_question(language):
     reply = service._confirmed_booking_reply(receipt, {"language": language, "timezone": "Asia/Kolkata"})
     assert "5 PM" in reply
     assert "?" not in reply and "whatsapp" not in reply.casefold()
+
+
+@pytest.mark.asyncio
+async def test_inbound_signed_routing_reservation_and_status(monkeypatch):
+    """Synthetic provider, restricted PG. No network, messages or inference."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.modules.coins import service as coins
+    from app.modules.live_call import inbound
+    from jkr_db.models.agents import Agent
+    from jkr_db.models.providers import PhoneNumber
+    from jkr_db.session import workspace_scoped_session
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    agent_id = seeded["call_session"].agent_id
+    number = "+12025550127"
+    mapping = dict(number=number, agent_id=str(agent_id), workspace_id=str(ws),
+                   hours={str(day): ["00:00-24:00"] for day in range(7)})
+    settings = Settings(
+        _env_file=None, twilio_inbound_routes=json.dumps([mapping]), twilio_auth_token="fixture",
+        twilio_account_sid="ACmock", session_secret="offline-fixture-" * 3, enable_live_calls=True,
+        twilio_voice_transport="media_stream", public_webhook_base_url="https://example.invalid",
+        sarvam_api_key="fixture",
+    )
+    form = dict(AccountSid="ACmock", CallSid="CA" + uuid.uuid4().hex, Direction="inbound",
+                To=number, From="+919876500000", CallStatus="ringing")
+    redis = AsyncMock()
+    monkeypatch.setattr("jkr_db.pipeline.run_post_call_pipeline", AsyncMock())
+
+    def signed(path=""):
+        url = "https://example.invalid" + inbound.PATH + path
+        data = url + "".join(k + form[k] for k in sorted(form))
+        return base64.b64encode(hmac.new(b"fixture", data.encode(), hashlib.sha1).digest()).decode()
+
+    async def answer():
+        return await inbound.answer(settings=settings, form=form, signature=signed(), redis=redis)
+
+    try:
+        assert await answer() == inbound.REJECT  # no active number
+        async with workspace_scoped_session(ws) as db:
+            phone = PhoneNumber(workspace_id=ws, number_e164=number)
+            db.add(phone)
+            await db.flush()
+            agent = await db.get(Agent, agent_id)
+            agent.active_phone_number_id = phone.id
+        assert await answer() == inbound.REJECT  # no wallet
+        redis.set.assert_not_awaited()
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_or_create_wallet(db, workspace_id=ws)
+            wallet.trial_seconds_remaining = 120
+        assert "<Connect><Stream" in await answer()
+        assert await answer() == inbound.REJECT
+        redis.set.assert_awaited_once()
+        state = json.loads(redis.set.await_args.args[1])
+        assert state["customer_name"] == "Customer"  # never expose matching CRM identity
+        assert state["reserved_seconds"] == 120
+        assert (datetime.fromisoformat(state["inbound_expires_at"]) -
+                datetime.fromisoformat(state["answered_webhook_at"])).total_seconds() == 120
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_wallet_balance(db, workspace_id=ws)
+            assert wallet.reserved_seconds == 120
+        form["CallStatus"] = "completed"
+        for _ in range(2):
+            await inbound.settle(settings=settings, form=form, signature=signed("/status"))
+        async with workspace_scoped_session(ws) as db:
+            wallet = await coins.get_wallet_balance(db, workspace_id=ws)
+            assert wallet.reserved_seconds == 0 and wallet.trial_seconds_remaining == 120
+    finally:
+        await _cleanup(ws)
