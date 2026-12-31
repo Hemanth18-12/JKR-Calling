@@ -34,8 +34,8 @@ fun callPayload(agent: String, destination: String, number: String): JSONObject 
     }
 }
 
-class Workspace(app: Application) : AndroidViewModel(app) {
-    private val api = Api(app)
+class Workspace(app: Application, private val api: Backend) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, Api(app))
     var page by mutableStateOf(Page.Login)
         private set
     var busy by mutableStateOf(false)
@@ -168,6 +168,20 @@ class Workspace(app: Application) : AndroidViewModel(app) {
         val draft = api.request("/agents/$id/versions?clone_from_version_id=$version",
             "POST", workspace = workspace)
         open(Page.Business, JSONObject(selected.toString()).put("draft", draft.getString("id")))
+    }
+    fun requestDeletion() = run {
+        api.request("/auth/account-deletion","POST",json("confirmation" to "DELETE"))
+        message = "Your deletion request is awaiting review."
+    }
+    fun simulate() = run {
+        val result = api.request("/calls/test","POST",json("agent_id" to selected.getString("id")),workspace)
+        open(Page.Detail,result)
+    }
+    fun sendTurn(text: String?) = run {
+        val id = data.getString("call_id")
+        val action = if (text == null) "end" else "user-turn"
+        api.request("/calls/$id/$action","POST",text?.let { json("text" to it) },workspace)
+        open(Page.Detail,selected)
     }
     fun destination(path: String, body: JSONObject, method: String = "POST") = run {
         api.request("/live-call/destinations$path",method,body,workspace)

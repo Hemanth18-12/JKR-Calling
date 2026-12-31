@@ -43,6 +43,9 @@ fun Operations(m: Workspace) {
                 Tile(row.str("workspace_name"),row.str("role_key"),
                     if (id == m.workspace) Icons.Rounded.CheckCircle else Icons.Rounded.Business) { m.switch(id) }
             }
+            Confirm("Request account deletion","Send a request for review? Shared business records may be retained.",!m.busy) {
+                m.requestDeletion()
+            }
             TextButton(onClick = { m.logout() }) { Text("Sign out") }
         }
         Page.Wallet -> if (data.has("balance_coins")) {
@@ -75,6 +78,15 @@ fun Operations(m: Workspace) {
                     Text(turn.str("speaker") + "  " + turn.str("language"),color = if (customer) Mint else Gold)
                     Text(turn.str("text"))
                 }
+            }
+            if (data.optBoolean("is_mock") && data.str("ended_at").isBlank() &&
+                data.str("status") !in setOf("completed","failed","cancelled")) {
+                val text = field("Reply as the customer",multiline = true)
+                Action("Send reply",text.isNotBlank() && !m.busy) { m.sendTurn(text.trim()) }
+                TextButton(enabled = !m.busy,onClick = { m.sendTurn(null) }) { Text("End simulation") }
+            }
+            data.rows("audio_input_diagnostics").forEach { diagnostic ->
+                Note("Listening · " + diagnostic.str("status") + " " + diagnostic.str("language_code"))
             }
             val metrics = data.rows("latency_metrics")
             if (metrics.isNotEmpty()) Heading("Backend timings")

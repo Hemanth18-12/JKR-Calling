@@ -70,17 +70,24 @@ private class Session(context: Context) {
     }
 }
 
-class Api(context: Context) {
+interface Backend {
+    suspend fun signedIn(): Boolean
+    suspend fun clear()
+    suspend fun request(path: String, method: String = "GET", body: JSONObject? = null,
+                        workspace: String = ""): JSONObject
+}
+
+class Api(context: Context) : Backend {
     private val session = Session(context)
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(70, TimeUnit.SECONDS)
         .callTimeout(80, TimeUnit.SECONDS).retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
-    suspend fun signedIn() = withContext(Dispatchers.IO) { session.read() != null }
-    suspend fun clear() = withContext(Dispatchers.IO) { session.clear() }
+    override suspend fun signedIn() = withContext(Dispatchers.IO) { session.read() != null }
+    override suspend fun clear() = withContext(Dispatchers.IO) { session.clear() }
 
-    suspend fun request(path: String, method: String = "GET", body: JSONObject? = null,
-                        workspace: String = ""): JSONObject = withContext(Dispatchers.IO) {
+    override suspend fun request(path: String, method: String, body: JSONObject?,
+                        workspace: String): JSONObject = withContext(Dispatchers.IO) {
         val url = BuildConfig.API_ORIGIN + "/api/v1" + path
         val builder = Request.Builder().url(url)
         if (workspace.isNotBlank()) builder.url(builder.build().url.newBuilder()

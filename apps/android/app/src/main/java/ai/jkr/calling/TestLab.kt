@@ -42,6 +42,7 @@ fun TestLab(m: Workspace) {
     val data = m.data
     val agent = m.selected
     Heading(agent.str("name"))
+    OutlinedButton(onClick = { m.simulate() }, enabled = !m.busy) { Text("Try a text simulation") }
     if (!data.has("items")) {
         Note("Test destinations unavailable. Refresh to reconnect.")
         return

@@ -105,6 +105,8 @@ fun Business(m: Workspace) {
     val policy = v.optJSONObject("escalation_policy") ?: JSONObject()
     val profile = policy.optJSONObject("business_profile") ?: JSONObject()
     val greeting = field("Opening line",v.str("greeting_text"),multiline = true)
+    val disclosure = field("AI disclosure",v.str("ai_disclosure_text"),multiline = true)
+    val closing = field("Closing line",v.str("closing_text"),multiline = true)
     val objective = select("Goal",mapOf("book_appointment" to "Book appointments",
         "qualify_and_route" to "Answer enquiries","qualify_lead" to "Introduce products",
         "renewal_reminder" to "Renewals","collect_feedback" to "Collect feedback"),
@@ -145,6 +147,7 @@ fun Business(m: Workspace) {
             .put("timezone",zone).put("services",services).put("prices",prices).put("hours",hours)
             .put("phone",phone).put("offer",offer).put("offer_expires",expires).put("branches",edited)
         val body = json("greeting_text" to greeting,"primary_objective" to objective,
+            "ai_disclosure_text" to disclosure,"closing_text" to closing,
             "escalation_policy" to JSONObject(policy.toString()).put("business_profile",updated))
         m.save("/agents/" + m.selected.getString("id") + "/versions/" + v.getString("id"),
             body,Page.Agent,"PATCH",m.selected)
