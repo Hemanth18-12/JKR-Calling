@@ -394,7 +394,10 @@ async def start_live_test_call(
     if agent.published_version_id is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Agent has no published version")
 
-    version_result = await db.execute(select(AgentVersion).where(AgentVersion.id == agent.published_version_id))
+    version_result = await db.execute(select(AgentVersion).where(
+        AgentVersion.id == agent.published_version_id, AgentVersion.agent_id == agent_id,
+        AgentVersion.workspace_id == workspace_id, AgentVersion.status == "published",
+    ))
     version = version_result.scalar_one_or_none()
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Published agent version not found")

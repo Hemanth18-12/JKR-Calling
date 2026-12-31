@@ -293,18 +293,25 @@ async def process_turn(
     after_address = new_state.pop("asked_slot_after_address", False)
     if booking_context and after_address and explicit_slot_reply(answer):
         booking_request = True
+    # Corrections only apply to a proposed slot, never to a committed visit.
+    correcting_time = new_state.get("pending_appointment_slot") and re.fullmatch(
+        r"(?:change|move) (?:that|the|my) appointment to \d{1,2}(?::\d{2})? ?(?:am|pm)", answer
+    )
     slot_response = booking_context and (
-        explicit_slot_reply(answer)
+        correcting_time or explicit_slot_reply(answer)
         or (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
         or (new_state.get("pending_appointment_slot") and answer in _BOOKING_YES)
     )
     from jkr_conversation.sales_flow import YES, NO
 
+    permission_given = (live and new_state.get("sales_stage") == "permission" and
+            answer in {"yes, you can talk now", "yes you can talk now", "you can talk now",
+                       "yes, go ahead", "go ahead", "మాట్లాడండి", "हाँ बोलिए"})
     sales_response = (
         live
         and not new_state.get("pending_confirmation")
         and new_state.get("sales_stage") in {"permission", "interest", "offer"}
-        and answer in YES | NO
+        and (permission_given or answer in YES | NO)
     )
     safety = live and (policy.detect_do_not_call(answer) or policy.detect_wrong_number(answer)
                        or policy.detect_human_handoff(answer))
@@ -509,7 +516,7 @@ async def process_turn(
             new_state["asked_to_finish"] = True
             decision = PlannerDecision(action="ASK_FIELD", reason="check_before_closing")
         else:
-            decision = guard_sales(decision, state=new_state, extraction=extraction, utterance=customer_utterance)
+            decision = guard_sales(decision, state=new_state, extraction=extraction, utterance="yes" if permission_given else customer_utterance)
         if decision.reason == "sales_date":
             known_fields = dict(new_state["known_fields"])
             field_confidence = dict(new_state["field_confidence"])
@@ -540,7 +547,9 @@ async def process_turn(
                     new_state.pop("pending_slot_iso", None)
                     new_state.pop("pending_appointment_slot", None)
                     decision = PlannerDecision(action="DEFER_QUESTION", reason="appointment_availability_unverified")
-    if business_answer and decision.answer_question_first:
+    if decision.reason == "sales_interest" and (intro := business_answers.overview(new_state, now)):
+        business_answer = business_answers.BusinessAnswer("services", intro, "overview")
+    elif business_answer and decision.answer_question_first:
         # A branch answer or fee enquiry cannot authorize the pending appointment.
         new_state.pop("pending_appointment_slot", None)
         new_state.pop("pending_slot_iso", None)
@@ -652,11 +661,14 @@ async def process_turn(
 
     t0 = time.perf_counter()
     new_state.pop("requested_map_branch", None)
+    if business_answer and business_answer.source:
+        new_state["last_business_topic"] = business_answer.topic
     if (business_answer and business_answer.source == "branches.address"
             and business_answers.requests_map(customer_utterance) and live):
         new_state["requested_map_branch"] = new_state.get("selected_branch")
     raw_reply = business_answer.text if business_answer else await prompt_builder.generate(
         decision=decision, extraction=extraction, state=new_state, rag_chunks=rag_chunks,
+        profile_context=business_answers.approved_context(new_state, customer_utterance, now),
         conversation_policy=conversation_policy, business_identity=business_identity,
         language=new_state.get("language", "en-IN"), recent_turns=recent_turns, llm_client=client,
         engine_mode=engine_mode, customer_utterance=customer_utterance, response_mode=response_mode,

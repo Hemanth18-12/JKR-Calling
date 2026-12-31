@@ -173,3 +173,80 @@ async def test_address_then_exact_slot_without_inference_or_implicit_consent(lan
     recap = await turn(answer.state, slot)
     assert recap.state["pending_slot_iso"]
     assert not recap.call_should_end
+
+
+DENTAL = {
+    "description": "Family dentistry", "services": "Dental cleaning, fillings and braces",
+    "prices": "Consultation 400 rupees; Dental cleaning 1000 rupees",
+    "facts": {"Doctors": "Dr Rao", "Doctor availability": "Mon-Fri 9am", "FAQs": "Parking available"},
+    "offer": "Cleaning 20% off", "offer_expires": "2026-12-31",
+}
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Yes, you can talk now.", "fillings"),
+    ("Yes, which services do you have? Can you tell me the details of the services?", "braces"),
+    ("What is your company?", "Family dentistry"),
+    ("Which doctors are available today?", "Mon-Fri"),
+    ("What is the consultation fee?", "400"),
+    ("How much does dental cleaning cost?", "1000"),
+    ("Are there any discounts?", "20%"),
+])
+async def test_published_profile_live(question, expected):
+    result = await turn(conversation(DENTAL), question)
+    assert expected in result.reply_text
+    assert "Would you be interested" not in result.reply_text
+
+
+async def test_repeat_then_correct_slot():
+    first = await turn(conversation(DENTAL), "Which services do you provide?")
+    second = await turn(first.state, "Explain the same information in Telugu.")
+    third = await turn(second.state, "Explain it in Hindi.")
+    assert "braces" in second.reply_text and "మా" in second.reply_text
+    assert "braces" in third.reply_text and "हमारे" in third.reply_text
+    booked = await turn(third.state, "Can you book an appointment tomorrow at 5 PM?")
+    assert "5:00 PM" in booked.reply_text
+    changed = await turn(booked.state, "Change that appointment to 6 PM.")
+    assert "6:00 PM" in changed.reply_text and "5:00 PM" not in changed.reply_text
+
+
+@pytest.mark.parametrize("language", PROFILES)
+async def test_catalog_without_documents(language):
+    result = await turn(conversation({"services": "Silk scarves"}, language, "Thread Shop"), "Which products do you sell?")
+    assert "Silk scarves" in result.reply_text
+
+
+def test_prompt_facts_filtered_and_bounded():
+    from jkr_conversation.business_answers import approved_context
+    state = conversation({**DENTAL, "offer_expires": "2026-12-29",
+                          "facts": {**DENTAL["facts"], **{str(i): "x"*500 for i in range(20)}}})
+    context = approved_context(state, "Do you have parking?", NOW)
+    assert "Parking available" in context and "20%" not in context and len(context) <= 3200
+
+
+async def test_unknown_service_is_not_quoted_as_cleaning(monkeypatch):
+    from jkr_conversation import rag
+    from types import SimpleNamespace
+
+    async def no_match(*args, **kwargs):
+        return [], False, SimpleNamespace(embedding_ms=0, vector_search_ms=0, total_ms=0)
+
+    monkeypatch.setattr(rag, "search_knowledge_with_timing", no_match)
+
+    class FakeProvider:
+        async def complete_json(self, **kwargs):
+            return None
+
+        async def complete_text(self, *, system, **kwargs):
+            assert "Parking available" in system and "Dental cleaning" in system
+            assert "No Confident Match" not in system
+            assert "Would you be interested?" not in system
+            return "I don't have a verified price for whitening."
+
+    result = await process_turn(
+        None, workspace_id=uuid4(), call_session_id=uuid4(), state=conversation(DENTAL), now=NOW,
+        customer_utterance="How much does whitening cost?", conversation_policy=ConversationPolicySnapshot(),
+        llm_client=FakeProvider(),
+    )
+    assert "whitening" in result.reply_text and "1000" not in result.reply_text
+    assert not result.tool_calls_requested

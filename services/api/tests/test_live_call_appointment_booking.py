@@ -553,3 +553,53 @@ async def test_deferred_calendar_export_claim_after_commit(monkeypatch):
         export.assert_awaited_once()
     finally:
         await _cleanup(ws)
+
+
+async def test_published_business_snapshot_in_media_turn():
+    from app.config import Settings
+    from app.modules.agents import service as agents
+    from app.modules.agents.schemas import AgentVersionUpdate
+    from app.modules.live_call.transport.transitional_bridge import process_known_transcript_turn
+    from jkr_conversation.state import new_conversation_state
+    from jkr_db.models.agents import Agent, AgentVersion
+    from jkr_db.models.calls import CallSession
+    from jkr_db.session import workspace_scoped_session
+
+    first = await _seed_workspace_agent_and_call()
+    other = await _seed_workspace_agent_and_call()
+    ws, call = first["workspace_id"], first["call_session"]
+    ids = dict(workspace_id=ws, agent_id=call.agent_id)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            assert await db.get(AgentVersion, other["call_session"].agent_version_id) is None
+            agent = await db.get(Agent, call.agent_id)
+            saved = await db.get(CallSession, call.id)
+            for number, services in enumerate(["Cleaning and braces", "New catalogue"]):
+                draft = await agents.create_version(db, **ids, clone_from_version_id=agent.published_version_id)
+                update = AgentVersionUpdate(escalation_policy={"business_profile": {
+                    "category": "Hospital or clinic", "business_type": "clinic", "timezone": "Asia/Kolkata",
+                    "services": services, "prices": "Cleaning 1000 rupees",
+                }})
+                await agents.update_version(db, **ids, version_id=draft.id, escalation_policy=update.escalation_policy)
+                assert draft.id != agent.published_version_id
+                await agents.publish_version(db, **ids, version_id=draft.id)
+                if not number:
+                    saved.agent_version_id = agent.published_version_id
+                    saved.state = dict(new_conversation_state(objective="book_appointment", language="en-IN"),
+                                       live_real_call=True, sales_stage="permission", business_identity=agent.business_identity,
+                                       business_profile=draft.escalation_policy["business_profile"])
+        async with workspace_scoped_session(ws) as db:
+            agent = await db.get(Agent, call.agent_id)
+            latest = await db.get(AgentVersion, agent.published_version_id)
+            assert latest.escalation_policy["business_profile"]["services"] == "New catalogue"
+            runtime = {"business_identity": agent.business_identity, "recent_turns": [], "next_sequence_index": 1}
+            for speech in ("Yes, you can talk now.", "Yes, which services do you have?"):
+                result = await process_known_transcript_turn(
+                    db, **ids, call_session_id=call.id, speech_result=speech, stt_metadata={},
+                    redis_state=runtime, settings=Settings(_env_file=None, enable_live_calls=False),
+                )
+                assert "braces" in result.reply_text and "New catalogue" not in result.reply_text
+                assert not result.force_close
+    finally:
+        await _cleanup(ws)
+        await _cleanup(other["workspace_id"])

@@ -740,6 +740,8 @@ async def test_streaming_response_mode_prompt_reflects_rag_evidence_gathered_bef
     workspace_id, call_id = await _seed_workspace_with_knowledge_and_call()
     try:
         state = new_conversation_state(objective="book_appointment", language="en-IN")
+        state["business_profile"] = {"facts": {"Departments": "Orthodontics"}, "offer": "stale deal",
+                                     "offer_expires": "2000-01-01", "timezone": "Asia/Kolkata"}
         fake = _FakeStreamingLLMClient(events=[
             LLMResponseStarted(request_id="r1"),
             TextDelta(text="It costs between 8000 and 12000 rupees."),
@@ -755,6 +757,7 @@ async def test_streaming_response_mode_prompt_reflects_rag_evidence_gathered_bef
         assert result.rag_chunks
         assert fake.last_system is not None
         assert "8000" in fake.last_system
+        assert "Orthodontics" in fake.last_system and "stale deal" not in fake.last_system
     finally:
         await _cleanup(workspace_id)
 
