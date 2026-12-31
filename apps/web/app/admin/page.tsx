@@ -28,7 +28,7 @@ export default async function AdminPage() {
     }),
     adminCoinsApi.listTopupRequests(undefined, { cookieHeader }).catch((err) => {
       console.error("[ADMIN REQUESTS FETCH ERROR]", err);
-      return [];
+      return null;
     }),
   ]);
 

@@ -158,11 +158,18 @@ export function CallDetail({ call, toolExecutions, workspaceId }: { call: CallDe
                 <CardTitle className="flex items-center gap-2 text-base"><Gauge className="h-4 w-4 text-primary" /> Backend timing</CardTitle>
                 <Badge variant="outline">{latency.kind}</Badge>
               </div>
-              <CardDescription>Each average uses its own samples. Playback marks cannot verify what a caller heard.</CardDescription>
+              <CardDescription>Stage averages use independent samples. First media measures server output. Handset timing requires a separate measurement.</CardDescription>
             </CardHeader>
             <CardContent>
               {latency.greeting !== null && <Metric label="Answer webhook to greeting" value={latency.greeting} />}
               {latency.onset !== null && <Metric label="Speech end to first media" value={latency.onset} />}
+              {latency.onsetSamples > 0 && <div className="rounded-lg bg-surface-raised p-2">
+                <p className="text-xs font-semibold">Server onset · {latency.onsetSamples} turn samples</p>
+                <Metric label="Median" value={latency.onsetP50} />
+                <Metric label="95th percentile" value={latency.onsetP95} />
+                {latency.onsetSamples < 20 && <p className="text-xs text-muted-foreground">With fewer than 20 samples, p95 is the slowest observed turn.</p>}
+              </div>}
+              <Metric label="Handset response onset" value={latency.handset} />
               {latency.media !== null && <Metric label="Committed turn to first media" value={latency.media} />}
               {(!call.voice_timings?.length || latency.fetch !== null) && <Metric label="Audio retrieval" value={latency.fetch} />}
               <Metric label="Speech recognition" value={latency.stt} />

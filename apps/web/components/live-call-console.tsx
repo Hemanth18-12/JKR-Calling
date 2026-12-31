@@ -3,8 +3,10 @@
 import type { CallListItem } from "@jkr/contracts";
 import { callsApi } from "@jkr/sdk";
 import { Badge, Button, CallPulse, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, useToast, VoiceWaveform } from "@jkr/ui";
-import { Headphones, MessageSquarePlus, PhoneForwarded, PhoneOff, Radio, Send, ShieldAlert, Sparkles, UserCheck } from "lucide-react";
+import { Headphones, MessageSquarePlus, PhoneForwarded, Radio, Send, ShieldAlert, Sparkles, UserCheck } from "lucide-react";
 import * as React from "react";
+import Link from "next/link";
+import { EndCallButton } from "./end-call-button";
 
 interface LiveTurn {
   turn_ref: string;
@@ -13,9 +15,10 @@ interface LiveTurn {
   is_interrupted: boolean;
 }
 
-function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: string }) {
+function LiveTranscript({ workspaceId, callId, canStop, isMock }: { canStop: boolean; isMock: boolean; workspaceId: string; callId: string }) {
   const { toast } = useToast();
   const [turns, setTurns] = React.useState<LiveTurn[]>([]);
+  const [streamLost, setStreamLost] = React.useState(false);
   const [ended, setEnded] = React.useState(false);
   const [whisperText, setWhisperText] = React.useState("");
   const [whisperSent, setWhisperSent] = React.useState(false);
@@ -46,9 +49,8 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
       setEnded(true);
       source.close();
     });
-    source.addEventListener("error", () => {
-      source.close();
-    });
+    source.addEventListener("open", () => setStreamLost(false));
+    source.addEventListener("error", () => setStreamLost(true));
 
     return () => source.close();
   }, [workspaceId, callId]);
@@ -113,42 +115,25 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
     }
   };
 
-  const handleEndCall = async () => {
-    setActionLoading(true);
-    try {
-      await callsApi.terminate(workspaceId, callId, "supervisor_terminated");
-      setEnded(true);
-    } catch (err) {
-      toast({
-        title: "Could not terminate call",
-        description: err instanceof Error ? err.message : "Call may still be active. Refresh to verify.",
-        variant: "danger",
-      });
-    } finally {
-      setActionLoading(false);
-    }
-  };
-
-
   return (
     <Card className={`h-full flex flex-col ${!ended ? "border-secondary/40 shadow-live-glow" : ""}`}>
       <CardHeader className="border-b border-border/50 pb-3">
         <CardTitle className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <CallPulse active={!ended} isMock={false} size="md" />
+            <CallPulse active={!ended && !streamLost} isMock={isMock} size="md" />
             <div className="flex flex-col">
               <span className={`text-sm font-semibold ${ended ? "text-muted-foreground" : "text-secondary"}`}>
-                {ended ? "Call ended" : "Live: streaming"}
+                {ended ? "Call ended" : streamLost ? "Updates interrupted" : "Call in progress"}
               </span>
               {!ended && (
-                <span className="text-xs text-muted-foreground">Real-time SSE event stream</span>
+                <span className="text-xs text-muted-foreground">{streamLost ? "Event stream interrupted. Check call history." : "Call event stream"}</span>
               )}
             </div>
           </div>
 
           {!ended && (
             <div className="flex items-center gap-2">
-              <VoiceWaveform active={!ended} size="md" variant="live" />
+              <VoiceWaveform active={!ended && !streamLost} size="md" variant="live" />
             </div>
           )}
         </CardTitle>
@@ -158,7 +143,7 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
         {isBargedIn ? (
           <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300 flex items-center gap-2">
             <UserCheck className="h-4 w-4 shrink-0" />
-            <span>Human Supervisor Barged In: AI agent is muted. Audio channeled to your desk.</span>
+            <span>Takeover requested. Verify audio routing with the caller.</span>
           </div>
         ) : null}
 
@@ -191,8 +176,8 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
       {/* Supervisor Actions Toolbar */}
       {!ended && (
         <div className="border-t border-border/60 bg-surface/60 p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
                 variant={isListening ? "secondary" : "outline"}
@@ -201,7 +186,7 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
                 onClick={handleToggleListen}
               >
                 <Headphones className="h-3.5 w-3.5" />
-                {isListening ? "Listening In (Active)" : "Listen In"}
+                {isListening ? "Listen requested" : "Listen In"}
               </Button>
 
               <Button
@@ -216,15 +201,7 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
               </Button>
             </div>
 
-            <Button
-              size="sm"
-              variant="destructive"
-              className="text-xs h-8"
-              onClick={handleEndCall}
-            >
-              <PhoneOff className="h-3.5 w-3.5" />
-              Terminate
-            </Button>
+            {canStop && <EndCallButton workspaceId={workspaceId} callId={callId} />}
           </div>
 
           {/* Whisper Mode Prompt Bar */}
@@ -240,7 +217,7 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
             </Button>
           </form>
           {whisperSent && (
-            <p className="text-[11px] text-emerald-400 font-medium">✨ Whisper injected into AI LLM context.</p>
+            <p className="text-[11px] text-emerald-400 font-medium">Whisper request accepted.</p>
           )}
 
           {/* Supervisor Live Notes & Disposition */}
@@ -327,14 +304,17 @@ function SupervisorConsoleNotes({ callId }: { callId: string }) {
   );
 }
 
-export function LiveCallConsole({ workspaceId, initialCalls }: { workspaceId: string; initialCalls: CallListItem[] }) {
+export function LiveCallConsole({ workspaceId, initialCalls, canStop }: { canStop: boolean; workspaceId: string; initialCalls: CallListItem[] }) {
   const [calls, setCalls] = React.useState<CallListItem[]>(initialCalls);
   const [selected, setSelected] = React.useState<string | null>(initialCalls[0]?.call_id ?? null);
   const [isLiveActive, setIsLiveActive] = React.useState(initialCalls.length > 0);
 
+  const [stale, setStale] = React.useState(false);
+
   // Auto-poll for live calls and recently executed calls every 2.5 seconds
   React.useEffect(() => {
     let mounted = true;
+    let timer: ReturnType<typeof setTimeout>;
     const fetchCalls = async () => {
       try {
         const inProgress = await callsApi.list(workspaceId, "in_progress");
@@ -353,15 +333,18 @@ export function LiveCallConsole({ workspaceId, initialCalls }: { workspaceId: st
           setIsLiveActive(false);
           setSelected((prev) => (prev && recent.some((c) => c.call_id === prev) ? prev : (recent[0]?.call_id ?? null)));
         }
+        setStale(false);
       } catch {
-        // quiet background poll error
+        if (mounted) setStale(true);
+      } finally {
+        if (mounted) timer = setTimeout(fetchCalls, 2500);
       }
     };
 
-    const interval = setInterval(fetchCalls, 2500);
+    void fetchCalls();
     return () => {
       mounted = false;
-      clearInterval(interval);
+      clearTimeout(timer);
     };
   }, [workspaceId]);
 
@@ -369,14 +352,16 @@ export function LiveCallConsole({ workspaceId, initialCalls }: { workspaceId: st
     return (
       <EmptyState
         icon={Radio}
-        title="No calls currently running"
-        description="Start a Test Lab call or launch a campaign: calls will appear here automatically."
+        title={stale ? "Live status unavailable" : "No calls currently running"}
+        description="This view refreshes automatically."
       />
     );
   }
 
+  const current = calls.find(c => c.call_id === selected);
   return (
     <div className="grid gap-6 lg:grid-cols-3">
+      {stale && <p role="alert" className="lg:col-span-3">Showing the last known status. Retrying…</p>}
       {/* Call selector */}
       <Card className="lg:col-span-1">
         <CardHeader className="pb-3">
@@ -419,7 +404,15 @@ export function LiveCallConsole({ workspaceId, initialCalls }: { workspaceId: st
 
       {/* Transcript panel */}
       <div className="lg:col-span-2">
-        {selected ? <LiveTranscript workspaceId={workspaceId} callId={selected} /> : null}
+        {current && (current.status === "in_progress" ? (
+          <LiveTranscript key={current.call_id} workspaceId={workspaceId} callId={current.call_id}
+            canStop={canStop} isMock={Boolean(current.is_mock)} />
+        ) : (
+          <Card><CardContent className="space-y-3 p-6">
+            <p>This call’s latest status is {current.status.replace(/_/g, " ")}.</p>
+            <Link href={`/app/calls/${current.call_id}` as never} className="underline">View call record</Link>
+          </CardContent></Card>
+        ))}
       </div>
     </div>
   );

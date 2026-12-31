@@ -49,11 +49,12 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
+import { paymentProofPath } from "@/lib/payment-proof";
 
 interface AdminDashboardProps {
   currentUser: UserOut;
   initialOverview: AdminDashboardOverview | null;
-  initialRequests: CoinTopupRequestOut[];
+  initialRequests: CoinTopupRequestOut[] | null;
 }
 
 export function AdminDashboard({
@@ -65,7 +66,8 @@ export function AdminDashboard({
   const { toast } = useToast();
 
   const [overview, setOverview] = React.useState<AdminDashboardOverview | null>(initialOverview);
-  const [requests, setRequests] = React.useState<CoinTopupRequestOut[]>(initialRequests);
+  const [requests, setRequests] = React.useState<CoinTopupRequestOut[]>(initialRequests ?? []);
+  const [dataError, setDataError] = React.useState(!initialOverview || !initialRequests);
   const [activeTab, setActiveTab] = React.useState<"requests" | "users" | "revenue">("requests");
 
   const [loading, setLoading] = React.useState(false);
@@ -80,6 +82,7 @@ export function AdminDashboard({
   // Approve dialog state
   const [approvingId, setApprovingId] = React.useState<string | null>(null);
   const [approveNotes, setApproveNotes] = React.useState("");
+  const reviewLock = React.useRef(false);
   const [actionBusy, setActionBusy] = React.useState(false);
 
   // Reject dialog state
@@ -95,12 +98,14 @@ export function AdminDashboard({
       ]);
       setOverview(newOverview);
       setRequests(newRequests);
+      setDataError(false);
       toast({
         title: "Admin Data Refreshed",
         description: "Overview metrics and top-up queue updated.",
         variant: "default",
       });
     } catch (err: any) {
+      setDataError(true);
       toast({
         title: "Refresh Failed",
         description: err?.message || "Could not reload data.",
@@ -113,6 +118,8 @@ export function AdminDashboard({
 
   const handleApprove = async () => {
     if (!approvingId) return;
+    if (reviewLock.current) return;
+    reviewLock.current = true;
     setActionBusy(true);
     try {
       await adminCoinsApi.approveTopup(approvingId, { notes: approveNotes.trim() || undefined });
@@ -131,12 +138,15 @@ export function AdminDashboard({
         variant: "danger",
       });
     } finally {
+      reviewLock.current = false;
       setActionBusy(false);
     }
   };
 
   const handleReject = async () => {
     if (!rejectingId) return;
+    if (reviewLock.current) return;
+    reviewLock.current = true;
     setActionBusy(true);
     try {
       await adminCoinsApi.rejectTopup(rejectingId, {
@@ -157,6 +167,7 @@ export function AdminDashboard({
         variant: "danger",
       });
     } finally {
+      reviewLock.current = false;
       setActionBusy(false);
     }
   };
@@ -193,11 +204,6 @@ export function AdminDashboard({
     }
   };
 
-  const safeScreenshotUrl = (url: string | null | undefined) => {
-    if (!url) return "";
-    if (url.startsWith("/api/v1/coins/screenshots/") || url.startsWith("https://")) return url;
-    return "";
-  };
 
   // Filtered requests
   const filteredRequests = requests.filter((r) => {
@@ -232,8 +238,8 @@ export function AdminDashboard({
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Top Admin Navbar */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-surface/95 backdrop-blur-md px-4 sm:px-8 py-3.5">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+      <header className="sm:sticky top-0 z-30 border-b border-border/80 bg-surface/95 backdrop-blur-md px-4 sm:px-8 py-3.5">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-amber-600 shadow-md shadow-primary/20 border border-primary/30">
               <ShieldCheck className="h-5 w-5 text-black stroke-[2.5]" />
@@ -243,10 +249,6 @@ export function AdminDashboard({
                 <span className="font-extrabold text-base tracking-tight text-foreground">
                   JKR Admin Console
                 </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Live System
-                </span>
               </div>
               <p className="text-xs text-muted-foreground font-mono">
                 Operator: <span className="text-primary font-bold">Platform Super Admin</span>
@@ -254,16 +256,16 @@ export function AdminDashboard({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Pending Top-ups Notification Bell */}
             <button
               type="button"
               onClick={() => setActiveTab("requests")}
               className="relative p-2 rounded-lg border border-border/80 bg-surface-raised/80 hover:bg-surface-raised hover:border-primary/40 transition-colors"
-              title={`${pendingCount} pending top-up requests`}
+              disabled={dataError} title={dataError ? "Queue unavailable" : `${pendingCount} pending top-up requests`}
             >
               <Bell className="h-4 w-4 text-foreground" />
-              {pendingCount > 0 && (
+              {!dataError && pendingCount > 0 && (
                 <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 text-black px-1 text-[10px] font-black shadow-sm shadow-amber-500/50 animate-pulse">
                   {pendingCount}
                 </span>
@@ -314,6 +316,11 @@ export function AdminDashboard({
 
       {/* Main Content Area */}
       <main className="max-w-7xl mx-auto p-4 sm:p-8 space-y-8">
+        {dataError ? (
+          <p role="alert" className="rounded-xl border border-border p-4">
+            Unable to load current platform data. Use Refresh before reviewing any payments.
+          </p>
+        ) : <>
         {/* KPI Summary Cards Grid */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {/* Card 1: Total Revenue (Income Overview) */}
@@ -430,7 +437,7 @@ export function AdminDashboard({
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex items-center gap-2 border-b border-border/80 pb-3">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border/80 pb-3">
           <Button
             size="sm"
             variant={activeTab === "requests" ? "gradient" : "ghost"}
@@ -439,7 +446,7 @@ export function AdminDashboard({
           >
             <Clock className="h-3.5 w-3.5 mr-1.5" />
             Top-up Requests &amp; Approvals
-            {pendingCount > 0 && (
+            {!dataError && pendingCount > 0 && (
               <span className="ml-2 rounded-full bg-amber-500 text-black px-1.5 py-0.2 text-[10px] font-black">
                 {pendingCount}
               </span>
@@ -585,14 +592,14 @@ export function AdminDashboard({
                             <button
                               type="button"
                               onClick={() => {
-                                setActiveScreenshotUrl(req.screenshot_url);
+                                setActiveScreenshotUrl(paymentProofPath(req.id) ?? null);
                                 setActiveScreenshotReq(req);
                               }}
                               className="group flex items-center gap-2.5 rounded-xl border border-border/80 bg-surface-raised/90 p-1.5 hover:border-primary/60 hover:bg-surface-raised transition-all text-left shadow-sm"
                             >
                               <div className="h-11 w-11 rounded-lg overflow-hidden bg-black/60 relative flex items-center justify-center border border-border shrink-0 shadow-inner group-hover:ring-2 group-hover:ring-primary/40 transition-all">
                                 <img
-                                  src={req.screenshot_url}
+                                  src={paymentProofPath(req.id)}
                                   alt="Payment Proof"
                                   className="h-full w-full object-cover transition-transform group-hover:scale-105"
                                   onError={(e) => {
@@ -917,6 +924,7 @@ export function AdminDashboard({
             </Card>
           </div>
         )}
+        </>}
       </main>
 
       {/* Screenshot Zoom Modal */}
@@ -946,7 +954,7 @@ export function AdminDashboard({
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={safeScreenshotUrl(activeScreenshotUrl) || undefined}
+                  href={activeScreenshotUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-primary hover:underline flex items-center gap-1 font-semibold px-2.5 py-1 rounded bg-primary/10 border border-primary/20"
@@ -1070,7 +1078,7 @@ export function AdminDashboard({
                       <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
                         <span>Customer Payment Screenshot:</span>
                         <a
-                          href={safeScreenshotUrl(reqToApprove.screenshot_url) || undefined}
+                          href={paymentProofPath(reqToApprove.id)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-primary hover:underline flex items-center gap-1 text-[11px]"
@@ -1081,12 +1089,12 @@ export function AdminDashboard({
                       <div
                         className="relative max-h-56 w-full overflow-hidden rounded-lg border border-border bg-black/70 flex items-center justify-center cursor-pointer group"
                         onClick={() => {
-                          setActiveScreenshotUrl(reqToApprove.screenshot_url);
+                          setActiveScreenshotUrl(paymentProofPath(reqToApprove.id) ?? null);
                           setActiveScreenshotReq(reqToApprove);
                         }}
                       >
                         <img
-                          src={reqToApprove.screenshot_url}
+                          src={paymentProofPath(reqToApprove.id)}
                           alt="Payment Proof"
                           className="max-h-56 w-auto object-contain transition-transform group-hover:scale-102"
                         />
@@ -1161,12 +1169,12 @@ export function AdminDashboard({
                     <div
                       className="relative max-h-36 w-full overflow-hidden rounded-lg border border-border bg-black/70 flex items-center justify-center cursor-pointer"
                       onClick={() => {
-                        setActiveScreenshotUrl(reqToReject.screenshot_url);
+                        setActiveScreenshotUrl(paymentProofPath(reqToReject.id) ?? null);
                         setActiveScreenshotReq(reqToReject);
                       }}
                     >
                       <img
-                        src={reqToReject.screenshot_url}
+                        src={paymentProofPath(reqToReject.id)}
                         alt="Payment Proof"
                         className="max-h-36 w-auto object-contain"
                       />

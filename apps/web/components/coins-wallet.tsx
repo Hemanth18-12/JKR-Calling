@@ -44,8 +44,8 @@ import * as React from "react";
 interface CoinsWalletProps {
   workspaceId: string;
   initialWallet: CoinWalletOut;
-  initialRequests: CoinTopupRequestOut[];
-  initialTransactions: CoinTransactionOut[];
+  initialRequests: CoinTopupRequestOut[] | null;
+  initialTransactions: CoinTransactionOut[] | null;
 }
 
 const TIER_FEATURES: Record<string, string[]> = {
@@ -84,8 +84,8 @@ export function CoinsWallet({
   const router = useRouter();
   const { toast } = useToast();
   const [wallet, setWallet] = React.useState<CoinWalletOut>(initialWallet);
-  const [requests, setRequests] = React.useState<CoinTopupRequestOut[]>(initialRequests);
-  const [transactions, setTransactions] = React.useState<CoinTransactionOut[]>(initialTransactions);
+  const [requests, setRequests] = React.useState(initialRequests);
+  const [transactions, setTransactions] = React.useState(initialTransactions);
   const [activeTab, setActiveTab] = React.useState<"tiers" | "requests" | "deductions">("tiers");
 
   const [previewModalUrl, setPreviewModalUrl] = React.useState<string | null>(null);
@@ -107,7 +107,7 @@ export function CoinsWallet({
     }
   };
 
-  const pendingRequests = requests.filter((r) => r.status === "pending");
+  const pendingRequests = requests?.filter((r) => r.status === "pending") ?? [];
   const remaining = wallet.available_seconds;
   const minutes = Math.floor(remaining / 60);
   const seconds = remaining % 60;
@@ -269,7 +269,7 @@ export function CoinsWallet({
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4">
-            {requests.length === 0 ? (
+            {!requests ? <p role="alert">Payment history unavailable. Refresh before submitting another payment.</p> : requests.length === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 No top-up requests yet. Select a tier above to recharge.
               </p>
@@ -331,7 +331,7 @@ export function CoinsWallet({
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-4">
-            {transactions.length === 0 ? (
+            {!transactions ? <p role="alert">Usage deductions unavailable. Refresh to try again.</p> : transactions.length === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 No call usage recorded yet. Make a call to see coin deductions.
               </p>

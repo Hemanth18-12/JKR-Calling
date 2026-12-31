@@ -59,12 +59,23 @@ export function CoinPaymentClient({
   // Duplicate submission guard ref: guarantees immediate synchronous locking
   const isSubmittingRef = React.useRef(false);
 
+  const pendingReader = React.useRef<FileReader | null>(null);
+  const clearProof = () => {
+    pendingReader.current?.abort();
+    pendingReader.current = null;
+    setScreenshotPreview(null);
+    setScreenshotBase64(null);
+    setPreviewModalOpen(false);
+  };
+  React.useEffect(() => () => pendingReader.current?.abort(), []);
+
   const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
   const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    clearProof();
 
     if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       toast({
@@ -87,7 +98,12 @@ export function CoinPaymentClient({
     }
 
     const reader = new FileReader();
+    pendingReader.current = reader;
+    reader.onerror = () => {
+      toast({ title: "Could not read screenshot", description: "Choose the file again.", variant: "danger" });
+    };
     reader.onload = () => {
+      if (reader !== pendingReader.current) return;
       const result = reader.result as string;
       setScreenshotBase64(result);
       setScreenshotPreview(result);
@@ -300,7 +316,14 @@ export function CoinPaymentClient({
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setSelectedTierId(t.id)}
+                    disabled={uploading}
+                    onClick={() => {
+                      if (selectedTier.id === t.id) return;
+                      clearProof();
+                      setUtrReference("");
+                      if (fileInputRef.current) fileInputRef.current.value = "";
+                      setSelectedTierId(t.id);
+                    }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all border ${
                       isCurrent
                         ? "bg-primary text-black border-primary shadow-sm"

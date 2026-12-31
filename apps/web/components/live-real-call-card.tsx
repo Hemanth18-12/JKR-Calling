@@ -19,13 +19,16 @@ import Link from "next/link";
 import * as React from "react";
 
 import { isTerminalCall, isValidTestPhone } from "@/lib/call-test-state";
+import { EndCallButton } from "./end-call-button";
 import { TestDestinations } from "./test-destinations";
 import { inputStatusLabel, summarizeCall } from "@/lib/call-diagnostics";
 
 export function LiveRealCallCard({
   workspaceId,
   agentId,
+  canStop,
 }: {
+  canStop: boolean;
   workspaceId: string;
   agentId: string;
 }) {
@@ -42,6 +45,7 @@ export function LiveRealCallCard({
   );
   const [detail, setDetail] = React.useState<CallDetail | null>(null);
   const [stale, setStale] = React.useState(false);
+  const [walletAttempt, setWalletAttempt] = React.useState(0);
   const [available, setAvailable] = React.useState<number | null>(null);
   const requestLock = React.useRef(false);
   const status = detail?.status ?? started?.status;
@@ -56,7 +60,7 @@ export function LiveRealCallCard({
       .catch(() => { if (!controller.signal.aborted) setAvailable(null); });
     if (started) window.dispatchEvent(new Event("jkr-wallet-changed"));
     return () => controller.abort();
-  }, [workspaceId, started, terminal]);
+  }, [workspaceId, started, terminal, walletAttempt]);
 
   React.useEffect(() => {
     if (!started) return;
@@ -90,7 +94,7 @@ export function LiveRealCallCard({
     if (
       requestLock.current ||
       active ||
-      available === 0 ||
+      (available == null || available <= 0) ||
       !authorized ||
       !ready
     )
@@ -107,6 +111,7 @@ export function LiveRealCallCard({
         customer_name: customerName.trim() || undefined,
       });
       setStarted(result);
+      setAuthorized(false);
       toast({
         title: "Call requested",
         description:
@@ -192,6 +197,9 @@ export function LiveRealCallCard({
                 )}
               </div>
             )}
+            {active && canStop && (
+              <EndCallButton key={started.call_id} workspaceId={workspaceId} callId={started.call_id} />
+            )}
             <Link
               href={`/app/calls/${started.call_id}` as never}
               className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
@@ -235,13 +243,16 @@ export function LiveRealCallCard({
           </span>
         </label>
         <div className="flex items-center justify-between text-sm" role="status">
-          <span>{available === null ? "Check wallet for available time" : `${available} seconds available`}</span>
+          <span>
+            {available === null ? <>Calling time unavailable. <button type="button" className="underline"
+              onClick={() => setWalletAttempt(n => n + 1)}>Refresh</button></> : `${available} seconds available`}
+          </span>
           <Link className="underline" href="/app/billing">Wallet</Link>
         </div>
         <Button
           onClick={call}
           loading={calling}
-          disabled={active || available === 0 || !authorized || !ready}
+          disabled={active || (available == null || available <= 0) || !authorized || !ready}
           className="w-full font-semibold"
         >
           <PhoneCall className="mr-1.5 h-4 w-4" />{" "}
