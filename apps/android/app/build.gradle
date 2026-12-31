@@ -13,16 +13,35 @@ def configureIdentity = { variant, packageId ->
     if (!config.exists()) config = file('google-services.json')
     def doc = config.exists() ? new groovy.json.JsonSlurper().parse(config) : null
     def client = doc?.client?.find { it.client_info?.android_client_info?.package_name == packageId }
-    def web = client?.oauth_client?.find { it.client_type == 3 }?.client_id
+    if (config.exists() && !client) {
+        logger.warn("Google Sign-In disabled for ${variant.name}: ${config.name} has no Android client entry for '${packageId}'")
+    }
+    def web = (client?.oauth_client?.find { it.client_type == 3 }?.client_id
+        ?: client?.services?.appinvite_service?.other_platform_oauth_client?.find { it.client_type == 3 }?.client_id)
+    if (web instanceof String) web = web.trim()
     def hashes = client?.oauth_client?.findAll {
         it.client_type == 1 && it.android_info?.package_name == packageId
-    }?.collect { it.android_info?.certificate_hash }?.findAll { it ==~ /[0-9A-Fa-f]{40}/ }
-    def values = [GOOGLE_CLIENT: web, FIREBASE_PROJECT: doc?.project_info?.project_id,
-        FIREBASE_APP: client?.client_info?.mobilesdk_app_id,
-        FIREBASE_KEY: client?.api_key?.find { it.current_key }?.current_key,
-        ANDROID_CERTS: hashes?.join(',')]
-    def ready = values.values().every { it } && web.endsWith('.apps.googleusercontent.com')
-    if (client && !ready) throw new GradleException("Missing OAuth client or signing certificate for $packageId")
+    }?.collect {
+        (it.android_info?.certificate_hash ?: '').toString().replace(':', '').trim().toLowerCase(java.util.Locale.ROOT)
+    }?.findAll { it ==~ /[0-9a-f]{40}/ }?.unique() ?: []
+    def projectId = doc?.project_info?.project_id?.toString()?.trim() ?: ''
+    def appId = client?.client_info?.mobilesdk_app_id?.toString()?.trim() ?: ''
+    def apiKey = client?.api_key?.find { it.current_key }?.current_key?.toString()?.trim() ?: ''
+    def values = [
+        GOOGLE_CLIENT: (web instanceof String) ? web : '',
+        FIREBASE_PROJECT: projectId,
+        FIREBASE_APP: appId,
+        FIREBASE_KEY: apiKey,
+        ANDROID_CERTS: hashes.join(',')
+    ]
+    def missing = values.findAll { k, v -> !v }.keySet().toList()
+    if (values.GOOGLE_CLIENT && !values.GOOGLE_CLIENT.endsWith('.apps.googleusercontent.com')) {
+        missing.add('GOOGLE_CLIENT (must end with .apps.googleusercontent.com)')
+    }
+    def ready = missing.isEmpty()
+    if (client && !ready) {
+        throw new GradleException("Incomplete Google Sign-In config for ${packageId} in ${config.name}. Missing/invalid: ${missing.join(', ')}")
+    }
     values.each { k, v ->
         variant.buildConfigField 'String', k, groovy.json.JsonOutput.toJson(ready ? v : '')
     }
@@ -34,8 +53,8 @@ android {
         applicationId 'ai.jkr.calling'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '1.3.0'
+        versionCode 5
+        versionName '1.4.0'
         buildConfigField 'String', 'API_ORIGIN', '"' + origin + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }

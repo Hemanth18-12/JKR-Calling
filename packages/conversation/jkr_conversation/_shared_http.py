@@ -9,22 +9,54 @@ _shared_http.py's identical pattern for the Sarvam-facing clients.
 
 from __future__ import annotations
 
+import asyncio
+import weakref
+
 import httpx
 
-_shared_client: httpx.AsyncClient | None = None
+_DEFAULT_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0)
+_clients_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_fallback_client: httpx.AsyncClient | None = None
+
+
+def _build_client(timeout: float) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=5.0, read=timeout, write=10.0, pool=5.0),
+        limits=_DEFAULT_LIMITS,
+    )
 
 
 def get_shared_http_client(*, timeout: float = 15.0) -> httpx.AsyncClient:
-    global _shared_client
-    import asyncio
-
-    loop = None
+    global _fallback_client
+    loop: asyncio.AbstractEventLoop | None = None
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         pass
 
-    if _shared_client is None or _shared_client.is_closed or getattr(_shared_client, "_loop", None) not in (None, loop):
-        _shared_client = httpx.AsyncClient(timeout=timeout)
-        setattr(_shared_client, "_loop", loop)
-    return _shared_client
+    if loop is None:
+        if _fallback_client is None or _fallback_client.is_closed:
+            _fallback_client = _build_client(timeout)
+        return _fallback_client
+
+    client = _clients_by_loop.get(loop)
+    if client is None or client.is_closed:
+        client = _build_client(timeout)
+        _clients_by_loop[loop] = client
+    return client
+
+
+async def close_shared_http_client() -> None:
+    """Close the pooled HTTP client for the active event loop (and fallback)."""
+    global _fallback_client
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        client = _clients_by_loop.pop(loop, None)
+        if client is not None and not client.is_closed:
+            await client.aclose()
+    if _fallback_client is not None and not _fallback_client.is_closed:
+        await _fallback_client.aclose()
+        _fallback_client = None

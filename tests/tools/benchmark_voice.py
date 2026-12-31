@@ -51,8 +51,13 @@ async def onset(delays, streaming):
 
 
 async def benchmark():
+    print(
+        "[SIMULATED] Synthetic paired delay benchmark — NOT real telephone/PSTN or live provider latency.\n"
+        "[ASSUMPTIONS] Batch: fetch 0.65-1.20s, STT 1.80-3.10s, LLM 1.00-2.00s, TTS 2.80-4.40s | "
+        "Streaming: persistent sockets, STT final 0.35-0.75s, extraction 0.25-0.65s, first phrase 0.15-0.45s, TTS first audio 0.18-0.55s | n=40 trials, seed=42."
+    )
     rng = random.Random(42)
-    samples = []
+    trial_coros = []
     for _ in range(40):
         # Batch delay ranges center on the supplied English observations.
         fetch = rng.uniform(.65, 1.2)
@@ -65,9 +70,47 @@ async def benchmark():
         batch = (fetch, stt, extraction, phrase, rest, tts)
         # Streaming assumes persistent sockets, partial recognition and audio.
         stream = (0, rng.uniform(.35, .75), extraction, phrase, rest, rng.uniform(.18, .55))
-        samples.append(await asyncio.gather(onset(batch, False), onset(stream, True)))
-    for name, values in zip(("batch", "streaming"), zip(*samples)):
+        trial_coros.append((batch, stream))
+    samples = []
+    for i in range(0, len(trial_coros), 20):
+        chunk = trial_coros[i : i + 20]
+        batch_res = await asyncio.gather(*(onset(b, False) for b, _ in chunk))
+        stream_res = await asyncio.gather(*(onset(s, True) for _, s in chunk))
+        samples.extend(zip(batch_res, stream_res))
+    for name, values in zip(("simulated_batch", "simulated_streaming"), zip(*samples)):
         print(name, summary(values))
+    local_cpu_microbenchmark()
+
+
+def local_cpu_microbenchmark(iterations: int = 200):
+    """Real local-CPU measurements (zero network, zero provider calls)."""
+    from jkr_conversation import fast_router, formatter, objections, policy
+    from jkr_conversation.engine import _detect_language_switch
+    from jkr_conversation.schemas import ConversationPolicySnapshot, ExtractionResult
+    from jkr_conversation.speakable_chunker import SpeakableChunker
+
+    snap = ConversationPolicySnapshot()
+    fmt = formatter.SpokenResponseFormatter(language="te-en-IN")
+    ext = ExtractionResult(turn_intent="answer")
+    samples = [
+        ("chunker_te_en", lambda: (c := SpeakableChunker(), c.feed("Dr. Rao fee ₹1,500.50 ఉంది అండి. రేపు 11 AMకి slot check చేద్దామా?"), c.flush())),
+        ("formatter_te_en", lambda: fmt.format("Please meet Dr. Rao. Fee is ₹1,500.50 at https://maps.app.goo.gl/test. Okay అండి?")),
+        ("policy_backstop", lambda: policy.apply_backstop(ext, raw_text="Please don't confirm my appointment, what is the price?")),
+        ("fast_router_ack", lambda: fast_router.route(customer_utterance="okay.", state={}, conversation_policy=snap)),
+        ("detect_objections", lambda: objections.detect_objections("I feel your feedback form is accurate and ideal, also expensive")),
+        ("lang_switch", lambda: _detect_language_switch("what is the price for root canal?", "te-en-IN")),
+    ]
+    print(f"[MEASURED LOCAL CPU] In-process Python timings ({iterations} iterations each, zero network/API):")
+    for name, fn in samples:
+        times_us = []
+        for _ in range(iterations):
+            t0 = time.perf_counter()
+            fn()
+            times_us.append((time.perf_counter() - t0) * 1_000_000)
+        times_us.sort()
+        p50 = round(statistics.median(times_us), 1)
+        p95 = round(times_us[math.ceil(len(times_us) * .95) - 1], 1)
+        print(f"  {name}: p50={p50}us p95={p95}us")
 
 
 def vad(model, samples):

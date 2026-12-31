@@ -77,8 +77,9 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
   const send = async () => {
     if (!callId || !input.trim()) return;
     const text = input.trim();
+    const pendingId = crypto.randomUUID();
     setInput("");
-    setMessages((prev) => [...prev, { id: crypto.randomUUID(), speaker: "customer", text }]);
+    setMessages((prev) => [...prev, { id: pendingId, speaker: "customer", text }]);
     setSending(true);
     try {
       const result = await callsApi.submitUserTurn(workspaceId, callId, text);
@@ -106,6 +107,8 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
       });
       setState(result.conversation_state);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== pendingId));
+      setInput(text);
       toast({
         title: "Could not send",
         description: err instanceof ApiClientError ? err.message : undefined,
@@ -121,6 +124,11 @@ export function TestLabChat({ workspaceId, agentId }: { workspaceId: string; age
     try {
       const result = await callsApi.end(workspaceId, callId);
       setEnded(result);
+      coinsApi
+        .getWallet(workspaceId)
+        .then((w) => setCoinBalance(w.available_seconds))
+        .catch(() => {});
+      window.dispatchEvent(new Event("jkr-wallet-changed"));
       toast({ title: "Call ended", description: `Outcome: ${result.outcome_category}`, variant: "success" });
     } catch (err) {
       toast({

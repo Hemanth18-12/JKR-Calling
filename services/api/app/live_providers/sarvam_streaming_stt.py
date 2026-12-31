@@ -120,18 +120,23 @@ def _parse_event(data: dict) -> STTEvent | None:
     if event == "config.update.ack" or event == "config.updated":
         return STTReconfigured(raw=data)
     if event == "error":
+        raw_status = data.get("status_code")
+        status_code = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else (
+            int(raw_status.strip()) if isinstance(raw_status, str) and raw_status.strip().isdigit() else None
+        )
         return STTError(
             code=data.get("code"), message=data.get("message") or "", is_fatal=bool(data.get("is_fatal", False)),
-            status_code=data.get("status_code"), raw=data,
+            status_code=status_code, raw=data,
         )
     return None
 
 
 class SarvamStreamingSTT:
     def __init__(self, *, api_key: str, config: StreamingSTTConfig, ws_url: str = REALTIME_STT_WS_URL):
-        if not api_key:
+        cleaned_key = api_key.strip()
+        if not cleaned_key:
             raise NotConfiguredError("SARVAM_API_KEY is not set")
-        self._api_key = api_key
+        self._api_key = cleaned_key
         self._config = config
         self._ws_url = ws_url
         self._ws: ClientConnection | None = None

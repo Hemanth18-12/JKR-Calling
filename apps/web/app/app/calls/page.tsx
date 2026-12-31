@@ -10,13 +10,12 @@ import { getActiveWorkspaceContext } from "@/lib/session";
 export default async function CallsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string }>;
+  searchParams: { filter?: string };
 }) {
   const { workspace, cookieHeader } = await getActiveWorkspaceContext();
   if (!workspace) notFound();
 
-  const params = await searchParams;
-  const filter = params.filter ?? "all";
+  const filter = searchParams.filter ?? "all";
 
   const calls = await callsApi.list(workspace.id, undefined, { cookieHeader });
 

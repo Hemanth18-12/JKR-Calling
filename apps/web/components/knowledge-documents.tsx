@@ -290,14 +290,7 @@ export function KnowledgeDocuments({
   const [wizardStep, setWizardStep] = React.useState<number>(1);
   const [wizardLanguage, setWizardLanguage] = React.useState<"en" | "te" | "hi">("en");
   const [answers, setAnswers] = React.useState<QuestionnaireAnswers>(() => {
-    // Autosave restoration from localStorage
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem(`jkr_kb_draft_${workspaceId}_${initialAgentId || "all"}`);
-        if (saved) return JSON.parse(saved);
-      } catch {}
-    }
-    // Prefill from selected agent if available
+    // Prefill identically on server and client to avoid hydration mismatches.
     const activeAgent = agents.find((a) => a.id === initialAgentId);
     return {
       business_name: activeAgent?.name ?? "",
@@ -305,14 +298,24 @@ export function KnowledgeDocuments({
       team_languages: "Telugu, Hindi, English",
     };
   });
+  const draftLoadedRef = React.useRef(false);
+
+  // Restore saved draft after hydration
+  React.useEffect(() => {
+    if (draftLoadedRef.current) return;
+    draftLoadedRef.current = true;
+    try {
+      const saved = localStorage.getItem(`jkr_kb_draft_${workspaceId}_${initialAgentId || "all"}`);
+      if (saved) setAnswers(JSON.parse(saved));
+    } catch {}
+  }, [workspaceId, initialAgentId]);
 
   // Autosave to localStorage
   React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      try {
-        localStorage.setItem(`jkr_kb_draft_${workspaceId}_${selectedAgentId}`, JSON.stringify(answers));
-      } catch {}
-    }
+    if (!draftLoadedRef.current) return;
+    try {
+      localStorage.setItem(`jkr_kb_draft_${workspaceId}_${selectedAgentId}`, JSON.stringify(answers));
+    } catch {}
   }, [answers, workspaceId, selectedAgentId]);
 
   // AI Generated preview state

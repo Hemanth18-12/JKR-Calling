@@ -1,39 +1,86 @@
-# JKR Calling for Android 1.3
+# JKR Calling for Android 1.4.0
 
-The Android launcher displays a native Jetpack Compose activity. It needs Android 8 or newer and internet access. There is no browser activity, web view or app-link dependency. Static shortcuts open Agents, Calls, Appointments and Wallet inside the app. No phone, contact, microphone or SMS runtime permission is required.
+The Android launcher displays a 100% native Jetpack Compose activity (`versionCode 5`, `versionName 1.4.0`). It requires Android 8.0 (API 26) or newer and internet access. There is no browser wrapper, WebView, Trusted Web Activity, or app-link dependency. Static shortcuts open Agents, Calls, Appointments, and Wallet inside the app. No phone, contacts, microphone, SMS, or broad storage runtime permission is required.
 
 ## Sign in
 
-Use a JKR password or request an email code for the address attached to an existing account, including accounts created through Google. New users can sign up with email. The native Google account picker is enabled for builds with matching Firebase Android configuration and a registered signing certificate. The Android Keystore protects the saved session. Signing out removes it locally and requests server revocation. Sign out before handing a device to another person.
+Use a JKR email/password or request a 6-digit email OTP code for an existing account (including accounts created via Google on the web). New users can sign up with email. The native Google account picker activates automatically on builds that include matching Firebase Android configuration and a registered signing certificate SHA-1. The Android Keystore protects the saved encrypted session cookie. Signing out clears local state and requests server-side session revocation.
 
-## Workflows
+## Native workflows (v1.4.0)
 
-- Create or select a workspace, configure agents in five language profiles, edit draft greetings, business and branch details, then publish. The web editor retains advanced voice, tool and policy controls.
-- Tap a published agent under Home to open Test Lab. Text simulation uses the server simulation endpoint. For phone calls choose a saved destination or use an approved international number. Confirm permission before dialing. Live calls can incur charges. New SMS verification is only available when configured on the API and can incur separate charges. The client never grants its own access.
-- Open Calls for conversations, listening errors, average timings and expandable per-turn measurements. The interval from speech end to first audio sent excludes handset playback. Refresh for recent updates. Open Visits for existing appointments, booking, rescheduling and cancellation. Native pickers show the device time zone.
-- More provides follow-up tasks, staff handoffs, workspace selection, contacts, wallet information, logout and deletion requests. Campaign management, integrations, bulk imports, billing transactions, advanced analytics and administration remain on the website.
+- **Top-bar Coins & Profile**: Every signed-in screen displays a compact live coin balance pill (showing exact coin balance or free trial hint when balance is 0, loading `...`, unavailable `--`, or role-restricted `—` without faking zero) and a circular initials Profile button beside Refresh. Designed to fit cleanly on `360dp` narrow phones.
+- **Profile (`Page.Profile`)**: Shows initials avatar, full name, email, phone (when returned by `/auth/me`), role badge, platform admin / verified badges (when present), active workspace switcher, wallet quick summary with **Buy coins** & **Open Wallet** actions, app version & privacy summary, typed-`DELETE` account deletion request dialog, and sign-out confirmation.
+- **Wallet (`Page.Wallet`)**: Displays live balance, available calling time, remaining trial seconds, reserved seconds, total recharged/spent coins (`GET /api/v1/coins/wallet`), **Purchase coins** CTA, live coin packages (`GET /api/v1/coins/tiers`), pending review notice, top-up request history (`GET /api/v1/coins/topup-requests`), recent transaction ledger (`GET /api/v1/coins/transactions`), and owner-only **Reconcile stuck calls** (`POST /api/v1/coins/reconcile`).
+- **Purchase Coins (`Page.BuyCoins`)**:
+  1. Select a live package from `/api/v1/coins/tiers` (shows retry if unavailable; never hardcodes fallback prices).
+  2. Pay via verified PhonePe UPI QR (`res/drawable-nodpi/payment_qr.png`, merchant `tejavath Hemanth`, `8019101606@ybl`), **Copy UPI** button, or **Open UPI** (`upi://pay?...`) with safe fallback if no UPI app is installed.
+  3. Attach a payment screenshot using the Android Photo Picker (`PickVisualMedia`, no storage permission needed), auto-downscaled and compressed under 1.5 MB (`PNG` preferred, `JPEG` fallback if large) with tap-to-zoom preview.
+  4. Enter the required 4–64 character UTR / UPI Transaction ID and submit with synchronous double-submit protection to `POST /api/v1/coins/topup-requests`.
+  5. Note: Submitting top-ups requires the `billing:manage` permission (`workspace_owner` or platform admin). Other roles see a clear warning before paying.
+- **Agents, Test Lab, Calls, Appointments, Contacts, Follow-ups, Staff Handoffs**: Full native workflows matching v1.3, plus a quick **Buy coins** button in Test Lab when balance is zero.
 
-## Build
+## Build & CI
 
-From apps/android with JDK 17 and Android SDK platform 36 installed, run:
+From `apps/android` with JDK 17 and Android SDK platform 36 installed:
 
-    bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :app:bundleRelease
-    bash gradlew :app:connectedDebugAndroidTest
+```bash
+bash gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :app:bundleRelease
+bash gradlew :app:connectedDebugAndroidTest
+```
 
-Set -PjkrApiOrigin=https://example.org to point at a separate HTTPS API origin. The default is https://jkr-api.onrender.com. Never include provider secrets in the APK.
+Set `-PjkrApiOrigin=https://example.org` to target a different bare HTTPS API origin (default: `https://jkr-api.onrender.com`). Never include private signing keys or provider secrets in the APK or Git.
 
-Download JKR-Android-review from a successful Android review build in GitHub Actions. Extract the archive and install app-debug.apk on a test device. Debug ID ai.jkr.calling.debug uses a temporary signing key on CI. If a prior debug APK was signed with another key, Android requires removing the old debug build first, clearing its local app data. Server-side records remain on the account.
+Push to a PR or trigger `.github/workflows/android-review.yml` on GitHub Actions to run unit tests, lint, `apksigner verify`, `app-debug.apk` artifact upload (`JKR-Android-review`), unsigned `app-release.aab` verification, and API 34 emulator instrumentation tests (`connectedDebugAndroidTest`).
 
-The release ID is ai.jkr.calling. The release bundle is unsigned unless the build machine supplies JKR_ANDROID_KEYSTORE, JKR_ANDROID_STORE_PASSWORD, JKR_ANDROID_KEY_ALIAS and JKR_ANDROID_KEY_PASSWORD. Keep those outside Git. A review APK is not a store release. Use a stable signing key for distributed updates.
+## Release signing keystore
 
-## Optional Google account picker
+Create and store a stable upload keystore outside Git:
 
-Register ai.jkr.calling (release) or ai.jkr.calling.debug (review) in the Firebase project configured by the API. Use the SHA-1 from the actual signing certificate. Use Play App Signing's certificate for store installs. Enable the Google provider, download the refreshed Android google-services.json and place it in app/src/release/ or app/src/debug/ before building. The file is ignored by Git. Never put an admin key or client secret in the project. BuildConfig contains only public mobile client metadata.
+```bash
+keytool -genkeypair -v -keystore jkr-release.jks -alias jkr-upload \
+  -keyalg RSA -keysize 2048 -validity 10000
+```
 
-The build reads the package-specific Android entry, registered fingerprints and web OAuth client ID. Unconfigured builds and unmatched signing keys keep email sign-in. CI creates a temporary debug key per runner. Use a stable private key for ongoing provider testing. Verify cancellation, account choice, returning to the correct workspace, sign-out and login again on a device with Play Services. The picker sends its Google credential to Firebase and only the resulting Firebase ID token goes to JKR. Native Google authentication requires independent device testing.
+Configure CI/build environment variables (never commit these):
 
-## Test Lab and staff review
+- `JKR_ANDROID_KEYSTORE` — absolute path to `jkr-release.jks`
+- `JKR_ANDROID_STORE_PASSWORD`
+- `JKR_ANDROID_KEY_ALIAS`
+- `JKR_ANDROID_KEY_PASSWORD`
 
-Review the displayed balance and masked destination before confirming a call. Formatting characters are removed from international phone numbers. Workspace permissions, destination approval and wallet checks are enforced on the server. An unavailable wallet does not indicate a zero balance. No call or text is sent by viewing the page.
+The release application ID is `ai.jkr.calling`. The debug/review application ID is `ai.jkr.calling.debug`.
 
-In More, open Follow-ups or Staff handoffs to review outstanding work. Open the original conversation when linked. Accepting a handoff updates its assignment only. A live phone transfer is not performed. Message delivery is separate from staff completion.
+## Firebase Android Google Sign-In setup
+
+The backend verifies Firebase ID tokens against `FIREBASE_PROJECT_ID` (`jkr-calling-d62f9`). To enable native Google Sign-In in Android builds:
+
+1. In Firebase Console → **Project settings → General → Your apps → Add app → Android**, register:
+   - **Release app**: package name `ai.jkr.calling`
+   - **Debug/review app**: package name `ai.jkr.calling.debug`
+2. Add both **SHA-1** and **SHA-256** fingerprints for every signing certificate you will install:
+   - From a keystore:
+     ```bash
+     keytool -list -v -keystore /path/to/jkr-release.jks -alias jkr-upload
+     ```
+   - From Gradle debug/release signing config:
+     ```bash
+     cd apps/android && bash gradlew signingReport
+     ```
+   - From a built APK:
+     ```bash
+     apksigner verify --print-certs app-debug.apk
+     ```
+   - For Google Play installs, copy the **App signing key certificate** SHA-1 and SHA-256 from **Play Console → Setup → App integrity**.
+3. Ensure **Authentication → Sign-in method → Google** is enabled and that a **Web OAuth client (`client_type == 3`, ending in `.apps.googleusercontent.com`)** exists in Google Cloud / Firebase.
+4. Download the refreshed `google-services.json` and place it locally (gitignored!) at:
+   - `apps/android/app/src/debug/google-services.json` (for `ai.jkr.calling.debug`)
+   - `apps/android/app/src/release/google-services.json` (for `ai.jkr.calling`)
+5. `app/build.gradle` validates and extracts only public mobile metadata:
+   - `project_info.project_id` → `FIREBASE_PROJECT`
+   - `client[].client_info.mobilesdk_app_id` → `FIREBASE_APP`
+   - `client[].api_key[].current_key` → `FIREBASE_KEY`
+   - `client[].oauth_client[]` (or `services.appinvite_service.other_platform_oauth_client[]`) `client_type == 3` → `GOOGLE_CLIENT`
+   - `client[].oauth_client[]` `client_type == 1` `android_info.certificate_hash` (matching package name) → `ANDROID_CERTS`
+6. Never commit `google-services.json`, service account keys, or OAuth client secrets. When a build lacks config or its signing SHA-1 doesn't match `ANDROID_CERTS`, the app safely keeps email/password + email OTP sign-in enabled and shows an honest status note.
+
+Verify cancellation, no-account handling, workspace routing, sign-out, and re-login on a physical Android device with Google Play Services.

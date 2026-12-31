@@ -142,6 +142,12 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
     }
   };
 
+  const safeScreenshotUrl = (url: string | null | undefined) => {
+    if (!url) return "";
+    if (url.startsWith("/api/v1/coins/screenshots/") || url.startsWith("https://")) return url;
+    return "";
+  };
+
   const filteredRequests = requests.filter((r) => {
     if (filter !== "all" && r.status !== filter) return false;
     if (searchQuery.trim()) {
@@ -149,7 +155,9 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
       const matchEmail = r.user_email?.toLowerCase().includes(q);
       const matchWs = r.workspace_name?.toLowerCase().includes(q);
       const matchId = r.id.toLowerCase().includes(q);
-      return matchEmail || matchWs || matchId;
+      const matchUtr = r.utr_reference?.toLowerCase().includes(q);
+      const matchCode = r.request_code?.toLowerCase().includes(q);
+      return Boolean(matchEmail || matchWs || matchId || matchUtr || matchCode);
     }
     return true;
   });
@@ -488,7 +496,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={activeScreenshotUrl}
+                  href={safeScreenshotUrl(activeScreenshotUrl) || undefined}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-primary hover:underline flex items-center gap-1 font-semibold px-2.5 py-1 rounded bg-primary/10 border border-primary/20"
@@ -529,6 +537,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       size="sm"
                       onClick={() => {
                         setRejectingId(activeScreenshotReq.id);
+                        setRejectReason("");
                         setActiveScreenshotUrl(null);
                         setActiveScreenshotReq(null);
                       }}
@@ -542,6 +551,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       size="sm"
                       onClick={() => {
                         setApprovingId(activeScreenshotReq.id);
+                        setApproveNotes("");
                         setActiveScreenshotUrl(null);
                         setActiveScreenshotReq(null);
                       }}
@@ -610,7 +620,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
                         <span>Customer Payment Screenshot:</span>
                         <a
-                          href={reqToApprove.screenshot_url}
+                          href={safeScreenshotUrl(reqToApprove.screenshot_url) || undefined}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-primary hover:underline flex items-center gap-1 text-[11px]"

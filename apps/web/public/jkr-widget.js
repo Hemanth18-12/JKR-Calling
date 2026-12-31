@@ -11,11 +11,16 @@
     document.querySelector('script[data-agent-id]') ||
     document.querySelector('script[src*="jkr-widget.js"]');
 
+  const rawThemeColor = currentScript ? (currentScript.getAttribute('data-theme-color') || '#4f46e5') : '#4f46e5';
+  const safeThemeColor = /^#[0-9a-fA-F]{3,8}$/.test(rawThemeColor.trim()) ? rawThemeColor.trim() : '#4f46e5';
+  const rawPosition = currentScript ? (currentScript.getAttribute('data-position') || 'bottom-right') : 'bottom-right';
+  const safePosition = rawPosition === 'bottom-left' ? 'bottom-left' : 'bottom-right';
+
   const defaultConfig = {
     agentId: currentScript ? currentScript.getAttribute('data-agent-id') : null,
     apiBase: currentScript ? (currentScript.getAttribute('data-api-base') || '').replace(/\/$/, '') : '',
-    themeColor: currentScript ? (currentScript.getAttribute('data-theme-color') || '#4f46e5') : '#4f46e5',
-    position: currentScript ? (currentScript.getAttribute('data-position') || 'bottom-right') : 'bottom-right',
+    themeColor: safeThemeColor,
+    position: safePosition,
     language: currentScript ? (currentScript.getAttribute('data-language') || 'te-IN') : 'te-IN',
     greeting: currentScript ? currentScript.getAttribute('data-greeting') : null,
     autoOpen: currentScript ? currentScript.getAttribute('data-auto-open') === 'true' : false,
@@ -26,7 +31,7 @@
     if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
       defaultConfig.apiBase = 'http://localhost:8000';
     } else {
-      defaultConfig.apiBase = 'https://jkr-calling-api.onrender.com';
+      defaultConfig.apiBase = 'https://jkr-api.onrender.com';
     }
   }
 
@@ -424,7 +429,7 @@
         </button>
       </form>
       <div class="jkr-powered-by">
-        Powered natively by <a href="https://jkrcalling.com" target="_blank">JKR Calling AI</a>
+        Powered natively by <a href="https://jkr-calling.vercel.app" target="_blank" rel="noopener noreferrer">JKR Calling AI</a>
       </div>
     </div>
 
@@ -651,8 +656,8 @@
         appendAppointmentCard();
       }
 
-      // Play audio TTS if available and not muted
-      if (reply.audio_url && !state.audioMuted) {
+      // Play audio TTS if available and not muted (allow only http(s) or data:audio URIs)
+      if (reply.audio_url && !state.audioMuted && /^(https?:\/\/|data:audio\/)/i.test(String(reply.audio_url))) {
         audio.src = reply.audio_url;
         audio.play().catch((err) => console.warn('[JKR Widget] Audio autoplay blocked:', err));
       }

@@ -58,7 +58,11 @@ async def _post_to_voice_worker(
                 ) from exc
 
     if response.status_code >= 400:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, response.json().get("detail", "voice-worker error"))
+        try:
+            detail = response.json().get("detail", "voice-worker error")
+        except ValueError:
+            detail = response.text[:200] or "voice-worker error"
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
     return response.json()
 
 

@@ -321,7 +321,7 @@ async def _processing_loop(
                     data = await redis.get(key)
                 if data:
                     pcm, rate, channels = wav_bytes_to_pcm16(base64.b64decode(data, validate=True))
-                    if pcm and channels == 1:
+                    if pcm and rate > 0 and channels == 1:
                         cached = (pcm, rate)
         except Exception as exc:
             log_event("greeting_cache_unavailable", call_session_id=call_session_id, error_type=type(exc).__name__)
@@ -494,22 +494,28 @@ async def _grace_deadline_after_playback(session: RealtimeMediaSession, mark_nam
 
 
 async def clear_agent_audio(websocket: WebSocket, session: RealtimeMediaSession) -> None:
-    """spec §27 — the primitive barge-in (P8) will call once real
-    interruption detection exists; not yet wired to any automatic trigger
-    in P2 (no VAD/interruption detection exists yet — spec §65-67), but
-    must exist and work correctly on its own today. Sends Twilio's `clear`
-    message (flushes whatever Twilio has already buffered for playback)
-    and drops anything still sitting in our own outbound queue, so no
-    stale audio can play after this call returns."""
-    session.request_clear_playback()
-    if session.twilio_stream_sid:
-        await websocket.send_json(build_outbound_clear_message(stream_sid=session.twilio_stream_sid))
-    while not session.outbound_queue.empty():
-        try:
-            session.outbound_queue.get_nowait()
-        except asyncio.QueueEmpty:
-            break
-    session.playback_state = PlaybackState.IDLE
+    """spec §27 — sends Twilio's `clear` message and drops stale queued
+    outbound audio under `session.send_lock` so outbound WebSocket frames
+    never interleave with `_send_loop()`."""
+    async with session.send_lock:
+        session.request_clear_playback()
+        coordinator = session.pipeline_coordinator
+        cleared_epoch = coordinator.playback_epoch if coordinator is not None else None
+        if session.twilio_stream_sid:
+            await websocket.send_json(build_outbound_clear_message(stream_sid=session.twilio_stream_sid))
+        kept: list[OutboundAudioChunk] = []
+        while not session.outbound_queue.empty():
+            try:
+                queued = session.outbound_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            # Preserve chunks minted for a newer playback epoch; drop legacy
+            # (identity=None) and pre-clear chunks.
+            if cleared_epoch is not None and queued.identity is not None and queued.playback_epoch >= cleared_epoch:
+                kept.append(queued)
+        for queued in kept:
+            session.outbound_queue.put_nowait(queued)
+        session.playback_state = PlaybackState.IDLE
 
 
 _GATE_REASON_TO_METRIC = {
@@ -559,15 +565,28 @@ async def _send_loop(websocket: WebSocket, session: RealtimeMediaSession, settin
             if not decision.allowed:
                 _record_gate_block(call_session_id=session.call_session_id, reason=decision.reason, chunk=chunk)
                 continue
+        if not chunk.data:
+            continue
         if chunk.audio_is_mulaw_8k:
             # Sarvam's direct streaming-TTS output (docs/SARVAM_STREAMING_TTS_CONTRACT.md)
             # — already Twilio's exact wire format, base64 directly rather
             # than routing through encode_twilio_media_payload()'s PCM16
             # resample/encode path, which would corrupt already-mulaw bytes.
             payload_b64 = base64.b64encode(chunk.data).decode("ascii")
+        elif chunk.sample_rate <= 0:
+            log_event("media_frame_invalid_sample_rate", call_session_id=session.call_session_id, sample_rate=chunk.sample_rate)
+            continue
+        elif len(chunk.data) > 16000:
+            payload_b64 = await asyncio.to_thread(encode_twilio_media_payload, chunk.data, sample_rate=chunk.sample_rate)
         else:
             payload_b64 = encode_twilio_media_payload(chunk.data, sample_rate=chunk.sample_rate)
-        await websocket.send_json(build_outbound_media_message(stream_sid=session.twilio_stream_sid or "", payload_b64=payload_b64))
+        mark_name = chunk.mark_name or session.next_mark_name()
+        async with session.send_lock:
+            if session.playback_state == PlaybackState.CLEARING:
+                continue
+            await websocket.send_json(build_outbound_media_message(stream_sid=session.twilio_stream_sid or "", payload_b64=payload_b64))
+            await websocket.send_json(build_outbound_mark_message(stream_sid=session.twilio_stream_sid or "", name=mark_name))
+            session.record_mark_sent(mark_name)
         now = time.monotonic()
         if session.greeting_started_at is not None:
             session.record_timing("greeting_first_media", (now - session.greeting_started_at) * 1000, turn="greeting")
@@ -585,10 +604,6 @@ async def _send_loop(websocket: WebSocket, session: RealtimeMediaSession, settin
         session.metrics.outbound_bytes += len(chunk.data)
         if settings.voice_media_debug:
             log_event("media_frame_sent", call_session_id=session.call_session_id, debug_only=True, response_sequence_id=chunk.response_sequence_id, chunk_index=chunk.chunk_index)
-
-        mark_name = chunk.mark_name or session.next_mark_name()
-        await websocket.send_json(build_outbound_mark_message(stream_sid=session.twilio_stream_sid or "", name=mark_name))
-        session.record_mark_sent(mark_name)
 
 
 async def _watchdog(session: RealtimeMediaSession, *, idle_timeout_seconds: float) -> None:
@@ -717,9 +732,10 @@ async def twilio_media_stream_websocket(websocket: WebSocket, session_token: str
                 await websocket.close()
             async with workspace_scoped_session(workspace_id) as db:
                 await _finalize_call(
-                    db, workspace_id=workspace_id, call_session_id=call_session_id, call_status="completed",
-                    end_reason="time_limit" if expired else "customer_hangup", had_exchange=True,
-                    language_code=redis_state.get("language_code", "en-IN"),
+                    db, workspace_id=workspace_id, call_session_id=call_session_id,
+                    call_status="failed" if (failed and not expired) else "completed",
+                    end_reason="time_limit" if expired else ("error" if failed else "customer_hangup"),
+                    had_exchange=True, language_code=redis_state.get("language_code", "en-IN"),
                 )
         elif failed:
             # Also finalize when a child task already called close(failed=True).

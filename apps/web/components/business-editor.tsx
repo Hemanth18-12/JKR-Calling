@@ -267,7 +267,11 @@ export function BusinessEditor({
           Object.entries(profile.facts).filter(([, v]) => v.trim()),
         ),
         branches: branches.map((b) =>
-          Object.fromEntries(Object.entries(b).filter(([, v]) => v !== "")),
+          Object.fromEntries(
+            Object.entries(b)
+              .map(([k, v]) => [k, typeof v === "string" ? v.trim() : v] as const)
+              .filter(([, v]) => v !== ""),
+          ),
         ),
       };
       await agentsApi.updateVersion(workspaceId, agent.id, version.id, {

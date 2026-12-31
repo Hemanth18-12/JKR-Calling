@@ -190,7 +190,8 @@ async def create_appointment(
             create_google_calendar_event,
             get_active_google_calendar_token,
         )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        from app.config import get_settings
+        encryption_key = get_settings().credentials_encryption_key
         token, cal_id = await get_active_google_calendar_token(db, workspace_id=workspace_id, encryption_key=encryption_key)
         if token:
             name = (contact.full_name if contact else customer_name) or "Customer"
@@ -217,7 +218,8 @@ async def create_appointment(
             append_appointment_row,
             get_active_google_sheets_token,
         )
-        encryption_key = os.environ.get("CREDENTIALS_ENCRYPTION_KEY", "change_me_dev_only_fernet_key_44_bytes_base64")
+        from app.config import get_settings
+        encryption_key = get_settings().credentials_encryption_key
         gs_token, gs_cfg = await get_active_google_sheets_token(db, workspace_id=workspace_id, encryption_key=encryption_key)
         if gs_token and gs_cfg.get("spreadsheet_id"):
             name = (contact.full_name if contact else customer_name) or "Customer"
@@ -321,20 +323,27 @@ async def cancel_appointment(db: AsyncSession, *, workspace_id: uuid.UUID, appoi
 
 async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) -> str:
     import csv, io
-    from zoneinfo import ZoneInfo
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    from jkr_db.models.tenancy import Workspace
 
     def csv_safe(value):
         if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
             return "'" + value
         return value
+    tz_name = await db.scalar(select(Workspace.timezone).where(Workspace.id == workspace_id)) or "Asia/Kolkata"
+    try:
+        tz = ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        tz_name = "Asia/Kolkata"
+        tz = ZoneInfo(tz_name)
     appointments = await list_appointments(db, workspace_id=workspace_id, status_filter=None)
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
         "Appointment ID",
         "Customer / Contact Name",
-        "Scheduled Date (IST)",
-        "Scheduled Time (IST)",
+        f"Scheduled Date ({tz_name})",
+        f"Scheduled Time ({tz_name})",
         "Duration (Minutes)",
         "Status",
         "Location",
@@ -344,7 +353,7 @@ async def export_appointments_csv(db: AsyncSession, *, workspace_id: uuid.UUID) 
     for a in appointments:
         dt = a.get("scheduled_for")
         if dt:
-            dt = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(ZoneInfo("Asia/Kolkata"))
+            dt = (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).astimezone(tz)
         date_str = dt.strftime("%Y-%m-%d") if dt else ""
         time_str = dt.strftime("%I:%M %p") if dt else ""
         created_str = a["created_at"].strftime("%Y-%m-%d %H:%M:%S UTC") if a.get("created_at") else ""

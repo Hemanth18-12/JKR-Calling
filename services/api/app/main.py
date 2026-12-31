@@ -77,6 +77,11 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         for worker in workers:
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+        try:
+            from jkr_conversation._shared_http import close_shared_http_client
+            await close_shared_http_client()
+        except Exception:
+            pass
     event_loop_lag_monitor.stop()
     stop_voice_worker()
 
@@ -91,11 +96,16 @@ async def root() -> dict:
 cors_origins = [settings.app_base_url, "http://localhost:3000"]
 if settings.cors_allowed_origins:
     cors_origins.extend([o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()])
+cors_origin_regex = (
+    r"https://jkr-calling(-[a-z0-9-]+)?\.vercel\.app|http://localhost:\d+"
+    if settings.is_local
+    else r"https://jkr-calling(-[a-z0-9-]+)?\.vercel\.app"
+)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app|http://localhost:\d+",
+    allow_origin_regex=cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -160,14 +170,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
         return JSONResponse(status_code=500, content={
             "error": {"code": 500, "message": "Test call service unavailable. Please retry later.", "details": {}}
         })
-    logger.error("Unhandled exception processing %s %s: %s", request.method, request.url.path, exc, exc_info=True)
+    logger.error("Unhandled exception processing %s %s (request_id=%s): %s", request.method, request.url.path, getattr(request.state, "request_id", None), exc, exc_info=True)
     return JSONResponse(
         status_code=500,
         content={
             "error": {
                 "code": 500,
                 "message": "An unexpected server error occurred.",
-                "details": {"error_type": exc.__class__.__name__, "detail": str(exc)},
+                "details": {"request_id": getattr(request.state, "request_id", None)},
             }
         },
     )

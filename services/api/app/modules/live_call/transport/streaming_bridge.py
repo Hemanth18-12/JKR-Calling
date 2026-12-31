@@ -99,8 +99,10 @@ MAX_RECONNECT_ATTEMPTS = 3
 # every retry. Bound the complete outage recovery, including backoff, and
 # preserve the separate cap on reconnects per call.
 STT_CONNECT_ATTEMPT_SECONDS = 2.5
+STT_SEND_AUDIO_TIMEOUT_SECONDS = 5.0
 STT_CONNECT_OUTAGE_SECONDS = 6.0
 _RECONNECT_BACKOFF_SECONDS = (0.5, 1.5, 3.0)
+_PERMANENT_STT_CONNECT_STATUSES = frozenset({400, 401, 402, 403, 404})
 # P7 — found unbounded during the pipeline audit (docs/P7_REALTIME_PIPELINE_AUDIT.md):
 # this queue carries STT events (partial/final transcripts, session
 # markers), which arrive per-utterance, not per-audio-frame, so 100 is a
@@ -246,6 +248,20 @@ def _update_interruption_candidate(
         return
 
     candidate = turn_state.interruption_candidate
+    thresholds = interruption_policy.get_thresholds(settings.barge_in_sensitivity)
+    # Prevent two unrelated brief noises seconds apart from combining into a
+    # false sustained_speech_no_transcript_yet interrupt.
+    if (
+        candidate is not None
+        and (local_vad_speech is True or provider_speech is True)
+        and not candidate.local_vad_speech
+        and not candidate.provider_speech
+        and not candidate.partial_text
+        and not final_text
+        and (now - candidate.started_at) * 1000 >= thresholds.sustained_speech_escalation_ms
+    ):
+        candidate.started_at = now
+        candidate.partial_text = None
     if candidate is None:
         candidate = _InterruptionCandidate(started_at=now)
         turn_state.interruption_candidate = candidate
@@ -565,6 +581,12 @@ def _is_duplicate_final(turn_state: _TurnTrackingState, *, utterance_idx: int | 
     )
 
 
+def _sync_expecting_confirmation(turn_manager: TurnManager, redis_state: dict) -> None:
+    turn_manager.expecting_confirmation = bool(
+        redis_state.get("pending_confirmation") or redis_state.get("awaiting_yes_no")
+    )
+
+
 async def _forward_audio_to_stt(
     session: RealtimeMediaSession, stt: SarvamStreamingSTT, *, turn_manager: TurnManager, vad: EnergyVAD | SileroVAD | None,
     turn_state: _TurnTrackingState, settings: Settings, redis_state: dict, language_code: str,
@@ -588,7 +610,7 @@ async def _forward_audio_to_stt(
     meaningful latency to send_audio()."""
     while True:
         frame = await session.dequeue_inbound_audio()
-        async with asyncio.timeout(STT_CONNECT_ATTEMPT_SECONDS):
+        async with asyncio.timeout(STT_SEND_AUDIO_TIMEOUT_SECONDS):
             await stt.send_audio(frame.data)
         if vad is not None:
             if isinstance(vad, SileroVAD):
@@ -604,6 +626,7 @@ async def _forward_audio_to_stt(
             else:
                 vad_signal = vad.process_frame(frame.data, sample_rate=frame.sample_rate, now=time.monotonic())
             if vad_signal is not None:
+                _sync_expecting_confirmation(turn_manager, redis_state)
                 turn_manager.on_signal(vad_signal)
                 _update_interruption_candidate(
                     turn_state, session=session, settings=settings, redis_state=redis_state, language_code=language_code,
@@ -782,6 +805,7 @@ async def _handle_final_transcript(
         now=time.monotonic(), final_text=normalized,
     )
 
+    _sync_expecting_confirmation(turn_manager, redis_state)
     decision = turn_manager.on_signal(
         TurnSignal(type=TurnSignalType.STT_FINAL, timestamp=time.monotonic(), text=normalized, utterance_idx=event.utterance_idx)
     )
@@ -957,7 +981,7 @@ async def _run_one_streaming_generation(
                 event = await asyncio.wait_for(event_queue.get(), timeout=poll_timeout)
             except TimeoutError:
                 event = None
-            if forward_task.done() and event is None:
+            if forward_task.done():
                 error = forward_task.exception() if not forward_task.cancelled() else None
                 log_event("stt_stream_send_stopped", call_session_id=call_session_id,
                           error_type=type(error).__name__ if error else None)
@@ -965,6 +989,7 @@ async def _run_one_streaming_generation(
             if event is _STT_STREAM_ENDED:
                 return False
 
+            _sync_expecting_confirmation(turn_manager, redis_state)
             if event is not None:
                 # event_queue is typed as object (it also carries the
                 # _STT_STREAM_ENDED sentinel) — already ruled out above, so
@@ -1115,10 +1140,16 @@ async def run_streaming_turn_loop(
                 await stt.connect()
         except Exception as exc:  # Provider failures are handled by the configured fallback.
             session.record_timing("stt_connect_failed", (time.monotonic() - connect_start) * 1000)
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
             log_event(
                 "stt_stream_connect_failed", call_session_id=call_session_id, generation_id=turn_state.generation_id,
-                error_type=type(exc).__name__,
+                error_type=type(exc).__name__, status_code=status_code,
             )
+            if status_code in _PERMANENT_STT_CONNECT_STATUSES:
+                return await _give_up_on_streaming(
+                    session, settings=settings, workspace_id=workspace_id, call_session_id=call_session_id,
+                    reason=f"connect_rejected_{status_code}",
+                )
             reconnect_attempts += 1
             outcome = await retry_or_give_up()
             if outcome is not None:

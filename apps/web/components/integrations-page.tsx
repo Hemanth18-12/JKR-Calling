@@ -513,7 +513,7 @@ export function IntegrationsPage({
                       </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-muted-foreground">{testResult.message}</p>
-                    {testResult.details && testResult.details.download_url && (
+                    {testResult.details && typeof testResult.details.download_url === "string" && (testResult.details.download_url.startsWith("/") || testResult.details.download_url.startsWith("https://")) && (
                       <div className="pt-1 flex items-center gap-2">
                         <a
                           href={testResult.details.download_url}
@@ -522,7 +522,7 @@ export function IntegrationsPage({
                         >
                           <Download className="h-3 w-3" /> Download Sample
                         </a>
-                        {testResult.details.google_calendar_url && (
+                        {typeof testResult.details.google_calendar_url === "string" && testResult.details.google_calendar_url.startsWith("https://calendar.google.com/") && (
                           <a
                             href={testResult.details.google_calendar_url}
                             target="_blank"

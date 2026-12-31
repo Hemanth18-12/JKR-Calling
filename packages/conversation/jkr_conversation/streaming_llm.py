@@ -92,7 +92,7 @@ async def stream_openai_chat_completion(
                 "model": model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "temperature": temperature,
-                **({"reasoning_effort": "low", "include_reasoning": False, "max_completion_tokens": 512}
+                **({"reasoning_effort": "low", "include_reasoning": False, "max_completion_tokens": max(max_tokens, 512)}
                    if groq else {"max_tokens": max_tokens}),
                 "stream": True,
                 "stream_options": {"include_usage": True},
@@ -113,6 +113,8 @@ async def stream_openai_chat_completion(
 
             started = False
             done = False
+            finish_reason: str | None = None
+            recent_content_tail = ""
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -134,11 +136,18 @@ async def stream_openai_chat_completion(
                     yield LLMResponseStarted(request_id=data.get("id"))
                 choices = data.get("choices") or []
                 if choices:
-                    delta = choices[0].get("delta") or {}
+                    choice = choices[0]
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice.get("finish_reason")
+                    delta = choice.get("delta") or {}
                     content = delta.get("content")
-                    if groq and content and ("<think" in content.lower() or "</think" in content.lower()):
-                        yield LLMResponseFailed(LLMFailureClass.INVALID_REQUEST, "Unexpected reasoning markup")
-                        return
+                    if groq and content:
+                        # Catch reasoning tags even when split across SSE deltas.
+                        combined = (recent_content_tail + content).lower()
+                        if "<think" in combined or "</think" in combined:
+                            yield LLMResponseFailed(LLMFailureClass.INVALID_REQUEST, "Unexpected reasoning markup")
+                            return
+                        recent_content_tail = combined[-16:]
                     if content:
                         full_text_parts.append(content)
                         yield TextDelta(text=content)
@@ -149,6 +158,12 @@ async def stream_openai_chat_completion(
                 yield LLMResponseFailed(
                     failure_class=LLMFailureClass.STREAM_INTERRUPTED,
                     message="Provider stream ended before the completion marker",
+                )
+                return
+            if finish_reason == "length" and not full_text_parts:
+                yield LLMResponseFailed(
+                    failure_class=LLMFailureClass.PROVIDER_INTERNAL,
+                    message="Provider exhausted token limit before emitting content",
                 )
                 return
             yield LLMResponseCompleted(full_text="".join(full_text_parts))

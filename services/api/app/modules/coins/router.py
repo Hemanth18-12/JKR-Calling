@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import uuid
@@ -101,7 +102,11 @@ async def get_screenshot(
     db: AsyncSession = Depends(platform_db),
 ):
     path = await service.get_screenshot_file_path(db, request_id=request_id, user=auth.user)
-    return FileResponse(path, media_type="image/png")
+    return FileResponse(
+        path,
+        media_type=service.screenshot_media_type(path),
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/screenshots/signed/{token}")
@@ -123,14 +128,14 @@ async def get_signed_screenshot(
     if topup is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot not found.")
 
-    file_path = service.SCREENSHOTS_DIR / topup.screenshot_path
+    file_path = service.resolve_screenshot_path(topup.screenshot_path)
     if not file_path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot file not found on disk.")
 
     return FileResponse(
         file_path,
-        media_type="image/png",
-        headers={"Cache-Control": "private, no-store"},
+        media_type=service.screenshot_media_type(file_path),
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -147,7 +152,7 @@ async def whatsapp_webhook_verification(
     from app.config import get_settings
     settings = get_settings()
     expected_token = settings.meta_whatsapp_verify_token or settings.whatsapp_webhook_secret
-    if expected_token and hub_mode == "subscribe" and hub_verify_token == expected_token:
+    if expected_token and hub_mode == "subscribe" and hub_verify_token and hmac.compare_digest(hub_verify_token, expected_token):
         return Response(content=hub_challenge or "", media_type="text/plain")
     raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid verification token")
 

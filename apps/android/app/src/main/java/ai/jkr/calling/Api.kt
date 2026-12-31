@@ -80,8 +80,11 @@ interface Backend {
 class Api(context: Context) : Backend {
     private val session = Session(context)
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(70, TimeUnit.SECONDS)
-        .callTimeout(80, TimeUnit.SECONDS).retryOnConnectionFailure(false)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(70, TimeUnit.SECONDS)
+        .callTimeout(85, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .followRedirects(false).followSslRedirects(false).build()
     override suspend fun signedIn() = withContext(Dispatchers.IO) { session.read() != null }
     override suspend fun clear() = withContext(Dispatchers.IO) { session.clear() }
@@ -102,8 +105,15 @@ class Api(context: Context) : Backend {
             if (!response.isSuccessful) {
                 val obj = parsed as? JSONObject
                 val message = obj?.optJSONObject("error")?.str("message")?.ifBlank { null }
-                    ?: (obj?.opt("detail") as? String)
-                    ?: if (response.code == 422) "Check the fields and try again." else "Request failed (${response.code})."
+                    ?: (obj?.opt("detail") as? String)?.ifBlank { null }
+                    ?: when (response.code) {
+                        400 -> "Please check your details and try again."
+                        403 -> "You don't have permission for this action."
+                        413 -> "The uploaded image is too large. Please pick a smaller screenshot."
+                        422 -> "Check the fields and try again."
+                        429 -> "Too many requests. Please wait a moment and try again."
+                        else -> "Request failed (${response.code})."
+                    }
                 throw ApiError(response.code, message.take(250))
             }
             Cookie.parseAll(req.url, response.headers)

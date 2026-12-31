@@ -25,6 +25,13 @@ async def sleep_ms(duration):
 
 
 async def main():
+    print(
+        "[SIMULATED] Paired asyncio.sleep delay scenarios — NOT real PSTN/telephone or live provider latency.\n"
+        "[ASSUMPTIONS] fetch=0.65-1.20s, stt=1.80-3.10s, llm=1.00-2.00s, tts=2.80-4.40s, "
+        "extract=0.25-0.65s, first_phrase=0.15-0.45s, stream_stt_final=0.35-0.75s, "
+        "stream_tts_audio=0.18-0.55s, slow_stt_final=1.40-2.25s, db=0.01-0.08s, tool=0.06-0.45s, "
+        "rag=0.06-0.40s, setup=0.10-0.45s, handshake=0.15-0.65s | n=40 trials, seed=42."
+    )
     rng = random.Random(42)
     u = rng.uniform
     cases = []

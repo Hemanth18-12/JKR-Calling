@@ -224,8 +224,22 @@ async def settle(*, settings, form, signature):
         ).with_for_update())
         if call is None or not (call.state or {}).get("inbound_call"):
             return
+        status_and_reason = {
+            "completed": ("completed", "customer_hangup"),
+            "no-answer": ("no_answer", "timeout"),
+            "busy": ("busy", "error"),
+            "failed": ("failed", "error"),
+            "canceled": ("failed", "error"),
+        }.get(result, ("failed", "error"))
+        provider_dur_raw = form.get("CallDuration")
+        provider_duration = (
+            int(provider_dur_raw)
+            if result == "completed" and provider_dur_raw and provider_dur_raw.isdigit()
+            else None
+        )
         await service._finalize_call(
             db, workspace_id=ws, call_session_id=call.id,
-            call_status="completed" if result == "completed" else "failed", end_reason="customer_hangup",
+            call_status=status_and_reason[0], end_reason=status_and_reason[1],
             had_exchange=False, language_code=call.language, settings=settings,
+            provider_duration=provider_duration,
         )

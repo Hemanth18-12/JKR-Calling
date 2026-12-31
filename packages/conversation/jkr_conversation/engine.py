@@ -12,6 +12,7 @@ for retrieval — correction telemetry has nowhere else to be written from.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -124,10 +125,49 @@ def _record_correction_event(
     )
 
 
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_TELUGU_RE = re.compile(r"[\u0C00-\u0C7F]")
+_ASCII_WORD_RE = re.compile(r"\b[a-z]+\b")
+
+_ENGLISH_SWITCH_TRIGGERS = (
+    "in english", "speak english", "talk in english", "english please",
+    "english lo", "english mein", "english me", "switch to english", "comfortable in english",
+    "can we talk in english", "can we speak in english", "talk english",
+    "इंग्लिश में", "अंग्रेजी में", "ఇంగ్లీష్‌లో", "ఇంగ్లీష్ లో", "ఇంగ్లీషులో",
+)
+_HINDI_SWITCH_TRIGGERS = (
+    "in hindi", "speak hindi", "talk in hindi", "hindi please",
+    "hindi me", "hindi mein", "switch to hindi", "comfortable in hindi",
+    "can we talk in hindi", "can we speak in hindi", "talk hindi", "हिन्दी में", "हिंदी में",
+    "hindi me baat", "hindi mein baat",
+)
+_TELUGU_SWITCH_TRIGGERS = (
+    "in telugu", "speak telugu", "talk in telugu", "telugu please",
+    "telugu lo", "switch to telugu", "comfortable in telugu",
+    "can we talk in telugu", "can we speak in telugu", "talk telugu", "తెలుగులో",
+    "telugu lo matladandi", "तेलुगु में",
+)
+_TELUGU_MARKERS = frozenset({
+    "nenu", "meeru", "andi", "enti", "cheppandi", "kavali", "undi", "ledu",
+    "eppudu", "ela", "vaddu", "chala", "mariyu", "tho", "lo", "ki", "ku",
+    "ani", "kuda", "unnaru", "unnadu", "unnadi", "unna", "avunu", "kaadu",
+    "sari", "sare", "cheyyandi", "pampandi", "oka", "nunchi", "gurinchi",
+})
+_HINDI_MARKERS = frozenset({
+    "mai", "aap", "kya", "hai", "karna", "chahiye", "nahi", "hoga", "batao",
+    "kaise", "kab", "kuch", "bahut", "aur", "ko", "ke", "tha", "thi", "the",
+    "haan", "ji", "kripya", "baat", "bhej", "abhi",
+})
+_ENGLISH_GRAMMAR_WORDS = frozenset({
+    "are", "you", "even", "a", "real", "how", "do", "i", "know", "this", "is",
+    "legit", "and", "not", "some", "what", "why", "can", "the", "my", "we",
+    "would", "please", "could", "should", "wait", "just", "get", "look",
+})
+
+
 def _detect_language_switch(utterance: str, current_lang: str) -> str | None:
     if not utterance or not utterance.strip():
         return None
-    import re
     from jkr_conversation.language import get_language_profile
     current = get_language_profile(current_lang)
     lowered = utterance.strip().lower()
@@ -135,67 +175,43 @@ def _detect_language_switch(utterance: str, current_lang: str) -> str | None:
     def matching_profile(base: str) -> str:
         return current.code if current.base_language == base else f"{base}-en-IN"
 
-    # 1. Explicit request to switch language
-    english_triggers = [
-        "in english", "speak english", "talk in english", "english please",
-        "english lo", "english mein", "switch to english", "comfortable in english",
-        "can we talk in english", "can we speak in english", "talk english",
-    ]
-    hindi_triggers = [
-        "in hindi", "speak hindi", "talk in hindi", "hindi please",
-        "hindi me", "hindi mein", "switch to hindi", "comfortable in hindi",
-        "can we talk in hindi", "can we speak in hindi", "talk hindi", "हिन्दी में", "हिंदी में",
-    ]
-    telugu_triggers = [
-        "in telugu", "speak telugu", "talk in telugu", "telugu please",
-        "telugu lo", "switch to telugu", "comfortable in telugu",
-        "can we talk in telugu", "can we speak in telugu", "talk telugu", "తెలుగులో",
-    ]
-
+    # 1. Explicit request to switch language (checked before script detection so
+    # "इंग्लिश में" / "ఇంగ్లీష్ లో" switches to English instead of Hindi/Telugu).
     if any(t in lowered for t in ("hindi only", "pure hindi", "only hindi", "सिर्फ हिंदी", "केवल हिंदी")):
         return "hi-IN"
     if any(t in lowered for t in ("telugu only", "pure telugu", "only telugu", "తెలుగు మాత్రమే")):
         return "te-IN"
-    if any(t in lowered for t in ("telugu and english", "english and telugu", "telugu english mix", "telugu-english", "telugu + english")):
+    if any(t in lowered for t in ("tenglish", "telugu and english", "english and telugu", "telugu english mix", "telugu-english", "telugu + english")):
         return "te-en-IN"
-    if any(t in lowered for t in ("hindi and english", "english and hindi", "hindi english mix", "hindi-english", "hindi + english")):
+    if any(t in lowered for t in ("hinglish", "hindi and english", "english and hindi", "hindi english mix", "hindi-english", "hindi + english")):
         return "hi-en-IN"
-    if any(t in lowered for t in english_triggers):
+    if any(t in lowered for t in _ENGLISH_SWITCH_TRIGGERS):
         return "en-IN"
-    if any(t in lowered for t in hindi_triggers):
+    if any(t in lowered for t in _HINDI_SWITCH_TRIGGERS):
         return matching_profile("hi")
-    if any(t in lowered for t in telugu_triggers):
+    if any(t in lowered for t in _TELUGU_SWITCH_TRIGGERS):
         return matching_profile("te")
 
     # 2. Script detection
-    if re.search(r"[\u0900-\u097F]", utterance):
+    if _DEVANAGARI_RE.search(utterance):
         return matching_profile("hi")
-    if re.search(r"[\u0C00-\u0C7F]", utterance):
+    if _TELUGU_RE.search(utterance):
         return matching_profile("te")
 
-    # 3. Pure English utterance detection (caller speaks English without Telugu/Hindi markers)
-    tokens = set(re.findall(r"\b[a-z]+\b", lowered))
-    telugu_markers = {
-        "nenu", "meeru", "andi", "enti", "cheppandi", "kavali", "undi", "ledu",
-        "eppudu", "ela", "vaddu", "chala", "mariyu", "tho", "lo", "ki", "ku",
-        "ani", "kuda", "unnaru", "unnadu", "unnadi", "unna", "avunu", "kaadu"
-    }
-    hindi_markers = {
-        "mai", "aap", "kya", "hai", "karna", "chahiye", "nahi", "hoga", "batao",
-        "kaise", "kab", "kuch", "bahut", "aur", "ko", "ke", "tha", "thi", "the"
-    }
-    english_grammar_words = {
-        "are", "you", "even", "a", "real", "how", "do", "i", "know", "this", "is",
-        "legit", "and", "not", "some", "what", "why", "can", "the", "my", "we",
-        "would", "please", "could", "should", "wait", "just", "get", "look"
-    }
+    # 3. Pure English utterance detection (caller speaks English without Telugu/Hindi markers).
+    # For code-mixed calls (te-en-IN / hi-en-IN), require a fuller English sentence so
+    # short mixed queries like "what is the price?" don't permanently drop code-mixing.
+    tokens = set(_ASCII_WORD_RE.findall(lowered))
+    has_telugu = bool(tokens & _TELUGU_MARKERS)
+    has_hindi = bool(tokens & _HINDI_MARKERS)
+    grammar_hits = len(tokens & _ENGLISH_GRAMMAR_WORDS)
 
-    has_telugu = bool(tokens & telugu_markers)
-    has_hindi = bool(tokens & hindi_markers)
-    has_english = len(tokens & english_grammar_words) >= 2
-
-    if has_english and not has_telugu and not has_hindi and current_lang != "en-IN":
-        return "en-IN"
+    if current_lang != "en-IN" and not has_telugu and not has_hindi:
+        if current.code_mixed:
+            if len(tokens) >= 5 and grammar_hits >= 3:
+                return "en-IN"
+        elif grammar_hits >= 2:
+            return "en-IN"
 
     return None
 
@@ -248,27 +264,44 @@ async def process_turn(
     # defaults to "legacy", under which fast_router is never even imported-
     # from at runtime here, so behavior is byte-identical to before this phase.
     t0 = time.perf_counter()
-    from jkr_conversation.appointment_confirmation import requests_appointment
+    from jkr_conversation.appointment_confirmation import _MERIDIEM_REPLIES, _YES as _BOOKING_YES, requests_appointment
 
     live = new_state.get("live_real_call")
-    answer = customer_utterance.strip().casefold().rstrip(".!।")
+    answer = customer_utterance.strip().casefold().rstrip(".!।… ")
     closing_check = live and new_state.pop("asked_to_finish", False)
     booking_request = live and (requests_appointment(customer_utterance) or (
-        closing_check and answer in {"yes", "yes please", "sure", "అవును", "हाँ", "हां"}
+        closing_check and answer in {
+            "yes", "yes please", "sure", "ok", "okay", "avunu", "avunandi",
+            "అవును", "అవునండి", "హా", "హాం", "సరే", "हाँ", "हां", "हाँ जी", "ठीक है",
+        }
     ))
-    no_more = live and answer in {"no, nothing", "no nothing", "nothing", "nothing else"}
+    no_more = live and answer in {
+        "no, nothing", "no nothing", "nothing", "nothing else", "nothing else thanks",
+        "that's all", "that is all", "no that's all",
+        "ఏం లేదు", "ఇంకేం లేదు", "అంతే", "అంతే అండి", "कुछ नहीं", "और कुछ नहीं", "बस", "बस इतना ही",
+    }
     finish = closing_check and (no_more or answer in {
-        "no", "no thanks", "no, thanks", "finish", "goodbye", "bye", "వద్దు", "नहीं",
+        "no", "no thanks", "no, thanks", "no thank you", "nope", "finish", "goodbye", "bye",
+        "ledu", "vaddu", "లేదు", "లేదండి", "వద్దు", "వద్దండి", "నహి", "नहीं", "नही", "नहीं चाहिए",
     })
-    goodbye = live and answer in {"goodbye", "bye", "good bye", "bye bye", "వీడ్కోలు", "अलविदा"}
+    goodbye = live and answer in {
+        "goodbye", "bye", "good bye", "bye bye", "ok bye", "okay bye", "thanks bye", "thank you bye",
+        "వీడ్కోలు", "ఉంటాను", "సరే ఉంటాను", "బై", "బాయ్", "బాయ్ అండి", "సెలవు",
+        "अलविदा", "बाय", "अच्छा बाय", "धन्यवाद नमस्ते",
+    }
     booking_context = live and new_state.get("objective") == "book_appointment"
     slot_response = booking_context and (
-        (new_state.get("ambiguous_clock") and answer in {"am", "pm", "morning", "evening", "ఉదయం", "సాయంత్రం", "सुबह", "शाम"})
-        or (new_state.get("pending_appointment_slot") and answer in {"yes", "yes please", "yes book it", "confirm it", "అవును", "हाँ", "हां"})
+        (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
+        or (new_state.get("pending_appointment_slot") and answer in _BOOKING_YES)
     )
     from jkr_conversation.sales_flow import YES, NO
 
-    sales_response = live and new_state.get("sales_stage") in {"permission", "interest", "offer"} and answer in YES | NO
+    sales_response = (
+        live
+        and not new_state.get("pending_confirmation")
+        and new_state.get("sales_stage") in {"permission", "interest", "offer"}
+        and answer in YES | NO
+    )
     safety = live and (policy.detect_do_not_call(answer) or policy.detect_wrong_number(answer)
                        or policy.detect_human_handoff(answer))
     callback = (live or new_state.get("is_mock")) and not safety and policy.requests_callback(customer_utterance)
@@ -480,14 +513,29 @@ async def process_turn(
             decision = guard_live_booking(
                 decision, state=new_state, extraction=extraction, utterance=customer_utterance, now=now,
             )
-            if decision.reason == "confirm_appointment_slot" and check_availability is not None:
-                slot = datetime.fromisoformat(new_state["pending_slot_iso"])
-                if await check_availability(slot) is False:
-                    new_state.pop("pending_slot_iso")
-                    new_state.pop("pending_appointment_slot")
-                    known_fields.pop("preferred_time")
-                    new_state["missing_fields"].append("preferred_time")
-                    decision = replace(decision, reason="appointment_slot_unavailable", target_field="preferred_time")
+            if decision.reason in {"confirm_appointment_slot", "appointment_slot_confirmed"} and check_availability is not None:
+                slot_iso = new_state.get("pending_slot_iso")
+                if slot_iso:
+                    slot = datetime.fromisoformat(slot_iso)
+                else:
+                    from jkr_db.confirmed_slot import parse_confirmed_slot
+                    slot = parse_confirmed_slot(
+                        known_fields["preferred_date"], known_fields["preferred_time"],
+                        timezone=new_state.get("timezone") or "Asia/Kolkata", now=now,
+                    )
+                available = await check_availability(slot)
+                if available is False:
+                    new_state.pop("pending_slot_iso", None)
+                    new_state.pop("pending_appointment_slot", None)
+                    known_fields.pop("preferred_time", None)
+                    if "preferred_time" not in new_state["missing_fields"]:
+                        new_state["missing_fields"].append("preferred_time")
+                    decision = replace(decision, action="ASK_FIELD", reason="appointment_slot_unavailable", target_field="preferred_time")
+                elif available is None:
+                    # Unknown/unverified availability must never be promised or booked.
+                    new_state.pop("pending_slot_iso", None)
+                    new_state.pop("pending_appointment_slot", None)
+                    decision = PlannerDecision(action="DEFER_QUESTION", reason="appointment_availability_unverified")
     if business_answer and decision.answer_question_first:
         # A branch answer or fee enquiry cannot authorize the pending appointment.
         new_state.pop("pending_appointment_slot", None)
@@ -578,6 +626,9 @@ async def process_turn(
             new_state["objective_status"] = "completed"
         if not new_state.get("live_real_call") or decision.reason == "appointment_slot_confirmed":
             new_state["appointment_readiness"] = "APPOINTMENT_CONFIRMED"
+        if new_state.get("live_real_call") and decision.reason == "appointment_slot_confirmed":
+            # Signal caller that book_appointment tool receipt is still required before telling the user it succeeded.
+            new_state["booking_pending_tool_receipt"] = True
         new_state["next_best_action"] = "close_conversation"
 
     # Ask-cap exhaustion safety net: a pending confirmation still unresolved
@@ -642,18 +693,21 @@ async def process_turn(
     if decision.action == "HUMAN_HANDOFF" and live:
         new_state["handoff_attempted"] = True
     if decision.action == "HUMAN_HANDOFF" and conversation_policy.human_transfer_enabled:
-        # The handoff is a pending staff request. The requested window is
-        # preserved verbatim, never parsed as an appointment or a target phone.
-        packet = {"known_fields": known_fields, "last_customer_utterance": customer_utterance}
-        if callback:
-            packet = {"callback_request": customer_utterance, "timezone": new_state.get("timezone")}
-        tool_calls.append(
-            ToolCallRequest(
-                tool_name="create_human_callback",
-                tool_input={"reason": "customer_requested", "packet": packet},
-                idempotency_suffix="human_handoff",
+        # Avoid emitting duplicate handoff requests once a callback receipt already succeeded.
+        existing_handoff = (new_state.get("tool_results") or {}).get("create_human_callback")
+        if not existing_handoff or callback:
+            # The handoff is a pending staff request. The requested window is
+            # preserved verbatim, never parsed as an appointment or a target phone.
+            packet = {"known_fields": known_fields, "last_customer_utterance": customer_utterance}
+            if callback:
+                packet = {"callback_request": customer_utterance, "timezone": new_state.get("timezone")}
+            tool_calls.append(
+                ToolCallRequest(
+                    tool_name="create_human_callback",
+                    tool_input={"reason": "customer_requested", "packet": packet},
+                    idempotency_suffix="human_handoff",
+                )
             )
-        )
     elif decision.action == "COMPLETE_OBJECTIVE":
         objective = objectives.get_objective(new_state.get("objective", objectives.DEFAULT_OBJECTIVE_ID))
         tool_name = objective.tool_on_completion

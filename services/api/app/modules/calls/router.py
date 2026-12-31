@@ -194,10 +194,17 @@ async def get_call_recording_endpoint(
 async def get_call_transcript_endpoint(
     call_id: uuid.UUID,
     auth: AuthContext = Depends(require_permission("calls:view")),
+    db: AsyncSession = Depends(workspace_db_for("calls:view")),
 ) -> Response:
     from jkr_db.storage import get_call_transcript
 
-    tr_text = get_call_transcript(workspace_id=auth.workspace_id, call_id=call_id)
+    exists = await db.scalar(
+        select(CallSession.id).where(CallSession.id == call_id, CallSession.workspace_id == auth.workspace_id)
+    )
+    if exists is None:
+        raise HTTPException(status_code=404, detail="Call not found")
+
+    tr_text = await asyncio.to_thread(get_call_transcript, workspace_id=auth.workspace_id, call_id=call_id)
     if tr_text is None:
         raise HTTPException(status_code=404, detail="Transcript archive not found in storage")
 
@@ -308,8 +315,8 @@ async def whisper_call(
     call_id: uuid.UUID,
     payload: WhisperCreate,
     settings: Settings = Depends(get_settings),
-    auth: AuthContext = Depends(require_permission("calls:view")),
-    db: AsyncSession = Depends(workspace_db_for("calls:view")),
+    auth: AuthContext = Depends(require_permission("calls:transfer")),
+    db: AsyncSession = Depends(workspace_db_for("calls:transfer")),
 ) -> SupervisorActionOut:
     result = await service.whisper_call(
         db,
@@ -332,8 +339,8 @@ async def barge_call(
     call_id: uuid.UUID,
     payload: BargeCreate,
     settings: Settings = Depends(get_settings),
-    auth: AuthContext = Depends(require_permission("calls:view")),
-    db: AsyncSession = Depends(workspace_db_for("calls:view")),
+    auth: AuthContext = Depends(require_permission("calls:takeover")),
+    db: AsyncSession = Depends(workspace_db_for("calls:takeover")),
 ) -> SupervisorActionOut:
     result = await service.barge_call(
         db,
@@ -356,8 +363,8 @@ async def listen_call(
     call_id: uuid.UUID,
     payload: ListenCreate,
     settings: Settings = Depends(get_settings),
-    auth: AuthContext = Depends(require_permission("calls:view")),
-    db: AsyncSession = Depends(workspace_db_for("calls:view")),
+    auth: AuthContext = Depends(require_permission("calls:transfer")),
+    db: AsyncSession = Depends(workspace_db_for("calls:transfer")),
 ) -> SupervisorActionOut:
     result = await service.listen_call(
         db,
@@ -379,8 +386,8 @@ async def terminate_call(
     call_id: uuid.UUID,
     payload: TerminateCreate = TerminateCreate(),
     settings: Settings = Depends(get_settings),
-    auth: AuthContext = Depends(require_permission("calls:view")),
-    db: AsyncSession = Depends(workspace_db_for("calls:view")),
+    auth: AuthContext = Depends(require_permission("calls:takeover")),
+    db: AsyncSession = Depends(workspace_db_for("calls:takeover")),
 ) -> SupervisorActionOut:
     result = await service.terminate_call(
         db,

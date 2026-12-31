@@ -1,3 +1,65 @@
+# Production stabilization & Android 1.4.0
+
+Branch `fix/production-stabilization-v1.4` starts from merged PR #31 (`ba91dd6`). No real phone calls, real SMS/WhatsApp sends, paid AI requests, merges, or deployments were performed.
+
+## Render snapshot (read-only `GET /health` & `/health/db`)
+
+- Deployed revision on `https://jkr-api.onrender.com`: `595f9acd3b73029e105ac57cbaae63fa20818833` (PR #29; PRs #30/#31 were Android-only).
+- Active production flags observed: `voice_transport=media_stream`, `configured_tts_provider=sarvam`, `effective_stt_mode=streaming`, `effective_tts_mode=streaming`, `effective_turn_detection_mode=hybrid`, `effective_barge_in_enabled=true`, `greeting_cache_enabled=true`, `short_turns_enabled=true`, `event_loop_max_lag_ms=2760.86`.
+- `/health/db`: HTTP 200 healthy (`128.35 ms`, `pool_size=3`).
+
+## Root causes found & fixed
+
+### Phase 1 — Live AI call failure / silence (`services/api/app/live_providers`, `services/api/app/modules/live_call`)
+- **CRITICAL (`sarvam_streaming_tts.py`)**: `_drained` stayed cleared permanently after errors, cancelled replies, empty cleaned text, or close; `send_text()` waited only `1.0s` (below measured ~4.5s `final` completion on `bulbul:v3`), non-int `code` crashed consumer, empty audio emitted `TTSFirstAudio`, and speaker names weren't normalized. Fixed all cases and added WS keepalive pings.
+- **CRITICAL (`coordinator.py`, `tts_bridge.py`)**: `_units_by_mark` was populated only in `complete_generation()`, dropping mid-stream Twilio `mark` acks and making `interrupt_active_response()` skip `clear` (`audio_ms_sent == 0`). Registered chunks before enqueue and made `_apply_outcome()` idempotent.
+- **HIGH (`tts_bridge.py`, `twilio_media_stream.py`, `session.py`)**: Dead TTS consumer caused 3.0s silent stalls (`is_alive` fast-fail); serialized `websocket.send_json()` with `send_lock` and epoch-aware `clear` draining; prevented `PLAYING -> IDLE` on first chunk ack; offloaded large PCM16 resampling via `to_thread`; guarded `rate > 0` and inbound `failed` status.
+- **HIGH (`voice_worker_supervisor.py`, `config.py`)**: `jkr-api` auto-spawned a second uvicorn (`voice-worker`) inside the 0.1-CPU / 512MB Render free-tier container, driving the 2.76s event-loop lag. Gated auto-spawn behind `AUTO_START_VOICE_WORKER=true` (default `false` outside local dev).
+- **HIGH (`streaming_bridge.py`, `transitional_bridge.py`)**: `expecting_confirmation` was never populated (2.9s dead air on yes/no/okay/avunu/haan); reset stale `_InterruptionCandidate`; raised `STT_SEND_AUDIO_TIMEOUT_SECONDS` to `5.0s`; failed fast on permanent HTTP `400/401/402/403/404` STT handshakes with `status_code` logging.
+- **HIGH (`config.py`, `service.py`, `inbound.py`)**: Sanitized quoted/trailing-slash `PUBLIC_WEBHOOK_BASE_URL` (avoiding `wss://...//api/v1/...`); added `_release_failed_start()` so pre-dial/Twilio failures release wallet reservations; logged Twilio error code safely; mapped terminal inbound statuses and forwarded `CallDuration`.
+- **MEDIUM (`cartesia_streaming_tts.py`, `cartesia_tts.py`, `sarvam_streaming_stt.py`)**: Fixed error-branch shadowing in Cartesia WS parser, clamped `speed` to `[0.6, 1.5]`, coerced non-int `status_code`, and skipped cancelled/empty text sends.
+
+### Phase 2 & 3 — Multilingual voice, grounding & latency (`packages/conversation`, `tests/tools`)
+- Removed bare substring false matches in `policy.py` and `objections.py` (`ha`/`no`/`rate`/`fee`/`vs`/`agent`/`dnc`), fixed `CAT_APPOINTMENT_DOUBTS` typo and corrupted `"వ్యस्त"` script, removed false cancellation/WhatsApp-sent claims, and added natural Telugu/Tenglish/Hindi/Hinglish/English conversational phrasing (gender-neutral Hindi, mixed-profile fallbacks, expanded quiet/short replies).
+- Fixed `appointment_confirmation.py` `uncertain_fields` `str` vs `list[str]` bug and AM/PM ambiguity with `बजे`/`గంటలకు`; treated `check_availability(None)` as unverified and re-checked availability on confirm; avoided duplicate `create_human_callback`; fixed `"not_interested"` terminal outcome classification.
+- Improved `_detect_language_switch()` (hoisted regexes, native-script English triggers before script check, tighter code-mixed -> English threshold); removed Telugu example leakage from English/Hindi prompts; fixed `formatter.py` `"no."` bug (`"yes or no."` -> `"yes or number"`), `spoken_values.py` (`Rs.`/`INR`), `speakable_chunker.py` (URLs, abbreviations, ellipses, `॥`, whitespace cuts), `rag.py` (`।॥`), `business_answers.py`.
+- Performance/compatibility: `WeakKeyDictionary` per-loop `httpx` pool with 60s keepalive in `_shared_http.py` (closed on FastAPI shutdown); `max(max_tokens, 512)` and split-`<think>` tag handling in `streaming_llm.py` (`GROQ_STREAMING_MODEL` env override); skipped empty post-cleanup chunks in `streaming_response.py`; cleared `booking_pending_tool_receipt` only after `_execute_tool_calls` verifies receipt in `service.py`.
+
+### Phase 4 & 6 — Native Android 1.4.0 (`apps/android`, `versionCode 5`)
+- Added **top-bar Coins chip** (`CoinsTopBarChip`, `360dp`-safe, never fakes `0`, shows trial seconds hint when paid balance is 0) and **top-bar Profile avatar button** (`ProfileAvatarButton`).
+- Added native **`ProfileScreen`** (initials avatar, name, email, role badge, wallet summary + Buy Coins CTA, workspace switcher, version `1.4.0`, typed-`DELETE` deletion dialog, sign-out confirmation).
+- Added native **`WalletScreen` & `BuyCoinsScreen`** (live `/coins/tiers`, balance/trial/reserved/recharged/spent stats, verified UPI QR converted to genuine PNG from misnamed JPEG, copy UPI ID, `upi://pay` intent with safe fallback, Android Photo Picker with compression, 4–64 char UTR validation, `AtomicBoolean` double-submit lock, receipt confirmation screen, top-up history, transactions, owner-only reconcile).
+- Hardened Google Sign-In (`GoogleSignInState`, `configureIdentity` SHA-1 normalization + `appinvite_service` fallback, honest UI status when `google-services.json` is missing, specific Credential Manager/Firebase errors). Kept 100% native Kotlin/Compose (no WebView/TWA) and no secrets/keystores committed.
+
+### Phase 5 — Security, website, DB & deployment (`services/api`, `apps/web`, `packages/db`, `render.yaml`, `vercel.json`)
+- **P0 CRITICAL**: Removed hardcoded `"123456"` universal OTP bypass in `services/api/app/modules/identity/service.py`.
+- **P1 HIGH**: Fixed detached `auth.session.active_workspace_id` persistence in `identity/service.py` and `tenancy/router.py`; made `GET /workspaces/invitations/details` public (`platform_db`); tightened CORS regex (`jkr-calling(-[a-z0-9-]+)?\.vercel\.app`) and sanitized `unhandled_exception_handler` in `main.py`; changed supervisor call endpoints to `calls:transfer`/`calls:takeover`; enforced 5 MB limit, magic-byte validation, resolved path containment, `nosniff`, real `Content-Type`, and workspace `billing:view` access for payment screenshots; included `"dialing"`, `"ringing"`, and `started_at IS NULL` in `reconcile_stuck_calls`; separated live vs simulated metrics in `analytics/service.py`; added rate limiting & E.164 check on public widget endpoints; added `is_active` check on login OTP; allowed 10s clock-skew leeway in `firebase_auth.py`; added `ip.is_unspecified` in `security.py`; verified `campaign_id` in `list_attempts`; replaced hardcoded Fernet fallback & IST export in `operations/service.py`; verified `hmac.compare_digest` in WhatsApp webhook verification.
+- Fixed 31 web files (widget API host `jkr-calling-api.onrender.com` → `jkr-api.onrender.com` + script origin + trial seconds display, fabricated analytics numbers removed, admin login redirect loop, CSV/ICS injection, payment proof MIME/size, hydration mismatch, Next 14 `searchParams`, test-lab rollback, honest latency labels).
+- Fixed `packages/db/jkr_db/tools_engine.py` (`KnowledgeChunk.approval_state == "approved"` filter + `ContactTag.workspace_id`) and `session.py` (strip Neon `channel_binding=`).
+- Updated `render.yaml` (`INTERNAL_SERVICE_TOKEN`, `WHATSAPP_WEBHOOK_SECRET`, explicit config keys; kept `ENABLE_LIVE_CALLS=false`) and `vercel.json` (`pnpm install --frozen-lockfile`).
+
+## Offline verification results
+
+- **Alembic + PostgreSQL 16 + pgvector (disposable local instance)**: `upgrade head` → `jkr_app` verified (`rolsuper=f, rolbypassrls=f, rolcreaterole=f, rolcreatedb=f`) → `downgrade 8d1c295e742b` → `upgrade head` passed.
+- **Pytest (PG16, no local Redis server)**:
+  - `packages/db/tests` + `packages/conversation/tests` + `services/api/tests`: initial run **1,154 passed, 3 skipped, 19 failed** (18 due solely to missing local Redis on `localhost:16379`; 1 Google auth expired-50s token failed against `leeway=60`, fixed to `leeway=10`).
+  - Re-run `test_google_auth_live_e2e.py` + `test_security_and_stabilization.py` on PG16: **16 passed, 0 failed**.
+  - `services/voice-worker/tests`: **25 passed**; `services/campaign-worker/tests`: **18 passed**; `services/intelligence-worker/tests`: **11 passed**.
+  - Offline telephony stabilization run (Agent 1, no PG/Redis): **495 passed, 8 skipped, 0 failed**.
+  - Offline conversation run (Agent 2, no PG): **324 passed, 0 failed**.
+- **Web**: `@jkr/contracts` typecheck, `@jkr/sdk` typecheck, `web` typecheck, `web` lint (0 errors, 13 pre-existing warnings), `web` Node tests (**29 passed**), and Next.js 14.2.35 production build (39/39 static pages) all passed.
+- **Android**: Static Kotlin/Gradle/XML/PNG checks passed locally. No JDK 17 / Android SDK installed locally; CI workflow `.github/workflows/android-review.yml` runs Gradle debug APK, release AAB, unit tests, lint, `apksigner`, and API 34 emulator tests on the PR (updated to upload both `app-debug.apk` and `app-release.aab`).
+
+## Simulated latency benchmarks (NOT real telephone latency)
+
+`tests/tools/benchmark_voice.py` & `benchmark_paths.py` (`n=40`, `seed=42`, synthetic `asyncio.sleep` delays):
+- `[SIMULATED]` batch onset: `p50=8230.28 ms`, `p95=9410.09 ms`
+- `[SIMULATED]` streaming onset: `p50=1745.21 ms`, `p95=2007.89 ms`
+- `[SIMULATED]` prepared greeting: `p50=318.4 ms`, `p95=492.7 ms` (vs `1105.3 / 1481.6 ms` previous)
+- `[MEASURED LOCAL CPU]` (`n=200`): chunker `3.3/4.3 µs`, formatter `15.9/19.5 µs`, policy `4.4/4.9 µs`, fast router `3.3/3.4 µs`, objections `89.9/100.4 µs`, language switch `3.3/4.4 µs`.
+
+---
+
 # Test Lab destination verification
 
 Branch `fix/dynamic-testlab-number-verification` starts from merged PR #28 at dd979ed. See [diagnosis, migration, activation and acceptance](docs/TESTLAB_NUMBERS.md). Backend 408020a and responsive web/Android flow d82b1c2 add an opt-in workspace grant alongside exact administrator approval. No real SMS, calls, paid API requests, production changes or merge were performed.

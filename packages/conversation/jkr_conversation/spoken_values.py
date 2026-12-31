@@ -42,7 +42,8 @@ def spoken_values(text: str, language_code: str) -> str:
 
     text = re.sub(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)", expand_date, text)
     return re.sub(
-        r"₹\s*(\d+(?:,\d{2,3})*)(?:\.(\d{1,2}))?(?!\d|[.,]\d)",
+        r"(?:₹|(?<!\w)(?:rs\.?|inr))\s*(\d+(?:,\d{2,3})*)(?:\.(\d{1,2}))?(?!\d|[.,]\d)",
         expand_amount,
         text,
+        flags=re.IGNORECASE,
     )

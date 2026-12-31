@@ -46,18 +46,28 @@ class RagTiming:
 RETRIEVAL_DISTANCE_THRESHOLD = 0.52
 
 # Deliberately broad/multilingual — a customer question can arrive as
-# "ధర ఎంత?" or "cost enta untundi" or plain "?" with no other marker.
+# "ధర ఎంత?" or "cost enta untundi" or "फीस कितनी है" or plain "?".
+# Avoid bare statement nouns like "time"/"available" so "Evening time works"
+# is never misclassified as a question.
 QUESTION_TRIGGERS = [
-    "?", "ఎంత", "enta", "entha", "ధర", "dhara", "cost", "price", "ఎప్పుడు", "eppudu",
-    "when", "టైమ్", "time", "ఎలా", "ela", "how", "timing", "hours", "available", "undha", "unda",
+    "?", "ఎంత", "enta", "entha", "ధర", "dhara", "cost", "price", "fee", "fees", "charges",
+    "discount", "offer", "address", "location", "branch", "ఎప్పుడు", "eppudu", "ఎక్కడ", "ekkada",
+    "ఎందుకు", "enduku", "ఏమిటి", "ఏంటి", "ఏది", "ఉందా", "ఉన్నాయా", "when", "what", "where", "why",
+    "which", "who", "టైమ్", "timing", "timings", "hours", "ఎలా", "ela", "how", "undha", "unda",
+    "क्या", "कब", "कितना", "कितनी", "कितने", "कहाँ", "कहां", "कैसे", "कौन", "क्यों", "कीमत", "फीस",
+    "kya", "kab", "kitna", "kitni", "kitne", "kahan", "kaise", "kyun",
 ]
+_QUESTION_PATTERNS = tuple(
+    re.compile(rf"(?<!\w){re.escape(t)}(?!\w)") if (t.isascii() and t != "?") else re.compile(re.escape(t))
+    for t in QUESTION_TRIGGERS
+)
 
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s")
+_SENTENCE_END = re.compile(r"(?<=[.!?।॥])\s")
 
 
 def looks_like_a_question(text: str) -> bool:
     lowered = text.lower()
-    return any(trigger in lowered for trigger in QUESTION_TRIGGERS)
+    return any(p.search(lowered) for p in _QUESTION_PATTERNS)
 
 
 def first_sentence(text: str, max_chars: int = 180) -> str:

@@ -13,9 +13,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from jkr_conversation.language import get_language_profile
 
 _TOPICS = {
-    "location": r"\b(?:address|location|directions|map|maps|nearest branch|where (?:are you|is your|is the)|where.*located|where.*branch)\b|చిరునామా|లొకేషన్|ఎక్కడ|పక్కన|ఎక్క‌డ|लोकेशन|पता कहाँ|कहाँ|कहां|पता बत|address kya|ekkada",
+    "location": r"\b(?:address|location|directions|map|maps|nearest branch|where (?:are you|is your|is the)|where.*located|where.*branch)\b|చిరునామా|లొకేషన్|ఎక్కడ|లోकेशन|लोकेशन|पता कहाँ|कहाँ|कहां|पता बत|address kya|ekkada",
     "offer": r"\b(?:discounts?|offers?|deals?|coupons?)\b|రాయితీ|ఆఫర్|డిస్కౌంట్|छूट|ऑफ़र|ऑफर|डिस्काउंट",
-    "hours": r"\b(?:opening hours|working hours|business hours|hours|timings?|when do you open|when do you close|what time do you (?:open|close))\b|పని వేళలు|ఎప్పుడు తెరుస్తారు|సమయాలు|कब खुल|कब बंद|खुलने का समय",
+    "hours": r"\b(?:opening hours|working hours|business hours|hours|timings?|when do you open|when do you close|what time do you (?:open|close)|open (?:today|tomorrow|on \w+))\b|పని వేళలు|ఎప్పుడు తెరుస్తారు|సమయాలు|తెరిచి|ఎన్ని గంటల వరకు|कब खुल|कब बंद|खुलने का समय|कितने बजे तक",
     "prices": r"\b(?:fees?|costs?|charges?|prices?|pricing|how much)\b|ధర|ఎంత ఖర్చు|ఫీజు|రుసుము|कीमत|शुल्क|फीस|कितना खर्च",
     "services": r"\b(?:what (?:services|products|courses)|services available|services offered|what do you (?:do|sell))\b|ఏం సేవలు|ఏ సేవలు|ఏమేం సేవలు|कौन सी सेवाएँ|क्या सेवाएं",
     "Delivery charges": r"\b(?:delivery|shipping) (?:fees?|costs?|charges?)\b|డెలివరీ ఛార్జ్|डिलीवरी चार्ज",
@@ -31,9 +31,9 @@ _PATTERNS = {key: re.compile(value) for key, value in _TOPICS.items()}
 _UNKNOWN = {
     "en-IN": "I can't verify that information right now.",
     "te-IN": "ఆ వివరాలు ఇప్పుడు నిర్ధారించలేను అండి.",
-    "hi-IN": "अभी मैं उस जानकारी की पुष्टि नहीं कर सकती।",
+    "hi-IN": "अभी मेरे पास इसकी पक्की जानकारी नहीं है।",
     "te-en-IN": "ఆ details ఇప్పుడు confirm చేయలేను అండి.",
-    "hi-en-IN": "अभी मैं वो details confirm नहीं कर सकती।",
+    "hi-en-IN": "अभी मेरे पास इसकी confirm details नहीं हैं।",
 }
 _AREA = {
     "en-IN": "Which area or branch would you prefer?",
@@ -45,9 +45,9 @@ _AREA = {
 _ADDRESS = {
     "en-IN": "Our {branch} address is {value}.",
     "te-IN": "మా {branch} చిరునామా {value}.",
-    "hi-IN": "हमारी {branch} का पता है {value}।",
+    "hi-IN": "{branch} का पता {value} है।",
     "te-en-IN": "మా {branch} address {value} అండి.",
-    "hi-en-IN": "हमारी {branch} का address है {value}।",
+    "hi-en-IN": "{branch} branch का address {value} है।",
 }
 _FACT = {
     "en-IN": "Here's what I can confirm. {value}",
@@ -154,5 +154,5 @@ def requests_map(text: str) -> bool:
     return bool(
         re.search(r"whats[ -]?app|వాట్సా|व्हाट्स", text)
         and re.search(r"\b(?:location|address|maps?|directions)\b|చిరునామా|లొకేషన్|पता|लोकेशन", text)
-        and re.search(r"^(?:(?:can|could|would) you |please )?(?:send|share)\b|పంపండి|పంపించండి|भेजिए|भेज दो|भेजें", text)
+        and re.search(r"^(?:(?:can|could|would) you )?(?:please )?(?:send|share)\b|పంపండి|పంపించండి|भेजिए|भेज दो|भेजें", text)
     )

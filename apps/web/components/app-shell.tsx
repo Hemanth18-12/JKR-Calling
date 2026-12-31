@@ -304,8 +304,11 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
               <CommandPalette />
               <Link href="/app/billing" aria-label={coinDescription} title={coinDescription} className="flex min-h-10 min-w-0 max-w-[100px] items-center gap-1.5 rounded-xl border border-border px-2 text-sm font-semibold hover:bg-surface-raised md:max-w-none md:px-3">
                 <Coins className="h-4 w-4 shrink-0 text-primary" />
-                <span className="truncate tabular-nums">{coinLabel}<span className="sm:hidden">s</span></span>
-                <span className="hidden text-xs font-normal text-muted-foreground sm:block">sec</span>
+                <span className="truncate tabular-nums">
+                  {coinLabel}
+                  {currentWallet?.balance != null && <span className="sm:hidden">s</span>}
+                </span>
+                {currentWallet?.balance != null && <span className="hidden text-xs font-normal text-muted-foreground sm:block">sec</span>}
               </Link>
               <ThemeToggle className="!h-10 !w-10 !rounded-xl" />
               <StartTourButton pageId={getTourPageId(pathname)} size="sm" variant="outline" label="Guide" className="hidden lg:inline-flex" />

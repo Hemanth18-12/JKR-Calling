@@ -69,26 +69,38 @@ class SarvamStreamingTTSError(RuntimeError):
     """Raised for a send/receive attempted before connect(), or after close()."""
 
 
-def _classify_error(message: str, *, status_code: int | None) -> TTSFailureClass:
-    if status_code is None:
+def _coerce_status_code(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _classify_error(message: str, *, status_code: object) -> TTSFailureClass:
+    parsed_code = _coerce_status_code(status_code)
+    if parsed_code is None:
         match = _ERROR_CODE_PREFIX.match(message)
-        status_code = int(match.group(1)) if match else None
-    if status_code in (401, 403):
+        parsed_code = int(match.group(1)) if match else None
+    if parsed_code in (401, 403):
         return TTSFailureClass.AUTH_ERROR
-    if status_code == 429:
+    if parsed_code == 429:
         return TTSFailureClass.RATE_LIMIT
-    if status_code is not None and status_code >= 500:
+    if parsed_code is not None and parsed_code >= 500:
         return TTSFailureClass.PROVIDER_INTERNAL
-    if status_code is not None and status_code >= 400:
+    if parsed_code is not None and parsed_code >= 400:
         return TTSFailureClass.INVALID_REQUEST
     return TTSFailureClass.UNKNOWN
 
 
 class SarvamStreamingTTS:
     def __init__(self, *, api_key: str, ws_url: str = SARVAM_TTS_WS_URL):
-        if not api_key:
+        cleaned_key = api_key.strip()
+        if not cleaned_key:
             raise NotConfiguredError("SARVAM_TTS_API_KEY/SARVAM_API_KEY is not set")
-        self._api_key = api_key
+        self._api_key = cleaned_key
         self._ws_url = ws_url
         self._language_code = "en-IN"
         self._ws: ClientConnection | None = None
@@ -111,7 +123,11 @@ class SarvamStreamingTTS:
         url = f"{self._ws_url}?model={config.model}&send_completion_event=true"
         self._language_code = config.target_language_code
         self._ws = await websockets.connect(
-            url, additional_headers={"Api-Subscription-Key": self._api_key}, open_timeout=10.0
+            url,
+            additional_headers={"Api-Subscription-Key": self._api_key},
+            ping_interval=15.0,
+            ping_timeout=20.0,
+            open_timeout=10.0,
         )
         config_data: dict[str, object] = {
             "language_code": config.target_language_code,
@@ -119,8 +135,8 @@ class SarvamStreamingTTS:
             "output_audio_codec": "mulaw",
             "speech_sample_rate": str(config.output_sample_rate),
         }
-        # Sarvam requires a model-compatible speaker even for default personas.
-        config_data["speaker"] = config.voice_id or "kavitha"
+        # Sarvam requires a lowercase model-compatible speaker even for default personas.
+        config_data["speaker"] = (config.voice_id or "kavitha").strip().lower() or "kavitha"
         config_data["min_buffer_size"] = 30
         if config.temperature is not None:
             config_data["temperature"] = config.temperature
@@ -131,14 +147,25 @@ class SarvamStreamingTTS:
     async def send_text(self, *, text: str, response_id: str, chunk_index: int) -> None:
         if self._ws is None:
             raise SarvamStreamingTTSError("send_text() called before connect()")
+        if self._closed:
+            raise SarvamStreamingTTSError("send_text() called after close()")
+        if response_id in self._cancelled_response_ids:
+            return
+        spoken = clean_text_for_tts(text, self._language_code)
+        if not spoken.strip():
+            return
         if self._active_response_id != response_id:
             # Sarvam has no per-turn ID. Never relabel old audio as a new reply.
-            await asyncio.wait_for(self._drained.wait(), timeout=1.0)
+            # Cancelled multi-sentence replies can take >1s to emit `final`.
+            await asyncio.wait_for(self._drained.wait(), timeout=2.5)
+            if self._closed:
+                raise SarvamStreamingTTSError("send_text() aborted because connection closed")
+            if response_id in self._cancelled_response_ids:
+                return
             self._drained.clear()
             self._flushed = False
         self._active_response_id = response_id
         self._audio_chunk_index_by_response.setdefault(response_id, 0)
-        spoken = clean_text_for_tts(text, self._language_code)
         await self._ws.send(json.dumps({"type": "text", "data": {"text": spoken}}))
 
     async def flush(self, *, response_id: str) -> None:
@@ -153,12 +180,16 @@ class SarvamStreamingTTS:
         """Discard cancelled audio and flush any remaining buffered text."""
         self._cancelled_response_ids.add(response_id)
         if response_id == self._active_response_id and not self._drained.is_set():
-            await self.flush(response_id=response_id)
+            try:
+                await self.flush(response_id=response_id)
+            except Exception:  # noqa: BLE001 — socket may already be dead during cancellation
+                self._drained.set()
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        self._drained.set()
         if self._ws is None:
             return
         try:
@@ -169,13 +200,16 @@ class SarvamStreamingTTS:
     async def events(self) -> AsyncIterator[TTSStreamEvent]:
         if self._ws is None:
             raise SarvamStreamingTTSError("events() called before connect()")
-        async for raw_message in self._ws:
-            try:
-                msg = json.loads(raw_message)
-            except (TypeError, ValueError):
-                continue
-            for event in self._parse_event(msg):
-                yield event
+        try:
+            async for raw_message in self._ws:
+                try:
+                    msg = json.loads(raw_message)
+                except (TypeError, ValueError):
+                    continue
+                for event in self._parse_event(msg):
+                    yield event
+        finally:
+            self._drained.set()
 
     def _parse_event(self, msg: dict) -> list[TTSStreamEvent]:
         mtype = msg.get("type")
@@ -189,6 +223,8 @@ class SarvamStreamingTTS:
                 return []  # spec §79/§102 — discard, never forward stale/cancelled audio
             b64 = data.get("audio") or ""
             decoded = base64.b64decode(b64) if b64 else b""
+            if not decoded:
+                return []
             index = self._audio_chunk_index_by_response.get(response_id, 0)
             self._audio_chunk_index_by_response[response_id] = index + 1
             events: list[TTSStreamEvent] = []
@@ -212,6 +248,7 @@ class SarvamStreamingTTS:
             return [TTSGenerationCompleted(response_id=response_id)]
 
         if mtype == "error":
+            self._drained.set()
             message = data.get("message") or "unknown TTS provider error"
             return [
                 TTSStreamFailed(

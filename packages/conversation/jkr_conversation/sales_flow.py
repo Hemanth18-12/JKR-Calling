@@ -5,10 +5,20 @@ from dataclasses import replace
 from jkr_conversation.language import get_language_profile, lang_prefix
 
 SALES_OBJECTIVES = {"qualify_lead", "book_appointment"}
-YES = {"yes", "yes please", "i am interested", "i'm interested", "interested", "sure", "okay", "ok",
-       "confirm", "confirm it", "book it", "yes book it", "అవును", "అవునండి", "అవును అండి", "ఆసక్తి ఉంది", "ఇంట్రెస్ట్ ఉంది", "నాకు ఇంట్రెస్ట్ ఉంది", "interest ఉంది", "సరే", "हाँ", "हां", "हाँ जी", "जी हाँ", "रुचि है", "ठीक है"}
-NO = {"no", "no thanks", "not interested", "i am not interested", "i'm not interested", "not now",
-      "వద్దు", "ఆసక్తి లేదు", "లేదు", "కాదు", "నాకు ఆసక్తి లేదు", "ఇంట్రెస్ట్ లేదు", "interest లేదు", "నాకు ఇంట్రెస్ట్ లేదు", "వద్దండి", "नहीं", "नही", "रुचि नहीं है", "अभी नहीं"}
+YES = {
+    "yes", "yes please", "i am interested", "i'm interested", "interested", "sure", "okay", "ok",
+    "yeah", "yep", "yup", "confirm", "confirm it", "book it", "yes book it",
+    "avunu", "avunandi", "sari", "sare", "ha", "haan",
+    "అవును", "అవునండి", "అవును అండి", "హా", "హాం", "ఆసక్తి ఉంది", "ఇంట్రెస్ట్ ఉంది", "నాకు ఇంట్రెస్ట్ ఉంది", "interest ఉంది", "సరే", "సరే అండి",
+    "हाँ", "हां", "हाँ जी", "जी हाँ", "रुचि है", "ठीक है",
+}
+NO = {
+    "no", "no thanks", "no thank you", "nope", "not interested", "i am not interested", "i'm not interested", "not now",
+    "ledu", "kaadu", "nahi", "nahin", "vaddu",
+    "వద్దు", "వద్దండి", "ఆసక్తి లేదు", "లేదు", "లేదండి", "లేదు అండి", "కాదు", "కాదండి", "నహి",
+    "నాకు ఆసక్తి లేదు", "ఇంట్రెస్ట్ లేదు", "interest లేదు", "నాకు ఇంట్రెస్ట్ లేదు",
+    "नहीं", "नही", "रुचि नहीं है", "अभी नहीं",
+}
 
 # Interest in learning about a product is not acceptance of an
 # appointment. Keep these responses in the interest gate only.
@@ -36,13 +46,13 @@ def sales_opening(business: str, product: str | None, language: str) -> str:
     if product:
         return {
             "en": f"Hello, I'm an AI assistant from {business}, calling about {product}. Is now a good time to talk?",
-            "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {product} గురించి చెప్పడానికి మాట్లాడుతున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
-            "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। {product} के बारे में बताने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
+            "te": f"నమస్కారం అండి, నేను {business} నుంచి మాట్లాడుతున్న ఏఐ సహాయకుడిని. {product} గురించి మాట్లాడదామని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
+            "hi": f"नमस्ते, मैं {business} से एआई सहायक बोल रहा हूँ। {product} के बारे में बात करने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
         }[prefix]
     return {
         "en": f"Hello, I'm an AI assistant from {business}. I’m calling about our services. Is now a good time to talk?",
-        "te": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. మా సేవల గురించి చెప్పడానికి మాట్లాడుతున్నాను. ఇప్పుడు మాట్లాడవచ్చా?",
-        "hi": f"नमस्कार, मैं {business} का एआई सहायक हूँ। हमारी सेवाओं के बारे में बताने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
+        "te": f"నమస్కారం అండి, నేను {business} నుంచి మాట్లాడుతున్న ఏఐ సహాయకుడిని. మా సేవల గురించి మాట్లాడదామని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "hi": f"नमस्ते, मैं {business} से एआई सहायक बोल रहा हूँ। हमारी सेवाओं के बारे में बात करने के लिए फ़ोन किया है। क्या अभी बात कर सकते हैं?",
     }[prefix]
 
 def stage_question(stage: str, language: str) -> str:
@@ -110,16 +120,16 @@ def outbound_opening(business: str, objective: str, product: str | None, languag
         return sales_opening(business, product, language)
     subjects = {
         "collect_feedback": ("your feedback", "మీ అభిప్రాయం", "आपकी राय", "మీ feedback", "आपके feedback"),
-        "renewal_reminder": ("renewal options", "పునరుద్ధరణ అవకాశాలు", "नवीनीकरण के विकल्प", "renewal options", "renewal options"),
-        "callback": ("your callback request", "మీరు కోరిన తిరుగు పిలుపు", "आपके अनुरोध", "మీ callback request", "आपकी callback request"),
+        "renewal_reminder": ("renewal options", "మీ ప్లాన్ పునరుద్ధరణ", "नवीनीकरण के विकल्प", "మీ renewal options", "आपके renewal options"),
+        "callback": ("your callback request", "మీరు కోరిన కాల్ బ్యాక్", "आपके callback अनुरोध", "మీ callback request", "आपकी callback request"),
     }
     en, te, hi, te_mix, hi_mix = subjects.get(
         objective, ("our support services", "మా సహాయ సేవలు", "हमारी सहायता सेवाओं", "మా support services", "हमारी support services")
     )
     return {
         "en-IN": f"Hi, I'm an AI assistant from {business}. I'm calling about {en}. Is this a good time?",
-        "te-IN": f"నమస్కారం అండి, నేను {business} తరఫున మాట్లాడుతున్న ఏఐ సహాయకుడిని. {te} గురించి మాట్లాడాలని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
-        "hi-IN": f"नमस्कार, मैं {business} का एआई सहायक हूँ। {hi} के बारे में फ़ोन किया है। क्या अभी बात कर सकते हैं?",
+        "te-IN": f"నమస్కారం అండి, నేను {business} నుంచి మాట్లాడుతున్న ఏఐ సహాయకుడిని. {te} గురించి మాట్లాడాలని ఫోన్ చేశాను. ఇప్పుడు మాట్లాడవచ్చా?",
+        "hi-IN": f"नमस्ते, मैं {business} से एआई सहायक बोल रहा हूँ। {hi} के बारे में फ़ोन किया है। क्या अभी बात कर सकते हैं?",
         "te-en-IN": f"హాయ్ అండి, నేను {business} నుంచి మాట్లాడుతున్న AI assistant ని. {te_mix} గురించి call చేశాను. ఇప్పుడు మాట్లాడటానికి time ఉందా?",
-        "hi-en-IN": f"नमस्ते, मैं {business} की AI assistant हूँ। {hi_mix} के बारे में call किया है। क्या अभी बात करना convenient है?",
+        "hi-en-IN": f"नमस्ते जी, मैं {business} से AI assistant हूँ। {hi_mix} के बारे में call किया है। क्या अभी बात करना convenient है?",
     }[get_language_profile(language).code]

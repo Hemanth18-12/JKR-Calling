@@ -18,7 +18,7 @@ export default async function WidgetStudioPage() {
       <WidgetStudio
         workspaceId={workspace.id}
         agents={agents}
-        walletCoins={wallet?.balance_coins ?? 0}
+        walletCoins={wallet?.available_seconds ?? 0}
       />
     </div>
   );

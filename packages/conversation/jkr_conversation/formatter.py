@@ -13,12 +13,12 @@ from dataclasses import dataclass, field
 from jkr_conversation.language import get_language_profile, lang_prefix
 from jkr_conversation.spoken_values import spoken_values
 
-_MARKDOWN_BOLD_ITALIC = re.compile(r"[*_]{1,3}([^*_]+)[*_]{1,3}")
+_MARKDOWN_BOLD_ITALIC = re.compile(r"(?<!\w)[*_]{1,3}([^*_\n]+)[*_]{1,3}(?!\w)")
 _MARKDOWN_HEADER = re.compile(r"^#{1,6}\s*", re.MULTILINE)
 _MARKDOWN_BULLET = re.compile(r"^[\s]*[-*]\s+", re.MULTILINE)
 _MARKDOWN_CODE = re.compile(r"`([^`]+)`")
 _URL = re.compile(r"https?://\S+|www\.\S+")
-_SENTENCE_SPLIT = re.compile(r"(?<=[.!?।])\s+")
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?।॥])\s+")
 
 ABBREVIATIONS = {
     "Dr.": "Doctor",
@@ -26,8 +26,12 @@ ABBREVIATIONS = {
     "Mrs.": "Missus",
     "approx.": "approximately",
     "appt.": "appointment",
-    "no.": "number",
 }
+_ABBREVIATION_PATTERNS = tuple(
+    (re.compile(rf"(?<!\w){re.escape(abbr)}", re.IGNORECASE), expansion)
+    for abbr, expansion in ABBREVIATIONS.items()
+)
+_NUMBER_ABBR_RE = re.compile(r"(?<!\w)no\.\s*(?=\d)", re.IGNORECASE)
 
 # Rotated, never repeated twice in a row — spec §13 "Natural acknowledgement
 # library". Kept short deliberately; these precede the substantive part of a
@@ -36,7 +40,7 @@ ACKNOWLEDGEMENTS_BY_LANGUAGE: dict[str, list[str]] = {
     "te-IN": ["సరే అండి.", "అర్థమైంది.", "అవునండి.", "ఒక్కసారి చూస్తాను."],
     "te-en-IN": ["సరే అండి.", "Okay అండి, అర్థమైంది.", "No problem అండి.", "ఒక్కసారి check చేస్తాను.", "Right అండి."],
     "hi-IN": ["ठीक है।", "जी अच्छा।", "बिल्कुल।"],
-    "hi-en-IN": ["ठीक है जी।", "कोई problem नहीं।", "जी, समझ गया।"],
+    "hi-en-IN": ["ठीक है जी।", "कोई problem नहीं।", "जी, समझ आ गया।"],
     "en-IN": ["Sure.", "No problem.", "Right, got it.", "Okay, understood."],
 }
 
@@ -60,20 +64,25 @@ def clean_spoken_text(text: str, *, language: str = "en-IN") -> str:
     return text if any(char.isalnum() for char in text) else ""
 
 
-def strip_for_streaming_chunk(text: str) -> str:
+def _expand_abbreviations_text(text: str) -> str:
+    for pattern, expansion in _ABBREVIATION_PATTERNS:
+        text = pattern.sub(expansion, text)
+    return _NUMBER_ABBR_RE.sub("number ", text)
+
+
+def strip_for_streaming_chunk(text: str, *, language: str | None = None) -> str:
     """P5 §29-31 — the streaming-safe subset of SpokenResponseFormatter's
-    full pipeline: markdown/URL stripping and whitespace normalization are
-    all per-fragment-safe (pure regex substitution, no cross-chunk state),
-    so a SpeakableChunk can be cleaned before being handed onward without
-    waiting for the full response. Sentence-count enforcement and
-    acknowledgement-prepending both need whole-response context and are
-    deliberately NOT here — they still run once, on the fully assembled
-    text, exactly as SpokenResponseFormatter.format() already does."""
+    full pipeline: markdown/URL stripping, safe abbreviation expansion, and
+    optional spoken value expansion (when `language` is supplied) are all
+    per-fragment-safe."""
     text = _URL.sub("", text)
     text = _MARKDOWN_CODE.sub(r"\1", text)
     text = _MARKDOWN_BOLD_ITALIC.sub(r"\1", text)
     text = _MARKDOWN_HEADER.sub("", text)
     text = _MARKDOWN_BULLET.sub("", text)
+    text = _expand_abbreviations_text(text)
+    if language:
+        text = spoken_values(text, language)
     return clean_spoken_text(text)
 
 
@@ -94,9 +103,7 @@ class SpokenResponseFormatter:
         return _URL.sub("", text)
 
     def expand_abbreviations(self, text: str) -> str:
-        for abbr, expansion in ABBREVIATIONS.items():
-            text = text.replace(abbr, expansion)
-        return text
+        return _expand_abbreviations_text(text)
 
     def normalize_numbers(self, text: str) -> str:
         return spoken_values(text, self.language)

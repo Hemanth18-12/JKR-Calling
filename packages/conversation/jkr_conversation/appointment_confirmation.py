@@ -7,21 +7,35 @@ from zoneinfo import ZoneInfoNotFoundError
 from jkr_db.confirmed_slot import parse_confirmed_slot
 from jkr_conversation.schemas import ExtractionResult, PlannerDecision
 
-_YES = {"yes", "yes please", "yes book it", "please book it", "confirm it", "yes confirm it",
-        "అవును", "అవునండి", "సరే బుక్ చేయండి", "ఖరారు చేయండి", "బుక్ చేయండి", "అవును అండి", "సరే book చేయండి", "అవును book చేయండి", "book చేయండి", "confirm చేయండి", "సరే confirm చేయండి",
-        "हाँ", "हाँ जी", "हाँ कर दीजिए", "बुक कर दीजिए", "पक्का कर दीजिए"}
-_NO = {"no", "no thanks", "not now", "cancel", "కాదు", "వద్దు", "లేదు", "नहीं", "अभी नहीं"}
-_YES.update({"हाँ book कर दीजिए", "हाँ confirm कर दीजिए", "हां", "हां जी", "हाँ बुक कर दीजिए"})
+_YES = {
+    "yes", "yes please", "yes book it", "please book it", "confirm it", "yes confirm it",
+    "yeah", "yep", "yup", "avunu", "avunandi", "sari", "sare", "ha", "haan",
+    "అవును", "అవునండి", "హా", "హాం", "సరే బుక్ చేయండి", "ఖరారు చేయండి", "బుక్ చేయండి",
+    "అవును అండి", "సరే book చేయండి", "అవును book చేయండి", "book చేయండి", "confirm చేయండి", "సరే confirm చేయండి",
+    "हाँ", "हां", "हाँ जी", "हां जी", "हाँ कर दीजिए", "बुक कर दीजिए", "पक्का कर दीजिए",
+    "हाँ book कर दीजिए", "हाँ confirm कर दीजिए", "हाँ बुक कर दीजिए",
+}
+_NO = {
+    "no", "no thanks", "no thank you", "nope", "not now", "cancel",
+    "ledu", "kaadu", "nahi", "nahin", "vaddu",
+    "కాదు", "కాదండి", "వద్దు", "వద్దండి", "లేదు", "లేదండి", "లేదు అండి", "నహి",
+    "नहीं", "नही", "अभी नहीं",
+}
+_MERIDIEM_REPLIES = {
+    "am", "a.m", "pm", "p.m", "morning", "afternoon", "evening", "night",
+    "ఉదయం", "ఉదయం అండి", "మధ్యాహ్నం", "సాయంత్రం", "సాయంత్రం అండి", "రాత్రి",
+    "सुबह", "सुबह को", "दोपहर", "शाम", "शाम को", "रात",
+}
 _DAY = re.compile(
     r"(?<!\w)(?:\d{4}-\d{2}-\d{2}|today|tomorrow|monday|tuesday|wednesday|thursday|friday|"
     r"saturday|sunday|ఈ ?రోజు|రేపు|సోమవారం|మంగళవారం|బుధవారం|గురువారం|శుక్రవారం|శనివారం|ఆదివారం|"
     r"आज|कल|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार)(?!\w)"
 )
 _CLOCK = re.compile(
-    r"(?<![\d:])(?:(?P<period>morning|evening|ఉదయం|సాయంత్రం|మధ్యాహ్నం|రాత్రి|सुबह|दोपहर|शाम|रात)\s*)?"
+    r"(?<![\d:])(?:(?P<period>morning|afternoon|evening|night|ఉదయం|సాయంత్రం|మధ్యాహ్నం|రాత్రి|सुबह|दोपहर|शाम|रात)\s*)?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<suffix>am|pm|बजे|గంటలకు|గంటలకి|కి)?(?![\d:])"
 )
-_AM = {"morning", "ఉదయం", "सुबह"}
+_AM = {"morning", "ఉదయం", "ఉదయం అండి", "सुबह", "सुबह को", "am", "a.m"}
 
 
 def _answer(text: str) -> str:
@@ -36,7 +50,7 @@ def requests_appointment(text: str) -> bool:
     return bool(re.search(
         r"\b(?:book|schedule|arrange|make|need|want|like|get|set up)\b.{0,32}\bappointment\b"
         r"|(?:appointment|అపాయింట్‌?మెంట్|अपॉइंटमेंट|अपॉइंटमेण्ट).{0,16}"
-        r"(?:book|schedule|కావాలి|బుక్|చేయండి|चाहिए|बुक|कर दीजिए)"
+        r"(?:book|schedule|కావాలి|బుక్|చేయండి|పెట్టండి|ఇవ్వండి|चाहिए|बुक|कर दीजिए|लेना)"
         r"|^(?:an? )?appointment(?: please)?[?]?$",
         words,
     ))
@@ -54,8 +68,8 @@ def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | Non
     uncertain = dict(extraction.uncertain_fields)
     state = state if state is not None else {}
     pending_clock = state.get("ambiguous_clock")
-    if pending_clock and text in {"am", "pm", "morning", "evening", "ఉదయం", "సాయంత్రం", "सुबह", "शाम"}:
-        period = "AM" if text == "am" or text in _AM else "PM"
+    if pending_clock and text in _MERIDIEM_REPLIES:
+        period = "AM" if text in _AM else "PM"
         text = f"{pending_clock} {period.casefold()}"
     if not extraction.detected_question and not extraction.objection and text not in _YES and text not in _NO:
         dates = list(_DAY.finditer(text))
@@ -82,12 +96,12 @@ def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | Non
         # A proposed replacement with no unique value invalidates the older
         # component. A subsequent "yes" must never reconfirm a stale slot.
         if len(dates) > 1:
-            uncertain["preferred_date"] = text
+            uncertain["preferred_date"] = [text]
         if clocks:
             state.pop("ambiguous_clock", None)
             if "preferred_time" not in fields:
-                uncertain["preferred_time"] = text
-                if len(clocks) == 1 and 1 <= hour <= 12 and minute < 60 and not period and not suffix:
+                uncertain["preferred_time"] = [text]
+                if len(clocks) == 1 and 1 <= hour <= 12 and minute < 60 and not period and suffix not in {"am", "pm"}:
                     state["ambiguous_clock"] = f"{hour}:{minute:02d}"
         for key in keys:
             if key in fields:

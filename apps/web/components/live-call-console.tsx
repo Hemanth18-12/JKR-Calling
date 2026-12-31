@@ -14,6 +14,7 @@ interface LiveTurn {
 }
 
 function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: string }) {
+  const { toast } = useToast();
   const [turns, setTurns] = React.useState<LiveTurn[]>([]);
   const [ended, setEnded] = React.useState(false);
   const [whisperText, setWhisperText] = React.useState("");
@@ -69,7 +70,11 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
       setWhisperText("");
       setTimeout(() => setWhisperSent(false), 4000);
     } catch (err) {
-      console.error("Failed to send whisper:", err);
+      toast({
+        title: "Whisper failed",
+        description: err instanceof Error ? err.message : "Could not send whisper to active call.",
+        variant: "danger",
+      });
     } finally {
       setWhisperLoading(false);
     }
@@ -81,7 +86,11 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
       await callsApi.listen(workspaceId, callId);
       setIsListening((prev) => !prev);
     } catch (err) {
-      console.error("Failed to toggle listen:", err);
+      toast({
+        title: "Listen action failed",
+        description: err instanceof Error ? err.message : "Could not toggle call monitoring.",
+        variant: "danger",
+      });
     } finally {
       setActionLoading(false);
     }
@@ -94,18 +103,29 @@ function LiveTranscript({ workspaceId, callId }: { workspaceId: string; callId: 
       await callsApi.barge(workspaceId, callId, nextAction);
       setIsBargedIn(!isBargedIn);
     } catch (err) {
-      console.error("Failed to toggle barge:", err);
+      toast({
+        title: "Barge action failed",
+        description: err instanceof Error ? err.message : "Could not update call control.",
+        variant: "danger",
+      });
     } finally {
       setActionLoading(false);
     }
   };
 
   const handleEndCall = async () => {
+    setActionLoading(true);
     try {
       await callsApi.terminate(workspaceId, callId, "supervisor_terminated");
       setEnded(true);
-    } catch {
-      setEnded(true);
+    } catch (err) {
+      toast({
+        title: "Could not terminate call",
+        description: err instanceof Error ? err.message : "Call may still be active. Refresh to verify.",
+        variant: "danger",
+      });
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -248,13 +268,21 @@ function SupervisorConsoleNotes({ callId }: { callId: string }) {
     e.preventDefault();
     if (!note.trim()) return;
     setSaved(true);
-    toast({ title: "Supervisor note saved", description: `Attached note to call ${callId.slice(0, 8)}`, variant: "success" });
+    toast({
+      title: "Draft note kept locally",
+      description: `Not saved to database yet for call ${callId.slice(0, 8)}.`,
+      variant: "default",
+    });
     setTimeout(() => setSaved(false), 3000);
   };
 
   const handleTagDisposition = (tag: string) => {
     setDisposition(tag);
-    toast({ title: `Lead tagged as ${tag}`, description: "Disposition updated for analytics.", variant: "success" });
+    toast({
+      title: `Local tag set: ${tag}`,
+      description: "Session-only draft tag; not persisted to analytics.",
+      variant: "default",
+    });
   };
 
   return (
@@ -290,10 +318,11 @@ function SupervisorConsoleNotes({ callId }: { callId: string }) {
           className="h-8 text-xs bg-surface"
         />
         <Button type="submit" size="sm" variant="outline" className="h-8 px-3 text-xs shrink-0">
-          <MessageSquarePlus className="h-3.5 w-3.5 mr-1" /> Save Note
+          <MessageSquarePlus className="h-3.5 w-3.5 mr-1" /> Keep Draft
         </Button>
       </form>
-      {saved && <p className="text-[11px] text-emerald-400 font-medium">✓ Note saved to call session record.</p>}
+      <p className="text-[10px] text-muted-foreground">Draft tags and notes stay in this browser tab only (not yet persisted to backend).</p>
+      {saved && <p className="text-[11px] text-amber-400 font-medium">Draft updated locally.</p>}
     </div>
   );
 }

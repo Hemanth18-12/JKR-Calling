@@ -21,6 +21,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # own `env_file: .env` directive, which always outranks this field), and
 # pytest's CWD is already the repo root, so this only changes behavior for
 # the native-startup case it fixes.
+def _strip_env_value(value: str) -> str:
+    """Strip whitespace and matching outer quotes copied from dashboard env vars."""
+    cleaned = value.strip()
+    if len(cleaned) > 1 and cleaned[0] in ("'", '"') and cleaned[-1] == cleaned[0]:
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -32,6 +40,7 @@ class Settings(BaseSettings):
     api_base_url: str = "http://localhost:8000"
     cors_allowed_origins: str = ""
     voice_worker_base_url: str = "http://127.0.0.1:8100"
+    auto_start_voice_worker: bool = False
 
     database_url: str = "postgresql+asyncpg://jkr_app:jkr_app_local_dev@localhost:55432/jkr_ai_calling"
     redis_url: str = "redis://localhost:16379/0"
@@ -332,9 +341,7 @@ class Settings(BaseSettings):
     @property
     def authorized_test_numbers_list(self) -> list[str]:
         # Render dashboard values can include literal outer quotes copied from dotenv.
-        value = self.authorized_test_numbers.strip()
-        if len(value) > 1 and value[0] in ("'", '"') and value[-1] == value[0]:
-            value = value[1:-1]
+        value = _strip_env_value(self.authorized_test_numbers)
         return [n.strip() for n in value.split(",") if n.strip()]
 
     @property
@@ -347,15 +354,17 @@ class Settings(BaseSettings):
 
     @property
     def effective_public_webhook_base_url(self) -> str:
-        render_url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("RENDER_EXTERNAL_HOSTNAME")
+        render_url = _strip_env_value(os.getenv("RENDER_EXTERNAL_URL") or os.getenv("RENDER_EXTERNAL_HOSTNAME") or "")
         if render_url and not render_url.startswith("http"):
             render_url = f"https://{render_url}"
-        
+
+        public_url = _strip_env_value(self.public_webhook_base_url)
+        api_url = _strip_env_value(self.api_base_url)
         # If public_webhook_base_url is empty, or points to a stale localtunnel or localhost on Render:
-        candidate = self.public_webhook_base_url or render_url or self.api_base_url
+        candidate = public_url or render_url or api_url
         if render_url and ("loca.lt" in candidate or "localhost" in candidate or "127.0.0.1" in candidate):
-            return render_url
-        return candidate
+            return render_url.rstrip("/")
+        return candidate.rstrip("/")
 
     @property
     def effective_media_stream_ws_base_url(self) -> str:
@@ -365,7 +374,7 @@ class Settings(BaseSettings):
         for any real call; this only produces plain ws:// when
         PUBLIC_WEBHOOK_BASE_URL/API_BASE_URL itself is http://, which is a
         local-only configuration Twilio can never actually reach anyway."""
-        base = self.effective_public_webhook_base_url
+        base = self.effective_public_webhook_base_url.rstrip("/")
         if base.startswith("https://"):
             return "wss://" + base[len("https://") :]
         if base.startswith("http://"):

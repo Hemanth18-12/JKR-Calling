@@ -74,7 +74,9 @@ export async function POST(req: Request) {
     if (!(await getServerSession())) return fallback();
     const size = Number(req.headers.get("content-length") || 0);
     if (!Number.isFinite(size) || size > 12_000) return fallback();
-    const approved = approvedTourNarration(await req.json(), TOUR_SCRIPTS);
+    const rawBody = await req.text();
+    if (Buffer.byteLength(rawBody, "utf8") > 12_000) return fallback();
+    const approved = approvedTourNarration(JSON.parse(rawBody), TOUR_SCRIPTS);
     if (!approved) return fallback();
     const key = `${approved.language}:${approved.text}`;
     let audio = cache.get(key);

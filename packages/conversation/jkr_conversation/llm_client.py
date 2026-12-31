@@ -94,7 +94,8 @@ class OpenAILLMClient:
                 },
             )
             response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"].strip()
+            content = response.json()["choices"][0]["message"].get("content")
+            return content.strip() if isinstance(content, str) and content.strip() else None
         except Exception as exc:  # noqa: BLE001 — see docstring
             logger.warning("OpenAI complete_text failed: %s", exc)
             return None
@@ -109,8 +110,9 @@ class OpenAILLMClient:
         from jkr_conversation.streaming_llm import stream_openai_chat_completion
 
         groq_key = os.getenv("GROQ_API_KEY") if os.getenv("GROQ_STREAMING_LLM_ENABLED", "").lower() == "true" else None
+        groq_model = os.getenv("GROQ_STREAMING_MODEL", "openai/gpt-oss-20b")
         return stream_openai_chat_completion(
-            api_key=groq_key or self.api_key, model="openai/gpt-oss-20b" if groq_key else self.response_model,
+            api_key=groq_key or self.api_key, model=groq_model if groq_key else self.response_model,
             system=system, user=user, max_tokens=max_tokens, groq=bool(groq_key),
         )
 

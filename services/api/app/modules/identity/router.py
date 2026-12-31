@@ -217,6 +217,8 @@ async def verify_otp(
             user = result.scalar_one_or_none()
             if user is None:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "User account not found")
+            if not user.is_active:
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account is disabled. Please contact support.")
 
         if user.email.lower() == ADMIN_EMAIL and not user.is_platform_super_admin:
             user.is_platform_super_admin = True

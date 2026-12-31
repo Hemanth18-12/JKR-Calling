@@ -55,7 +55,11 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
         variant: "success",
       });
       setIsCreateOpen(false);
+      setMoving(null);
       setCustomerName("");
+      setCustomerPhone("+91");
+      setAppointmentLocation("");
+      setAppointmentNotes("");
       router.refresh();
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : "Failed to schedule appointment.");
@@ -85,20 +89,23 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
     return match ? match[0] : null;
   };
 
-  // Check for time slot overlaps (Conflict Resolver)
+  // Check for time slot overlaps across all active (non-cancelled) appointments
   const sorted = [...appointments].sort((a, b) => new Date(a.scheduled_for).getTime() - new Date(b.scheduled_for).getTime());
   const conflicts = new Set<string>();
+  const activeIntervals = sorted
+    .filter((a) => a.status !== "cancelled")
+    .map((a) => {
+      const start = new Date(a.scheduled_for).getTime();
+      return { id: a.id, start, end: start + (a.duration_minutes || 30) * 60000 };
+    });
 
-  for (let i = 0; i < sorted.length - 1; i++) {
-    const cur = sorted[i];
-    const nxt = sorted[i + 1];
-    if (cur && nxt) {
-      const currentEnd = new Date(cur.scheduled_for).getTime() + (cur.duration_minutes || 30) * 60000;
-      const nextStart = new Date(nxt.scheduled_for).getTime();
-      if (nextStart < currentEnd && cur.status !== "cancelled" && nxt.status !== "cancelled") {
-        conflicts.add(cur.id);
-        conflicts.add(nxt.id);
-      }
+  for (let i = 0; i < activeIntervals.length; i++) {
+    const cur = activeIntervals[i]!;
+    for (let j = i + 1; j < activeIntervals.length; j++) {
+      const nxt = activeIntervals[j]!;
+      if (nxt.start >= cur.end) break;
+      conflicts.add(cur.id);
+      conflicts.add(nxt.id);
     }
   }
 
@@ -108,14 +115,16 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
     const pad = (n: number) => String(n).padStart(2, "0");
     const formatUtc = (d: Date) =>
       `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+    const cleanIcsField = (value: string) =>
+      value.replace(/[\r\n]+/g, " ").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,");
 
     const dtStart = formatUtc(dt);
     const endDt = new Date(dt.getTime() + (apt.duration_minutes || 30) * 60000);
     const dtEnd = formatUtc(endDt);
     const dtStamp = formatUtc(new Date());
-    const cleanSummary = (apt.contact_name ? `Appointment: ${apt.contact_name}` : "Consultation Appointment").replace(/[,;\\]/g, " ");
-    const cleanDesc = (apt.notes || "Booked via JKR Calling AI Agent").replace(/[,;\\]/g, " ");
-    const cleanLoc = (apt.location || "").replace(/[,;\\]/g, " ");
+    const cleanSummary = cleanIcsField(apt.contact_name ? `Appointment: ${apt.contact_name}` : "Consultation Appointment");
+    const cleanDesc = cleanIcsField(apt.notes || "Booked via JKR Calling AI Agent");
+    const cleanLoc = cleanIcsField(apt.location || "");
 
     const ics = [
       "BEGIN:VCALENDAR",
@@ -162,21 +171,26 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
       toast({ title: "No appointments to export", variant: "danger" });
       return;
     }
+    const csvCell = (raw: string | number) => {
+      const text = String(raw ?? "").replace(/[\r\n]+/g, " ");
+      const safe = /^\s*[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ["Appointment ID", "Customer Name", "Scheduled Date", "Scheduled Time", "Duration (Mins)", "Status", "Location", "Notes", "Created At"];
     const rows = sorted.map((a) => {
       const d = new Date(a.scheduled_for);
       const dateStr = d.toLocaleDateString("en-IN", { timeZone });
       const timeStr = d.toLocaleTimeString("en-IN", { timeZone, hour: "2-digit", minute: "2-digit" });
       return [
-        `"${a.id}"`,
-        `"${(a.contact_name || "Customer").replace(/"/g, '""')}"`,
-        `"${dateStr}"`,
-        `"${timeStr}"`,
-        a.duration_minutes || 30,
-        `"${a.status}"`,
-        `"${(a.location || "").replace(/"/g, '""')}"`,
-        `"${(a.notes || "").replace(/[\r\n]+/g, " ").replace(/"/g, '""')}"`,
-        `"${a.created_at}"`,
+        csvCell(a.id),
+        csvCell(a.contact_name || "Customer"),
+        csvCell(dateStr),
+        csvCell(timeStr),
+        csvCell(a.duration_minutes || 30),
+        csvCell(a.status),
+        csvCell(a.location || ""),
+        csvCell(a.notes || ""),
+        csvCell(a.created_at),
       ].join(",");
     });
 
@@ -370,7 +384,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                       {dateObj.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone })} ({a.duration_minutes} mins)
                     </div>
                     {a.whatsapp_status && <p>WhatsApp · {a.whatsapp_status.replace(/_/g, " ")}</p>}
-                    {a.notes && <p className="italic">&ldquo;{a.notes}&rdquo;</p>}
+                    {a.notes && <p className="italic">&ldquo;{a.notes.replace(/\[Google Calendar:[^\]]+\]/, "").trim()}&rdquo;</p>}
                     {hasConflict && (
                       <p className="text-danger font-medium text-[11px]">⚠️ Overlaps with another booking.</p>
                     )}
@@ -386,7 +400,7 @@ export function AppointmentsList({ workspaceId, appointments, timeZone }: { work
                       </Button>
                       {["scheduled", "confirmed", "rescheduled"].includes(a.status) && Date.parse(a.scheduled_for) > Date.now() ? (
                         <><Button size="sm" variant="outline" onClick={() => move(a)}>Reschedule</Button>
-                        <Button size="sm" variant="ghost" className="w-full text-xs h-7 text-danger hover:text-danger" onClick={() => cancel(a.id)}>
+                        <Button size="sm" variant="ghost" className="w-full text-xs h-7 text-danger hover:text-danger" onClick={() => cancel(a.id)} loading={busyId === a.id}>
                           Cancel Booking
                         </Button></>
                       ) : null}

@@ -6,16 +6,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 enum class Page(val title: String) {
     Login("Sign in"), Setup("Workspace"), Home("Overview"), Agents("Agents"),
     Calls("Calls"), Bookings("Appointments"), More("Account"), Contacts("Contacts"),
-    Wallet("Wallet"), Agent("Agent settings"), Create("New agent"), Lab("Test Lab"),
+    Wallet("Wallet"), BuyCoins("Buy coins"), Profile("Profile"),
+    Agent("Agent settings"), Create("New agent"), Lab("Test Lab"),
     Detail("Call details"), AddContact("New contact"), NewBooking("New appointment"),
     FollowUps("Follow-ups"), Handoffs("Staff handoffs"), Move("Reschedule"), Business("Business details")
 }
@@ -25,6 +27,8 @@ fun shortcut(action: String?) = when (action) {
     "ai.jkr.calling.appointments" -> Page.Bookings
     "ai.jkr.calling.agents" -> Page.Agents
     "ai.jkr.calling.billing" -> Page.Wallet
+    "ai.jkr.calling.buy-coins" -> Page.BuyCoins
+    "ai.jkr.calling.profile" -> Page.Profile
     else -> Page.Home
 }
 
@@ -35,6 +39,8 @@ fun callPayload(agent: String, destination: String, number: String): JSONObject 
         else put("to_number", number.trim())
     }
 }
+
+private val mainTabPages = setOf(Page.Home, Page.Agents, Page.Calls, Page.Bookings, Page.More)
 
 class Workspace(app: Application, private val api: Backend) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, Api(app))
@@ -49,11 +55,49 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
     var challenge by mutableStateOf<JSONObject?>(null)
     var workspace by mutableStateOf("")
     var revision by mutableStateOf(0)
-    val name get() = me.rows("memberships").find { it.str("workspace_id") == workspace }
-        ?.str("workspace_name") ?: "JKR Calling"
+
+    // Cached wallet & coin purchase state
+    var walletState by mutableStateOf<WalletState>(WalletState.Loading)
+        private set
+    val wallet: CoinWallet? get() = (walletState as? WalletState.Ready)?.wallet
+    var tiers by mutableStateOf<List<CoinTier>>(emptyList())
+        private set
+    var tiersError by mutableStateOf("")
+        private set
+    var topupRequests by mutableStateOf<List<JSONObject>>(emptyList())
+        private set
+    var transactions by mutableStateOf<List<JSONObject>>(emptyList())
+        private set
+    var topupHistoryError by mutableStateOf("")
+        private set
+    var selectedTierId by mutableStateOf("")
+    var topupScreenshot by mutableStateOf<ScreenshotResult?>(null)
+        private set
+    var topupUtr by mutableStateOf("")
+    var submittedTopup by mutableStateOf<JSONObject?>(null)
+        private set
+    var submittingTopup by mutableStateOf(false)
+        private set
+
+    private val topupLock = AtomicBoolean(false)
     private var detailParent = Page.Calls
+    private var profileParent = Page.More
+    private var walletParent = Page.More
     private var initial = Page.Home
     private var started = false
+
+    val activeMembership: JSONObject?
+        get() = me.rows("memberships").find { it.str("workspace_id") == workspace }
+    val name: String
+        get() = activeMembership?.str("workspace_name") ?: "JKR Calling"
+    val activeRoleKey: String
+        get() = activeMembership?.str("role_key").orEmpty()
+    private val isSuperAdmin: Boolean
+        get() = me.optJSONObject("user")?.optBoolean("is_platform_super_admin") == true
+    val canViewBilling: Boolean
+        get() = isSuperAdmin || activeRoleKey in setOf("platform_super_admin", "jkr_admin", "workspace_owner", "workspace_admin")
+    val canManageBilling: Boolean
+        get() = isSuperAdmin || activeRoleKey in setOf("platform_super_admin", "jkr_admin", "workspace_owner")
 
     fun start(action: String?) {
         if (started) return
@@ -63,6 +107,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             if (api.signedIn()) restore() else starting = false
         }
     }
+
     private fun run(block: suspend () -> Unit) {
         if (busy) return
         busy = true
@@ -80,30 +125,70 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             } finally { busy = false }
         }
     }
+
+    private fun clearCoinsState(resetWallet: Boolean = true) {
+        if (resetWallet) walletState = WalletState.Loading
+        topupRequests = emptyList()
+        transactions = emptyList()
+        topupHistoryError = ""
+        tiersError = ""
+        submittedTopup = null
+        clearTopupScreenshot()
+        topupUtr = ""
+        submittingTopup = false
+        topupLock.set(false)
+    }
+
+    fun attachTopupScreenshot(result: ScreenshotResult) {
+        topupScreenshot = result
+    }
+
+    fun clearTopupScreenshot() {
+        topupScreenshot = null
+    }
+
+    fun resetBuyCoinsForm() {
+        submittedTopup = null
+        clearTopupScreenshot()
+        topupUtr = ""
+        message = ""
+    }
+
+    override fun onCleared() {
+        clearTopupScreenshot()
+        super.onCleared()
+    }
+
     private suspend fun reset() {
         api.clear()
         me = JSONObject()
         workspace = ""
         challenge = null
         selected = JSONObject()
+        tiers = emptyList()
+        selectedTierId = ""
+        clearCoinsState(resetWallet = true)
         starting = false
         show(Page.Login)
     }
+
     fun logout() = run {
-        try { api.request("/auth/logout","POST") } finally {
+        try { api.request("/auth/logout", "POST") } finally {
             reset()
             clearGoogle(getApplication<Application>())
         }
     }
+
     fun google(getToken: suspend () -> String?) = run {
         val token = getToken() ?: return@run
         require(token.isNotBlank())
-        api.request("/auth/google","POST",json("id_token" to token))
+        api.request("/auth/google", "POST", json("id_token" to token))
         challenge = null
         restore()
     }
+
     fun login(endpoint: String, payload: JSONObject) = run {
-        val result = api.request("/auth/$endpoint","POST",payload)
+        val result = api.request("/auth/$endpoint", "POST", payload)
         if (result.str("status") == "otp_required") challenge = result
         else if (endpoint == "resend-otp") message = "Check your inbox for a new code."
         else {
@@ -111,7 +196,9 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             restore()
         }
     }
+
     fun retry() = run { restore() }
+
     private suspend fun restore() {
         val user = api.request("/auth/me")
         me = user
@@ -122,24 +209,49 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         starting = false
         val target = initial
         initial = Page.Home
-        open(if (workspace.isBlank()) Page.Setup else target)
+        if (workspace.isBlank()) {
+            clearCoinsState(resetWallet = true)
+            open(Page.Setup)
+        } else {
+            open(target)
+        }
     }
+
     fun switch(id: String) = run {
-        api.request("/auth/session/active-workspace","POST",json("workspace_id" to id))
+        api.request("/auth/session/active-workspace", "POST", json("workspace_id" to id))
+        clearCoinsState(resetWallet = true)
         restore()
     }
+
     fun setup(payload: JSONObject) = run {
-        val created = api.request("/workspaces","POST",payload)
-        api.request("/auth/session/active-workspace","POST",json("workspace_id" to created.getString("id")))
+        val created = api.request("/workspaces", "POST", payload)
+        api.request("/auth/session/active-workspace", "POST", json("workspace_id" to created.getString("id")))
         restore()
     }
+
     private fun show(target: Page, model: JSONObject = JSONObject()) {
         page = target
         data = model
         revision++
     }
-    fun go(target: Page, item: JSONObject = JSONObject()) = run { open(target,item) }
-    fun refresh() = run { open(page,selected) }
+
+    fun go(target: Page, item: JSONObject = JSONObject()) = run {
+        if (target == Page.BuyCoins) {
+            submittedTopup = null
+            val preferred = item.str("tier_id")
+            if (preferred.isNotBlank()) selectedTierId = preferred
+        }
+        open(target, item)
+    }
+
+    fun openBuyCoins(tierId: String = "") = run {
+        submittedTopup = null
+        if (tierId.isNotBlank()) selectedTierId = tierId
+        open(Page.BuyCoins)
+    }
+
+    fun refresh() = run { open(page, selected) }
+
     fun back() {
         if (busy) return
         when (page) {
@@ -148,72 +260,265 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             Page.Detail -> go(detailParent)
             Page.AddContact -> go(Page.Contacts)
             Page.NewBooking, Page.Move -> go(Page.Bookings)
-            Page.Contacts, Page.Wallet, Page.FollowUps, Page.Handoffs -> go(Page.More)
+            Page.BuyCoins -> go(Page.Wallet)
+            Page.Wallet -> go(walletParent)
+            Page.Profile -> go(profileParent)
+            Page.Contacts, Page.FollowUps, Page.Handoffs -> go(Page.More)
             else -> go(Page.Home)
         }
     }
+
     private suspend fun get(path: String) = api.request(path, workspace = workspace)
+
+    private suspend fun refreshWalletQuietly(): JSONObject? {
+        if (workspace.isBlank()) return null
+        return try {
+            val raw = get("/coins/wallet")
+            val parsed = parseCoinWallet(raw)
+            if (parsed != null) {
+                walletState = WalletState.Ready(parsed)
+            } else if (walletState is WalletState.Loading) {
+                walletState = WalletState.Unavailable
+            }
+            raw
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError) {
+            when (e.status) {
+                401 -> throw e
+                403 -> {
+                    walletState = WalletState.Forbidden
+                    null
+                }
+                else -> {
+                    if (walletState !is WalletState.Ready) walletState = WalletState.Unavailable
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            if (walletState !is WalletState.Ready) walletState = WalletState.Unavailable
+            null
+        }
+    }
+
+    private suspend fun loadTiersQuietly() {
+        try {
+            val raw = api.request("/coins/tiers")
+            val parsed = parseCoinTiers(raw)
+            if (parsed.isNotEmpty()) {
+                tiers = parsed
+                tiersError = ""
+                if (selectedTierId.isBlank() || parsed.none { it.id == selectedTierId }) {
+                    selectedTierId = parsed.firstOrNull { it.id == "tier_250" }?.id ?: parsed.first().id
+                }
+            } else {
+                tiersError = "No coin packages are available right now."
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError) {
+            if (e.status == 401) throw e
+            tiersError = e.message?.ifBlank { null } ?: "Couldn't load coin packages."
+        } catch (_: Exception) {
+            tiersError = "Couldn't load coin packages. Check your connection and retry."
+        }
+    }
+
+    private suspend fun loadTopupHistoryQuietly() {
+        if (workspace.isBlank()) return
+        try {
+            coroutineScope {
+                val reqsDeferred = async { get("/coins/topup-requests") }
+                val txsDeferred = async { get("/coins/transactions") }
+                topupRequests = reqsDeferred.await().rows("items")
+                transactions = txsDeferred.await().rows("items")
+                topupHistoryError = ""
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError) {
+            when (e.status) {
+                401 -> throw e
+                403 -> {
+                    walletState = WalletState.Forbidden
+                    topupRequests = emptyList()
+                    transactions = emptyList()
+                    topupHistoryError = ""
+                }
+                else -> topupHistoryError = e.message?.ifBlank { null } ?: "Couldn't load billing history."
+            }
+        } catch (_: Exception) {
+            topupHistoryError = "Couldn't load billing history. Refresh to retry."
+        }
+    }
+
     private suspend fun open(target: Page, item: JSONObject = JSONObject()) {
-        if (target == Page.Detail && page != Page.Detail) {
-            detailParent = when (page) {
-                Page.FollowUps, Page.Handoffs -> page
+        val previous = page
+        if (target == Page.Detail && previous != Page.Detail) {
+            detailParent = when (previous) {
+                Page.FollowUps, Page.Handoffs -> previous
                 else -> Page.Calls
             }
+        }
+        if (target == Page.Profile && previous != Page.Profile && previous != Page.Login && previous != Page.Setup) {
+            profileParent = if (previous in mainTabPages) previous else Page.More
+        }
+        if (target == Page.Wallet && previous != Page.Wallet && previous != Page.BuyCoins &&
+            previous != Page.Login && previous != Page.Setup
+        ) {
+            walletParent = if (previous in mainTabPages || previous == Page.Profile || previous == Page.Lab) {
+                previous
+            } else Page.More
         }
         selected = item
         show(target)
         val id = item.str("id")
         data = when (target) {
-            Page.Home, Page.Agents -> get("/agents")
+            Page.Home, Page.Agents -> coroutineScope {
+                val walletJob = async { refreshWalletQuietly() }
+                val agents = get("/agents")
+                walletJob.await()
+                agents
+            }
             Page.Calls -> get("/calls")
-            Page.Detail -> get("/calls/" + item.getString("call_id"))
+            Page.Detail -> {
+                val callId = item.str("call_id")
+                if (callId.isBlank()) throw ApiError(400, "Missing call ID.")
+                get("/calls/$callId")
+            }
             Page.Bookings -> get("/appointments")
             Page.Contacts -> get("/contacts")
-            Page.Wallet -> get("/coins/wallet")
+            Page.Wallet -> coroutineScope {
+                val wJob = async { refreshWalletQuietly() }
+                val tiersJob = async { loadTiersQuietly() }
+                val historyJob = async { loadTopupHistoryQuietly() }
+                val rawWallet = wJob.await()
+                tiersJob.await()
+                historyJob.await()
+                rawWallet ?: JSONObject()
+            }
+            Page.BuyCoins -> coroutineScope {
+                val wJob = async { refreshWalletQuietly() }
+                val tiersJob = async { loadTiersQuietly() }
+                val rawWallet = wJob.await()
+                tiersJob.await()
+                rawWallet ?: JSONObject()
+            }
+            Page.Profile, Page.More -> {
+                refreshWalletQuietly()
+                JSONObject()
+            }
             Page.FollowUps -> get("/follow-ups")
             Page.Handoffs -> get("/handoffs")
             Page.Agent -> get("/agents/$id")
             Page.Business -> get("/agents/$id/versions/" + item.getString("draft"))
             Page.Lab -> coroutineScope {
-                val wallet = async {
-                    try { get("/coins/wallet") }
-                    catch (e: CancellationException) { throw e }
-                    catch (e: ApiError) { if (e.status == 401) throw e else null }
-                    catch (_: Exception) { null }
-                }
-                get("/live-call/destinations").put("wallet",wallet.await())
+                val walletJob = async { refreshWalletQuietly() }
+                val destinations = get("/live-call/destinations")
+                destinations.put("wallet", walletJob.await())
             }
             else -> JSONObject()
         }
     }
-    fun save(path: String, body: JSONObject, target: Page, method: String = "POST",
-             item: JSONObject = JSONObject()) = run {
+
+    fun submitTopup(tierId: String) {
+        if (!topupLock.compareAndSet(false, true)) return
+        if (busy || submittingTopup) {
+            topupLock.set(false)
+            return
+        }
+        val shot = topupScreenshot
+        val error = validateTopupInput(tierId, shot?.dataUri.orEmpty(), topupUtr)
+        if (error != null) {
+            message = error
+            topupLock.set(false)
+            return
+        }
+        submittingTopup = true
+        busy = true
+        message = ""
+        viewModelScope.launch {
+            try {
+                val payload = buildTopupPayload(
+                    tierId = tierId,
+                    screenshotBase64 = shot!!.dataUri,
+                    utr = topupUtr,
+                    filename = shot.filename
+                )
+                val created = api.request("/coins/topup-requests", "POST", payload, workspace)
+                submittedTopup = created
+                clearTopupScreenshot()
+                topupUtr = ""
+                refreshWalletQuietly()
+                loadTopupHistoryQuietly()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401) {
+                    reset()
+                    message = "Session expired. Please sign in."
+                } else message = e.message.orEmpty()
+            } catch (_: Exception) {
+                message = "Couldn't submit payment proof. Check your connection and check Wallet history before retrying."
+            } finally {
+                submittingTopup = false
+                busy = false
+                topupLock.set(false)
+            }
+        }
+    }
+
+    fun reconcileCalls() = run {
+        val result = api.request("/coins/reconcile", "POST", JSONObject(), workspace)
+        val count = result.optInt("reconciled_count")
+        open(Page.Wallet)
+        message = if (count > 0) "Reconciled $count call${if (count == 1) "" else "s"}." else "No stuck calls found."
+    }
+
+    fun save(
+        path: String,
+        body: JSONObject,
+        target: Page,
+        method: String = "POST",
+        item: JSONObject = JSONObject()
+    ) = run {
         val result = api.request(path, method, body, workspace)
         val next = if (path == "/live-call" || path == "/agents") result else item
         open(target, next)
+        if (path == "/live-call") {
+            refreshWalletQuietly()
+        }
     }
+
     fun draft(version: String) = run {
         val id = selected.getString("id")
-        val draft = api.request("/agents/$id/versions?clone_from_version_id=$version",
-            "POST", workspace = workspace)
+        val draft = api.request(
+            "/agents/$id/versions?clone_from_version_id=$version",
+            "POST",
+            workspace = workspace
+        )
         open(Page.Business, JSONObject(selected.toString()).put("draft", draft.getString("id")))
     }
+
     fun requestDeletion() = run {
-        api.request("/auth/account-deletion","POST",json("confirmation" to "DELETE"))
+        api.request("/auth/account-deletion", "POST", json("confirmation" to "DELETE"))
         message = "Your deletion request is awaiting review."
     }
+
     fun simulate() = run {
-        val result = api.request("/calls/test","POST",json("agent_id" to selected.getString("id")),workspace)
-        open(Page.Detail,result)
+        val result = api.request("/calls/test", "POST", json("agent_id" to selected.getString("id")), workspace)
+        open(Page.Detail, result)
     }
+
     fun sendTurn(text: String?) = run {
         val id = data.getString("call_id")
         val action = if (text == null) "end" else "user-turn"
-        api.request("/calls/$id/$action","POST",text?.let { json("text" to it) },workspace)
-        open(Page.Detail,selected)
+        api.request("/calls/$id/$action", "POST", text?.let { json("text" to it) }, workspace)
+        open(Page.Detail, selected)
     }
+
     fun destination(path: String, body: JSONObject, method: String = "POST") = run {
-        api.request("/live-call/destinations$path",method,body,workspace)
-        open(Page.Lab,selected)
+        api.request("/live-call/destinations$path", method, body, workspace)
+        open(Page.Lab, selected)
     }
 }

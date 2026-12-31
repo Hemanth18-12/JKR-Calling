@@ -7,8 +7,6 @@ import { getServerSession } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-const REQUIRED_ADMIN_EMAIL = "jkrcalling4@gmail.com";
-
 export default async function AdminPage() {
   const me = await getServerSession();
 
@@ -16,8 +14,8 @@ export default async function AdminPage() {
     redirect("/admin/login");
   }
 
-  // Strict email gate: reject any email other than jkrcalling4@gmail.com
-  if (me.user.email.trim().toLowerCase() !== REQUIRED_ADMIN_EMAIL) {
+  // Gate strictly on the server-issued platform super-admin flag rather than a hardcoded email.
+  if (!me.user.is_platform_super_admin) {
     redirect("/admin/login?error=forbidden");
   }
 
