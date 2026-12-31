@@ -26,7 +26,7 @@ private val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a")
 private fun displayDate(raw: String) = runCatching {
     OffsetDateTime.parse(raw).atZoneSameInstant(ZoneId.systemDefault()).format(dateFormat)
 }.getOrDefault(raw)
-private fun seconds(n: Int) = (n / 60).toString() + "m " + (n % 60) + "s"
+fun seconds(n: Int) = (n / 60).toString() + "m " + (n % 60) + "s"
 
 @Composable
 fun Operations(m: Workspace) {
@@ -35,6 +35,8 @@ fun Operations(m: Workspace) {
     when (m.page) {
         Page.More -> {
             Heading(m.me.optJSONObject("user")?.str("full_name","Account") ?: "Account")
+            Tile("Follow-ups","Review customer tasks",Icons.Rounded.Checklist) { m.go(Page.FollowUps) }
+            Tile("Staff handoffs","Requests for human help",Icons.Rounded.SupportAgent) { m.go(Page.Handoffs) }
             Tile("Contacts","Customer directory",Icons.Rounded.People) { m.go(Page.Contacts) }
             Tile("Wallet","Balance and trial minutes",Icons.Rounded.AccountBalanceWallet) { m.go(Page.Wallet) }
             Heading("Workspaces")
@@ -85,14 +87,41 @@ fun Operations(m: Workspace) {
                 Action("Send reply",text.isNotBlank() && !m.busy) { m.sendTurn(text.trim()) }
                 TextButton(enabled = !m.busy,onClick = { m.sendTurn(null) }) { Text("End simulation") }
             }
-            data.rows("audio_input_diagnostics").forEach { diagnostic ->
-                Note("Listening · " + diagnostic.str("status") + " " + diagnostic.str("language_code"))
-            }
-            val metrics = data.rows("latency_metrics")
-            if (metrics.isNotEmpty()) Heading("Backend timings")
-            metrics.forEach { metric ->
-                val kind = if (metric.optBoolean("is_simulated")) "Simulated · " else ""
-                Note(kind + metric.str("stage") + "   " + metric.str("duration_ms") + " ms")
+            Diagnostics(data)
+        }
+        Page.FollowUps, Page.Handoffs -> {
+            val staff = m.page == Page.Handoffs
+            val mode = select("Show",mapOf("open" to "Open","all" to "All"),"open")
+            val visible = items.filter { mode == "all" || it.str("status") !in
+                setOf("completed","resolved","abandoned","cancelled","canceled","failed","sent","delivered") }
+            if (visible.isEmpty() && data.has("items")) Note("No matching requests.")
+            visible.forEach { row ->
+                val id = row.getString("id")
+                val status = row.str("status")
+                val contact = row.str("contact_name","Customer")
+                key(id) {
+                    val date = displayDate(row.str("scheduled_for",row.str("created_at")))
+                    Tile(contact,"$status · $date",if (staff) Icons.Rounded.SupportAgent else Icons.Rounded.Event)
+                    Note(if (staff) row.str("reason","Assistance requested") else row.str("channel","Follow-up"))
+                    val call = row.str("call_session_id")
+                    if (call.isNotBlank()) TextButton(onClick = { m.go(Page.Detail,json("call_id" to call)) }) {
+                        Text("View conversation")
+                    }
+                    if (staff && status in setOf("pending","requested","open","accepted")) {
+                        val accept = status != "accepted"
+                        val action = if (accept) "accept" else "resolve"
+                        Confirm(if (accept) "Accept request" else "Resolve request",
+                            "Update the request for $contact? This does not initiate a call.",!m.busy) {
+                            m.save("/handoffs/$id/action",json("action" to action),Page.Handoffs)
+                        }
+                    } else if (!staff && status in setOf("pending","scheduled","open") &&
+                        row.str("channel").lowercase() !in setOf("whatsapp","sms","email")) {
+                        Confirm("Mark complete","Close this follow-up for $contact without calling or sending a message?",!m.busy) {
+                            m.save("/follow-ups/$id/complete",JSONObject(),Page.FollowUps)
+                        }
+                    }
+                    HorizontalDivider()
+                }
             }
         }
         Page.Contacts -> {

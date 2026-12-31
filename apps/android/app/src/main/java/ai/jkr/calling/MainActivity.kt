@@ -219,6 +219,13 @@ fun Login(m: Workspace) {
     }
     var register by remember { mutableStateOf(false) }
     Text(if (register) "Create account" else "Welcome back",fontSize = 32.sp,fontWeight = FontWeight.Bold)
+    val activity = androidx.activity.compose.LocalActivity.current
+    if (activity != null && remember(activity) { canUseGoogle(activity) }) {
+        OutlinedButton(onClick = { m.google { googleLogin(activity) } }, enabled = !m.busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            Text("Continue with Google")
+        }
+    }
     val name = if (register) field("Full name",limit = 200) else ""
     val email = field("Email",type = KeyboardType.Email,limit = 254).trim()
     val password = field(if (register) "Password (10+ characters)" else "Password",
