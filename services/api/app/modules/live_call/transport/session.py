@@ -92,6 +92,8 @@ class RealtimeMediaSession:
 
     inbound_audio_queue: asyncio.Queue[AudioFrame] = field(default_factory=lambda: asyncio.Queue(maxsize=DEFAULT_INBOUND_QUEUE_MAXSIZE))
     outbound_queue: asyncio.Queue[OutboundAudioChunk] = field(default_factory=lambda: asyncio.Queue(maxsize=DEFAULT_OUTBOUND_QUEUE_MAXSIZE))
+    # Serializes websocket.send_json() across _send_loop() and clear_agent_audio().
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     _tasks: list[asyncio.Task] = field(default_factory=list, repr=False)
     _closed: bool = field(default=False, repr=False)
@@ -269,13 +271,13 @@ class RealtimeMediaSession:
 
     def record_mark_acknowledged(self, name: str) -> None:
         self.metrics.marks_acknowledged.append(name)
-        if self.playback_state == PlaybackState.PLAYING:
-            self.playback_state = PlaybackState.IDLE
         waiter = self._mark_wait_events.get(name)
         if waiter is not None:
             waiter.set()
         sent_at = self._mark_sent_at.pop(name, None)
         turn = self.mark_turns.pop(name, None)
+        if self.playback_state == PlaybackState.PLAYING and not self._mark_sent_at:
+            self.playback_state = PlaybackState.IDLE
         if sent_at is not None:
             self.record_timing("playback_mark_ack", (time.monotonic() - sent_at) * 1000, turn=turn)
         if self.cached_greeting_mark == name:

@@ -54,8 +54,19 @@ fun TestLab(m: Workspace) {
     val remaining = data.optJSONObject("wallet")?.opt("available_seconds") as? Number
     when {
         remaining == null -> Note("Balance unavailable. The server checks credits before placing a call.")
-        remaining.toLong() <= 0L -> Note("No calling time left. Open Account → Wallet to check your balance.")
-        else -> Tile("Available calling time",seconds(remaining.toInt()),Icons.Rounded.Timer)
+        remaining.toLong() <= 0L -> {
+            Note("No calling time left. Recharge your wallet to place live calls.")
+            OutlinedButton(
+                onClick = { m.openBuyCoins() },
+                enabled = !m.busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.AddCard, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Buy coins")
+            }
+        }
+        else -> Tile("Available calling time", seconds(remaining.toInt()), Icons.Rounded.Timer)
     }
     val verified = data.rows("items").filter { it.str("state") == "verified" && data.optBoolean("enabled") }
     val options = verified.associate { it.str("id") to it.str("masked") } + ("" to "Administrator-approved number")

@@ -46,6 +46,16 @@ async def ensure_voice_worker_running(settings: Settings) -> bool:
     if not _is_local_url(settings.voice_worker_base_url):
         return await check_voice_worker_healthy(settings.voice_worker_base_url)
 
+    # Never spawn a second uvicorn process inside constrained production
+    # containers (e.g. Render free tier) unless explicitly opted in.
+    if not (settings.auto_start_voice_worker or (settings.is_local and not os.getenv("RENDER"))):
+        logger.info(
+            "[voice-worker supervisor] Skipping local auto-spawn (env=%s, auto_start=%s)",
+            settings.app_env,
+            settings.auto_start_voice_worker,
+        )
+        return False
+
     if await check_voice_worker_healthy(settings.voice_worker_base_url, timeout=0.8):
         return True
 

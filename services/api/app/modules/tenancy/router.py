@@ -3,10 +3,12 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends
+from jkr_db.models.identity import Session as SessionModel
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
-from app.db import workspace_db_from_path
+from app.db import platform_db, workspace_db_from_path
 from app.deps import AuthContext, get_auth_context, user_db
 from app.modules.tenancy import service
 from app.modules.tenancy.schemas import (
@@ -40,6 +42,11 @@ async def create_workspace(
         timezone=payload.timezone,
         default_language=payload.default_language,
     )
+    await db.execute(
+        update(SessionModel)
+        .where(SessionModel.id == auth.session.id, SessionModel.user_id == auth.user.id)
+        .values(active_workspace_id=workspace.id)
+    )
     auth.session.active_workspace_id = workspace.id
     return WorkspaceOut.model_validate(workspace)
 
@@ -68,7 +75,7 @@ async def get_user_pending_invitations(
 @router.get("/invitations/details", response_model=InvitationDetailsPublic)
 async def get_public_invitation_details(
     token: str,
-    db: AsyncSession = Depends(user_db),
+    db: AsyncSession = Depends(platform_db),
 ) -> InvitationDetailsPublic:
     res = await service.get_invitation_details_by_token(db, token=token)
     return InvitationDetailsPublic(**res)
@@ -85,6 +92,11 @@ async def post_accept_invitation(
         current_user=auth.user,
         token=payload.token,
         invitation_id=payload.invitation_id,
+    )
+    await db.execute(
+        update(SessionModel)
+        .where(SessionModel.id == auth.session.id, SessionModel.user_id == auth.user.id)
+        .values(active_workspace_id=res["workspace_id"])
     )
     auth.session.active_workspace_id = res["workspace_id"]
     return AcceptInvitationResponse(**res)

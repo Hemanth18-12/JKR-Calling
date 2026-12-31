@@ -334,7 +334,19 @@ async def delete_campaign(db: AsyncSession, *, workspace_id: uuid.UUID, campaign
     await db.flush()
 
 
-async def list_attempts(db: AsyncSession, *, workspace_id: uuid.UUID, campaign_contact_id: uuid.UUID) -> list[CampaignAttempt]:
+async def list_attempts(
+    db: AsyncSession, *, workspace_id: uuid.UUID, campaign_contact_id: uuid.UUID, campaign_id: uuid.UUID | None = None
+) -> list[CampaignAttempt]:
+    if campaign_id is not None:
+        cc = await db.scalar(
+            select(CampaignContact.id).where(
+                CampaignContact.id == campaign_contact_id,
+                CampaignContact.workspace_id == workspace_id,
+                CampaignContact.campaign_id == campaign_id,
+            )
+        )
+        if cc is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Campaign contact not found")
     result = await db.execute(
         select(CampaignAttempt)
         .where(CampaignAttempt.workspace_id == workspace_id, CampaignAttempt.campaign_contact_id == campaign_contact_id)

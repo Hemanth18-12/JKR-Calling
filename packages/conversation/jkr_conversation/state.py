@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 
 from jkr_conversation import objectives
 
-TERMINAL_OBJECTIVE_STATUSES = {"completed", "needs_human", "do_not_call", "wrong_number", "declined"}
+TERMINAL_OBJECTIVE_STATUSES = {"completed", "needs_human", "do_not_call", "wrong_number", "declined", "not_interested"}
 
 READINESS_DISCOVERY = "DISCOVERY"
 READINESS_QUESTIONING = "QUESTIONING"
@@ -111,6 +111,8 @@ def classify_provisional_outcome(state: dict) -> tuple[str, str]:
         return "callback_requested", "warm"
     if objective_status == "needs_human":
         return "needs_human", "warm" if known_fields else "not_qualified"
+    if objective_status in {"not_interested", "declined"}:
+        return "not_interested", "not_qualified"
     if objective_status == "completed" and objective == "book_appointment":
         return "appointment_booked", "hot"
     if objective_status == "completed" and known_fields:

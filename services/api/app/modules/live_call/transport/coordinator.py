@@ -40,6 +40,7 @@ from app.modules.live_call.transport.identity import (
 from app.modules.live_call.transport.replay_metrics import metrics as replay_metrics
 from app.modules.live_call.transport.session import RealtimeMediaSession
 from app.modules.live_call.transport.tts_bridge import (
+    SentAudioChunkInfo,
     TTSResponseHandle,
     TTSStreamingSession,
     TTSTurnOutcome,
@@ -366,6 +367,26 @@ class RealtimePipelineCoordinator:
 
     def attach_tts_session(self, tts_session: TTSStreamingSession | None) -> None:
         self._tts_session = tts_session
+        if tts_session is not None:
+            tts_session.on_chunk_enqueued = self._register_sent_chunk
+
+    def _register_sent_chunk(self, response_id: str, info: SentAudioChunkInfo) -> None:
+        if info.mark_name in self._units_by_mark:
+            return
+        ctx = self._contexts.get(response_id)
+        if ctx is None:
+            return
+        unit = PlaybackUnit(
+            response_id=ctx.response_id, sequence_id=ctx.sequence_id, unit_index=info.audio_chunk_index,
+            mark_name=info.mark_name, audio_duration_ms=info.duration_ms, bytes_sent=info.bytes_sent,
+            created_at=info.sent_at, sent_at=info.sent_at, state=PlaybackUnitState.SENT,
+            clear_epoch_at_creation=self._clear_epoch,
+        )
+        ctx.playback_units.append(unit)
+        self._units_by_mark[info.mark_name] = unit
+        ctx.audio_chunks_received += 1
+        ctx.audio_ms_generated += info.duration_ms
+        ctx.audio_ms_sent += info.duration_ms
 
     @property
     def active_response(self) -> ActiveResponseContext | None:
@@ -617,17 +638,7 @@ class RealtimePipelineCoordinator:
         if outcome.first_audio_ms is not None:
             ctx.first_audio_ms = outcome.first_audio_ms
         for info in outcome.chunks:
-            unit = PlaybackUnit(
-                response_id=ctx.response_id, sequence_id=ctx.sequence_id, unit_index=info.audio_chunk_index,
-                mark_name=info.mark_name, audio_duration_ms=info.duration_ms, bytes_sent=info.bytes_sent,
-                created_at=info.sent_at, sent_at=info.sent_at, state=PlaybackUnitState.SENT,
-                clear_epoch_at_creation=self._clear_epoch,
-            )
-            ctx.playback_units.append(unit)
-            self._units_by_mark[info.mark_name] = unit
-            ctx.audio_chunks_received += 1
-            ctx.audio_ms_generated += info.duration_ms
-            ctx.audio_ms_sent += info.duration_ms
+            self._register_sent_chunk(ctx.response_id, info)
 
     async def wait_playback_complete(self, response_id: str, *, timeout_seconds: float) -> bool:
         """Spec §62 — ClosingManager (and any force-close reply) must wait

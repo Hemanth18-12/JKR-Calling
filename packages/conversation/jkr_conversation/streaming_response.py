@@ -141,14 +141,17 @@ class StreamingResponseAssembler:
                 # so LLMResponseCompleted itself needs no special handling
                 # here beyond letting the loop end naturally.
         finally:
-            await gen.aclose()
+            aclose = getattr(gen, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
         if not cancelled and not failed:
             leftover = self.chunker.flush()
-            if leftover:
+            cleaned_leftover = strip_for_streaming_chunk(leftover) if leftover else ""
+            if cleaned_leftover:
                 chunk = SpeakableChunk(
                     response_id=response_id, generation_id=generation_id, chunk_index=len(chunks),
-                    text=strip_for_streaming_chunk(leftover), is_final=True, created_at=time.monotonic(),
+                    text=cleaned_leftover, is_final=True, created_at=time.monotonic(),
                 )
                 chunks.append(chunk)
                 text_parts.append(chunk.text)
@@ -196,19 +199,25 @@ class StreamingResponseAssembler:
         if isinstance(event, LLMResponseStarted):
             return self._EventOutcome()
         if isinstance(event, TextDelta):
+            if not event.text:
+                return self._EventOutcome()
             ttft_ms = int((time.monotonic() - t0) * 1000)
             raw_chunks = self.chunker.feed(event.text)
             # feed() can in principle return more than one completed chunk
             # for a single delta (e.g. a delta containing "end of sentence
-            # one. start and end of sentence two.") — every one of them is
-            # surfaced, none silently dropped.
-            new_chunks = [
-                SpeakableChunk(
-                    response_id=response_id, generation_id=generation_id, chunk_index=chunk_index + i,
-                    text=strip_for_streaming_chunk(raw), is_final=False, created_at=time.monotonic(),
+            # one. start and end of sentence two.") — every non-empty one
+            # is surfaced, none silently dropped.
+            new_chunks: list[SpeakableChunk] = []
+            for raw in raw_chunks:
+                cleaned = strip_for_streaming_chunk(raw)
+                if not cleaned:
+                    continue
+                new_chunks.append(
+                    SpeakableChunk(
+                        response_id=response_id, generation_id=generation_id, chunk_index=chunk_index + len(new_chunks),
+                        text=cleaned, is_final=False, created_at=time.monotonic(),
+                    )
                 )
-                for i, raw in enumerate(raw_chunks)
-            ]
             return self._EventOutcome(ttft_ms=ttft_ms, new_chunks=new_chunks)
         if isinstance(event, LLMUsage):
             return self._EventOutcome(usage=(event.input_tokens, event.output_tokens))

@@ -407,6 +407,12 @@ async def process_known_transcript_turn(
     if result.state.get("language"):
         redis_state["language_profile"] = result.state["language"]
         redis_state["language_code"] = _sarvam_language_code(result.state["language"])
+    redis_state["pending_confirmation"] = result.state.get("pending_confirmation")
+    redis_state["awaiting_yes_no"] = bool(
+        result.state.get("pending_confirmation")
+        or result.state.get("next_best_action") == "confirm_field"
+        or result.state.get("sales_stage") == "permission"
+    )
     reply = _spoken_tool_reply(result, tool_failed, redis_state.get("language_code", "en-IN"))
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})
     redis_state["recent_turns"].append({"speaker": "agent", "text": reply})

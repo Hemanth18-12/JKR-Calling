@@ -97,9 +97,16 @@ def get_engine() -> AsyncEngine:
         elif database_url.startswith("postgresql://") and not database_url.startswith("postgresql+asyncpg://"):
             database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
-        # asyncpg expects 'ssl=require' rather than 'sslmode=require'
-        if "sslmode=" in database_url and "asyncpg" in database_url:
-            database_url = database_url.replace("sslmode=", "ssl=")
+        # asyncpg expects 'ssl=require' rather than 'sslmode=require', and rejects libpq-only 'channel_binding'.
+        if "asyncpg" in database_url:
+            if "sslmode=" in database_url:
+                database_url = database_url.replace("sslmode=", "ssl=")
+            if "channel_binding=" in database_url:
+                from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+                parts = urlsplit(database_url)
+                query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "channel_binding"]
+                database_url = urlunsplit(parts._replace(query=urlencode(query)))
 
         # Safe, small pool defaults suitable for serverless / pooled Neon/Supabase Postgres
         pool_size = int(os.environ.get("DATABASE_POOL_SIZE", "3"))

@@ -2,7 +2,7 @@
 
 import { WorkspaceUpdate, type WorkspaceOut } from "@jkr/contracts";
 import { ApiClientError, workspacesApi } from "@jkr/sdk";
-import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input, Label, useToast } from "@jkr/ui";
+import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, FieldError, Input, Label, useToast } from "@jkr/ui";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -15,7 +15,7 @@ export function WorkspaceSettingsForm({ workspace }: { workspace: WorkspaceOut }
   const {
     register,
     handleSubmit,
-    formState: { isSubmitting },
+    formState: { errors, isSubmitting },
   } = useForm<WorkspaceUpdate>({
     resolver: zodResolver(WorkspaceUpdate),
     defaultValues: {
@@ -49,23 +49,28 @@ export function WorkspaceSettingsForm({ workspace }: { workspace: WorkspaceOut }
           <div>
             <Label htmlFor="ws-name">Business name</Label>
             <Input id="ws-name" {...register("name")} />
+            <FieldError>{errors.name?.message}</FieldError>
           </div>
           <div>
             <Label htmlFor="ws-timezone">Timezone</Label>
             <Input id="ws-timezone" {...register("timezone")} />
+            <FieldError>{errors.timezone?.message}</FieldError>
           </div>
           <div>
             <Label htmlFor="ws-language">Default language</Label>
             <Input id="ws-language" {...register("default_language")} />
+            <FieldError>{errors.default_language?.message}</FieldError>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label htmlFor="ws-recording">Recording retention (days)</Label>
               <Input id="ws-recording" type="number" {...register("recording_retention_days", { valueAsNumber: true })} />
+              <FieldError>{errors.recording_retention_days?.message}</FieldError>
             </div>
             <div>
               <Label htmlFor="ws-transcript">Transcript retention (days)</Label>
               <Input id="ws-transcript" type="number" {...register("transcript_retention_days", { valueAsNumber: true })} />
+              <FieldError>{errors.transcript_retention_days?.message}</FieldError>
             </div>
           </div>
           {formError ? <p className="text-sm text-danger">{formError}</p> : null}

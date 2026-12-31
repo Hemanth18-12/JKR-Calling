@@ -90,8 +90,11 @@ function AcceptInvitationContent() {
       const user = await authApi.googleAuth({ id_token: idToken });
       if (user) {
         setCurrentUser(user);
-        // Automatically accept after successful login
-        const res = await workspacesApi.acceptInvitation({ token: token! });
+        if (invitation && user.email.toLowerCase() !== invitation.email.toLowerCase()) {
+          // Stop here so the mismatch warning UI renders instead of submitting with the wrong account.
+          return;
+        }
+        await workspacesApi.acceptInvitation({ token: token! });
         setSuccess(true);
         setTimeout(() => {
           window.location.href = "/app/dashboard";

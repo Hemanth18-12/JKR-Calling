@@ -211,7 +211,7 @@ export function CoinsWallet({
                   <div className="mb-5 rounded-xl border border-border/60 bg-surface-raised p-3">
                     <div className="flex items-center gap-2 text-2xl font-black text-foreground">
                       <Coins className="h-5 w-5 text-primary" />
-                      <span>{tier.total_coins.toLocaleString()}</span>
+                      <span>{tier.total_coins.toLocaleString("en-IN")}</span>
                       <span className="text-xs font-normal text-muted-foreground">Coins</span>
                     </div>
                     <p className="mt-1 text-[11px] text-muted-foreground">

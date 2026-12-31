@@ -74,15 +74,29 @@ fun Agents(m: Workspace) {
                         Text(if (agents.isEmpty()) "Create agent" else "Manage agents")
                     }
                 }
-                Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    listOf(Page.Contacts to Icons.Rounded.People, Page.Wallet to Icons.Rounded.AccountBalanceWallet)
-                        .forEach { (page,icon) ->
-                            Column(Modifier.weight(1f).background(Panel,Shape).clickable { m.go(page) }.padding(18.dp)) {
-                                Icon(icon,null,tint = Gold)
-                                Spacer(Modifier.height(8.dp))
-                                Text(page.title,fontWeight = FontWeight.Medium)
-                            }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf(
+                        Triple(Page.Contacts, "Contacts", Icons.Rounded.People),
+                        Triple(Page.Wallet, "Wallet", Icons.Rounded.AccountBalanceWallet)
+                    ).forEach { (page, label, icon) ->
+                        Column(Modifier.weight(1f).background(Panel, Shape).clickable { m.go(page) }.padding(16.dp)) {
+                            Icon(icon, null, tint = Gold)
+                            Spacer(Modifier.height(8.dp))
+                            Text(label, fontWeight = FontWeight.Medium)
                         }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f).background(Panel, Shape).clickable { m.openBuyCoins() }.padding(16.dp)) {
+                        Icon(Icons.Rounded.AddCard, null, tint = Gold)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Buy coins", fontWeight = FontWeight.Medium)
+                    }
+                    Column(Modifier.weight(1f).background(Panel, Shape).clickable { m.go(Page.Profile) }.padding(16.dp)) {
+                        Icon(Icons.Rounded.Person, null, tint = Gold)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Profile", fontWeight = FontWeight.Medium)
+                    }
                 }
                 Heading("Test Lab")
                 if (ready.isEmpty()) Note("Select a draft under Agents and publish it to start testing.")
@@ -92,6 +106,7 @@ fun Agents(m: Workspace) {
                 }
             } else {
                 Action("Create agent") { m.go(Page.Create) }
+                if (agents.isEmpty() && data.has("items")) Note("No agents yet. Create your first voice agent above.")
                 agents.forEach { a -> Tile(a.str("name"), a.str("business_identity") + "  ·  " +
                     a.str("status"), Icons.Rounded.GraphicEq) { m.go(Page.Agent,a) } }
             }

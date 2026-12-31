@@ -34,7 +34,10 @@ export const getServerSession = cache(async () => {
 export async function getActiveWorkspaceContext() {
   const cookieHeader = cookies().toString();
   const me = await getServerSession();
+  if (!me) {
+    return { me: null, workspaces: [], workspace: null, cookieHeader };
+  }
   const workspaces = await workspacesApi.list({ cookieHeader }).catch(() => []);
-  const workspace = workspaces.find((w) => w.id === me?.active_workspace_id) ?? workspaces[0] ?? null;
+  const workspace = workspaces.find((w) => w.id === me.active_workspace_id) ?? workspaces[0] ?? null;
   return { me, workspaces, workspace, cookieHeader };
 }

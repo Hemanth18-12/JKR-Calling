@@ -19,10 +19,14 @@ set, matching spec §15's own list.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
-_SENTENCE_BOUNDARY_CHARS = frozenset({".", "?", "!", ";", "।"})
+_SENTENCE_BOUNDARY_CHARS = frozenset({".", "?", "!", ";", "।", "॥"})
 _CLAUSE_BOUNDARY_CHARS = frozenset({",", ":"})
+_ABBREVIATIONS = frozenset({"dr", "mr", "mrs", "ms", "prof", "approx", "appt", "rs", "st"})
+_URL_PREFIX_RE = re.compile(r"(?:https?://|www\.)\S*$", re.IGNORECASE)
+_LAST_WORD_RE = re.compile(r"(?:^|[\s(\[])([A-Za-z]+)$")
 
 DEFAULT_MIN_CHUNK_CHARS = 4  # low enough to allow "Yes." / "అవునండి." through directly, not just via flush()
 DEFAULT_MAX_CHUNK_CHARS = 220  # roughly the upper end of spec §19's "1.5-5 spoken seconds" target
@@ -59,9 +63,21 @@ class SpeakableChunker:
     def _try_extract_chunk(self) -> str | None:
         for i, ch in enumerate(self._buffer):
             if ch in _SENTENCE_BOUNDARY_CHARS:
-                if ch == "." and i and self._buffer[i - 1].isdigit():
-                    # A decimal point can arrive in a separate LLM delta.
-                    if i + 1 == len(self._buffer) or self._buffer[i + 1].isdigit():
+                if ch == ".":
+                    if i and self._buffer[i - 1].isdigit():
+                        # A decimal point can arrive in a separate LLM delta.
+                        if i + 1 == len(self._buffer) or self._buffer[i + 1].isdigit():
+                            continue
+                    # Do not split ellipses into fragments.
+                    if (i and self._buffer[i - 1] == ".") or (i + 1 < len(self._buffer) and self._buffer[i + 1] == "."):
+                        continue
+                    prefix = self._buffer[:i]
+                    # Do not split inside an active URL token (e.g. https://maps.app.goo.gl).
+                    if _URL_PREFIX_RE.search(prefix):
+                        continue
+                    # Do not split after common title/unit abbreviations (e.g. Dr. Rao, Rs. 500).
+                    word_match = _LAST_WORD_RE.search(prefix)
+                    if word_match and word_match.group(1).lower() in _ABBREVIATIONS:
                         continue
                 candidate = self._buffer[: i + 1].strip()
                 if len(candidate) >= self.min_chunk_chars:
@@ -78,7 +94,7 @@ class SpeakableChunker:
     def _force_cut_at_max(self) -> str | None:
         """Max length reached with no qualifying sentence boundary yet —
         find the nearest safe clause boundary working backward (spec §18),
-        falling back to a hard cut only if none exists at all."""
+        then nearest whitespace, falling back to a hard cut only if none exists."""
         window = self._buffer[: self.max_chunk_chars]
         cut = None
         for i in range(len(window) - 1, -1, -1):
@@ -87,6 +103,10 @@ class SpeakableChunker:
                     continue
                 cut = i + 1
                 break
+        if cut is None:
+            ws = max(window.rfind(" "), window.rfind("\n"), window.rfind("\t"))
+            if ws > 0:
+                cut = ws
         if cut is None:
             cut = self.max_chunk_chars
         candidate = self._buffer[:cut].strip()

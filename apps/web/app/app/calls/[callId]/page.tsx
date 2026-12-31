@@ -1,4 +1,4 @@
-import { callsApi, toolsApi } from "@jkr/sdk";
+import { ApiClientError, callsApi, toolsApi } from "@jkr/sdk";
 import { notFound } from "next/navigation";
 
 import { CallDetail } from "@/components/call-detail";
@@ -9,9 +9,13 @@ export default async function CallDetailPage({ params }: { params: { callId: str
   if (!workspace) notFound();
 
   const [call, toolExecutions] = await Promise.all([
-    callsApi.get(workspace.id, params.callId, { cookieHeader }),
-    toolsApi.listExecutionsForCall(workspace.id, params.callId, { cookieHeader }),
+    callsApi.get(workspace.id, params.callId, { cookieHeader }).catch((err) => {
+      if (err instanceof ApiClientError && (err.status === 404 || err.status === 422)) return null;
+      throw err;
+    }),
+    toolsApi.listExecutionsForCall(workspace.id, params.callId, { cookieHeader }).catch(() => []),
   ]);
+  if (!call) notFound();
 
   return (
     <div className="p-4 sm:p-6 lg:p-8">

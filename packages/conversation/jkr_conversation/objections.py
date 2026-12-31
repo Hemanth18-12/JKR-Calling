@@ -9,7 +9,7 @@ and supplies empathetic, conversational guidance and counter-framing.
 from __future__ import annotations
 
 import re
-from jkr_conversation.language import lang_prefix
+from jkr_conversation.language import get_language_profile, lang_prefix
 
 # Primary objection & concern categories
 CAT_PRICE = "price"
@@ -21,7 +21,7 @@ CAT_DISCUSS_TEAM = "discuss_team"
 CAT_SEND_DETAILS = "send_details"
 CAT_NOT_INTERESTED = "not_interested"
 CAT_HOW_IT_WORKS = "how_it_works"
-CAT_APPOINTMENT_DOUBTS = "appointment_douBTS"
+CAT_APPOINTMENT_DOUBTS = "appointment_doubts"
 CAT_HUMAN_REQUEST = "human_request"
 CAT_HESITATION = "hesitation"
 CAT_RESCHEDULE = "reschedule"
@@ -73,7 +73,7 @@ _TRIGGERS: dict[str, list[str]] = {
         "busy", "driving", "meeting", "call later", "call tomorrow", "not a good time", "call back", "in a rush",
         "different time", "different day", "busy that day", "not free then", "another time",
         "బిజీ", "ఇప్పుడు కుదరదు", "డ్రైవింగ్", "తర్వాత చేయండి", "తర్వాత మాట్లాడదాం", "ippudu kudaradu", "tharuvatha call cheyyandi",
-        "వ్యस्त", "बिजी", "मीटिंग", "बाद में कॉल", "अभी समय नहीं है", "drive kar raha hu", "baad me call karna", "abhi busy hu",
+        "व्यस्त", "बिजी", "मीटिंग", "बाद में कॉल", "अभी समय नहीं है", "drive kar raha hu", "baad me call karna", "abhi busy hu",
     ],
     CAT_HESITATION: [
         "let me think", "thinking about it", "not sure", "not sure right now", "confused", "give me time", "need some time",
@@ -125,86 +125,132 @@ _TRIGGERS: dict[str, list[str]] = {
 _SPOKEN_COUNTER_FRAMING: dict[str, dict[str, str]] = {
     CAT_PRICE: {
         "te": "ఏ సేవ ధర తెలుసుకోవాలనుకుంటున్నారు అండి?",
+        "te-en-IN": "ఏ service ధర తెలుసుకోవాలి అండి?",
         "hi": "आप किस सेवा की कीमत जानना चाहते हैं?",
+        "hi-en-IN": "आप किस service की price जानना चाहते हैं?",
         "en": "Which service would you like a price for?",
     },
     CAT_TRUST: {
-        "te": "మీ సందేహం అర్థమైంది అండి. నేను కృత్రిమ మేధతో పనిచేసే సహాయకుడిని. ఏ వివరాలు తెలుసుకోవాలనుకుంటున్నారు?",
-        "hi": "मैं आपका संशय समझता हूँ। मैं एक एआई सहायक हूँ। आप किस बात की पुष्टि करना चाहते हैं?",
+        "te": "మీ సందేహం అర్థమైంది అండి. నేను ఏఐ సహాయకుడిని. ఏ వివరాలు నిర్ధారించుకోవాలి అండి?",
+        "te-en-IN": "మీ doubt అర్థమైంది అండి. నేను AI assistant ని. ఏ details verify చేయాలి?",
+        "hi": "मैं समझता हूँ, कई ग्राहक पहले यही पूछते हैं। मैं एक एआई सहायक हूँ। आप किस बात की पुष्टि करना चाहते हैं?",
+        "hi-en-IN": "मैं समझता हूँ, कई ग्राहक पहले यही पूछते हैं। मैं एक AI assistant हूँ। आप क्या verify करना चाहते हैं?",
         "en": "I’m an AI assistant. What would you like to verify?",
     },
     CAT_NEED_VALUE: {
-        "te": "ముఖ్యమైన విషయం ఏమిటంటే, ఇది మీ సమయాన్ని ఆదా చేస్తుంది మరియు మీ సమస్యను సులభంగా పరిష్కరిస్తుంది అండి.",
-        "hi": "सबसे मुख्य बात यह है कि यह आपका समय बचाता है और आपके काम को बेहद आसान बना देता है।",
+        "te": "ముఖ్యమైన విషయం ఏంటంటే, ఇది మీ సమయాన్ని ఆదా చేస్తుంది, పని కూడా సులభంగా అవుతుంది అండి.",
+        "te-en-IN": "ఇది మీ time ఆదా చేస్తుంది, process కూడా easyగా ఉంటుంది అండి.",
+        "hi": "सबसे मुख्य बात यह है कि यह आपका समय बचाता है और काम को आसान बना देता है।",
+        "hi-en-IN": "इससे आपका time बचता है और काम भी काफी easy हो जाता है।",
         "en": "The main benefit is that it saves you valuable time and provides a smooth, reliable solution to your exact problem.",
     },
     CAT_COMPETITOR: {
         "te": "మీకు ఏ అంశాల గురించి తెలుసుకోవాలని ఉంది అండి?",
+        "te-en-IN": "మీకు ఏ details compare చేయాలి అండి?",
         "hi": "आप किन बातों की तुलना करना चाहते हैं?",
+        "hi-en-IN": "आप किन बातों को compare करना चाहते हैं?",
         "en": "What would you like to compare?",
     },
     CAT_TIMING_BUSY: {
-        "te": "తప్పకుండా అండి, మీరు బిజీగా ఉన్నారని అర్థమైంది. మీకు వీలైనప్పుడు కాల్ చేయమంటారా, లేదా వాట్సాప్‌లో వివరాలు పంపమంటారా?",
-        "hi": "बिल्कुल, मैं समझता हूँ आप अभी व्यस्त हैं। क्या मैं आपको बाद में कॉल करूँ या व्हाट्सऐप पर डिटेल्स भेज दूँ?",
-        "en": "I completely understand you have a busy schedule. We can easily find an alternate time or weekend slot that works perfectly for you.",
+        "te": "సరే అండి, మీరు బిజీగా ఉన్నారని అర్థమైంది. మీకు ఎప్పుడు కాల్ చేస్తే వీలుగా ఉంటుంది అండి?",
+        "te-en-IN": "No problem అండి, మీరు busyగా ఉన్నారని అర్థమైంది. మీకు ఎప్పుడు call చేయమంటారు?",
+        "hi": "बिल्कुल, मैं समझता हूँ आप अभी व्यस्त हैं। आपको किस समय कॉल करना ठीक रहेगा?",
+        "hi-en-IN": "कोई बात नहीं जी, मैं समझता हूँ आप busy हैं। आपको बाद में किस time call करूँ?",
+        "en": "I completely understand you're busy. When would be a better time for our team to call you back?",
     },
     CAT_HESITATION: {
-        "te": "తప్పకుండా అండి, ఆలోచించుకోండి! మీకు పరిశీలించడానికి వాట్సాప్‌లో పూర్తి వివరాలు పంపమంటారా?",
-        "hi": "बिल्कुल, आप आराम से सोच लीजिए! क्या मैं व्हाट्सऐप पर पूरी जानकारी भेज दूँ ताकि आप जब चाहें देख सकें?",
-        "en": "Take all the time you need! I can send the complete details and pricing to your WhatsApp so you can review it at your convenience.",
+        "te": "సరే అండి, ఆలోచించుకోండి. మీకు ఏదైనా సందేహం ఉంటే అడగండి, లేదా మా టీమ్‌ను తర్వాత కాల్ చేయమంటారా?",
+        "te-en-IN": "సరే అండి, ఆలోచించుకోండి. ఏదైనా doubt ఉంటే అడగండి, లేదంటే తర్వాత call చేయమంటారా?",
+        "hi": "बिल्कुल, आराम से सोच लीजिए। कोई सवाल हो तो पूछ सकते हैं, या बाद में कॉल करवा दूँ?",
+        "hi-en-IN": "बिल्कुल, आराम से सोच लीजिए। कोई doubt हो तो पूछ लीजिए, या बाद में call करवा दूँ?",
+        "en": "Take all the time you need! Feel free to ask any questions, or I can note a callback for later.",
     },
     CAT_RESCHEDULE: {
-        "te": "ఖచ్చితంగా అండి, అపాయింట్‌మెంట్‌ను మార్చడం చాలా సులభం. మీకు వచ్చే వారం ఏ రోజు మరియు సమయం వీలవుతుందో చెప్పండి.",
-        "hi": "बिल्कुल, अपॉइंटमेंट बदलना बहुत आसान है। अगले हफ्ते आपके लिए कौन सा दिन और समय सबसे सही रहेगा?",
-        "en": "No problem at all, we can easily reschedule that for you! What day or time next week would suit you best?",
+        "te": "ఖచ్చితంగా అండి, అపాయింట్‌మెంట్ మార్చుకోవచ్చు. మీకు ఏ రోజు, ఏ సమయం వీలుగా ఉంటుంది అండి?",
+        "te-en-IN": "Sure అండి, appointment reschedule చేయవచ్చు. మీకు ఏ date, time సూట్ అవుతుంది?",
+        "hi": "बिल्कुल, अपॉइंटमेंट बदल सकते हैं। आपके लिए कौन सा दिन और समय ठीक रहेगा?",
+        "hi-en-IN": "Sure जी, appointment reschedule कर सकते हैं। आपके लिए कौन सी date और time सही रहेगा?",
+        "en": "No problem at all! What new day and time would suit you best? Our team will confirm the change.",
     },
     CAT_CANCEL: {
-        "te": "సరే అండి, మీ అపాయింట్‌మెంట్ రద్దు చేశాము. భవిష్యత్తులో ఎప్పుడైనా అవసరమైతే మేము అందుబాటులో ఉంటాము.",
-        "hi": "कोई बात नहीं, मैंने आपका अपॉइंटमेंट रद्द कर दिया है। भविष्य में कभी भी ज़रूरत हो तो हमें ज़रूर बताइएगा।",
-        "en": "I understand completely, and I have noted the cancellation. Please feel free to reach out whenever you'd like to schedule in the future.",
+        "te": "సరే అండి, మీ అపాయింట్‌మెంట్ రద్దు అభ్యర్థనను నోట్ చేసుకున్నాను. మా టీమ్ దాన్ని నిర్ధారిస్తుంది.",
+        "te-en-IN": "సరే అండి, మీ appointment cancel request note చేసుకున్నాను. మా team confirm చేస్తుంది.",
+        "hi": "ठीक है, मैंने आपका अपॉइंटमेंट रद्द करने का अनुरोध नोट कर लिया है। हमारी टीम इसकी पुष्टि करेगी।",
+        "hi-en-IN": "ठीक है जी, आपकी appointment cancel request note कर ली है। हमारी team confirm कर देगी।",
+        "en": "I understand completely, and I have noted your cancellation request. Our team will confirm it.",
     },
     CAT_DISCUSS_TEAM: {
-        "te": "ఖచ్చితంగా అండి, కుటుంబంతో లేదా టీమ్‌తో చర్చించడం చాలా ముఖ్యం. వారు కూడా పరిశీలించేందుకు వాట్సాప్‌లో సమాచారం పంపమంటారా?",
-        "hi": "बिल्कुल, परिवार या टीम से सलाह लेना ज़रूरी है। क्या मैं व्हाट्सऐप पर जानकारी भेज दूँ ताकि वो भी देख सकें?",
-        "en": "Of course, discussing with your family or team is very important. I can send the overview via WhatsApp so you can review together.",
+        "te": "ఖచ్చితంగా అండి, కుటుంబంతో లేదా టీమ్‌తో మాట్లాడుకోండి. మీకు తర్వాత ఎప్పుడు కాల్ చేస్తే బాగుంటుంది?",
+        "te-en-IN": "Sure అండి, family లేదా teamతో discuss చేసుకోండి. తర్వాత ఎప్పుడు call చేయమంటారు?",
+        "hi": "बिल्कुल, परिवार या टीम से बात कर लीजिए। फिर आपको कब कॉल करना ठीक रहेगा?",
+        "hi-en-IN": "बिल्कुल, family या team से discuss कर लीजिए। बाद में किस time call करूँ?",
+        "en": "Of course, discussing with your family or team makes sense. When would you like us to follow up?",
     },
     CAT_SEND_DETAILS: {
-        "te": "తప్పకుండా అండి, మీ నంబర్‌కు వాట్సాప్‌లో పూర్తి వివరాలు మరియు బ్రోచర్ వెంటనే పంపుతాము.",
-        "hi": "ज़रूर, मैं आपके नंबर पर व्हाट्सऐप पर तुरंत पूरी जानकारी भेज देता हूँ।",
-        "en": "Certainly, I'll have the complete details and brochure sent directly to your WhatsApp right away.",
+        "te": "సరే అండి, మీకు వాట్సాప్‌లో వివరాలు పంపాలన్న అభ్యర్థనను నోట్ చేసుకున్నాను. మా టీమ్ నిర్ధారించిన వివరాలు పంపుతుంది.",
+        "te-en-IN": "సరే అండి, మీకు WhatsApp లో details పంపాలన్న request note చేసుకున్నాను. మా team verified details పంపుతుంది.",
+        "hi": "ठीक है, व्हाट्सऐप पर जानकारी भेजने का आपका अनुरोध नोट कर लिया है। हमारी टीम पुष्टि की हुई जानकारी भेजेगी।",
+        "hi-en-IN": "ठीक है जी, WhatsApp पर details भेजने की request note कर ली है। हमारी team verified details भेज देगी।",
+        "en": "Sure, I've noted your request to share verified details on WhatsApp. Our team will follow up.",
     },
     CAT_NOT_INTERESTED: {
-        "te": "అర్థమైంది అండి, ఇబ్బంది కలిగించినందుకు క్షమించండి. భవిష్యత్తులో ఎప్పుడైనా అవసరమైతే మేము అందుబాటులో ఉంటాము. ధన్యవాదాలు!",
-        "hi": "समझ गया, आपको परेशानी हुई तो माफ़ी चाहते हैं। भविष्य में कभी भी ज़रूरत हो तो हम यहाँ हैं। धन्यवाद!",
-        "en": "Understood, I completely respect that. If you ever need help in the future, we're always here. Have a great day!",
+        "te": "సరే అండి, ఏమీ పర్వాలేదు. మీ సమయానికి చాలా ధన్యవాదాలు, ఉంటాను!",
+        "te-en-IN": "సరే అండి, no problem. మీ time ఇచ్చినందుకు thanks, ఉంటాను!",
+        "hi": "ठीक है, कोई बात नहीं। आपके समय के लिए धन्यवाद!",
+        "hi-en-IN": "ठीक है जी, कोई बात नहीं। आपके time के लिए thanks!",
+        "en": "Understood, I completely respect that. Thank you for your time, have a great day!",
     },
     CAT_HOW_IT_WORKS: {
-        "te": "విధానం చాలా సులభం అండి. ముందుగా మీ అవసరాలు పరిశీలించి, సరైన మార్గదర్శకత్వం అందిస్తాము.",
-        "hi": "प्रक्रिया बहुत सीधी है। पहले हम आपकी ज़रूरत समझते हैं, और फिर सही समाधान और प्लान देते हैं।",
-        "en": "The process is very simple. First, we understand your exact requirements, and then guide you through the ideal solution.",
+        "te": "విధానం చాలా సులభం అండి. ముందుగా మీ అవసరం తెలుసుకుని, దానికి సరిపోయే ఎంపికలను వివరిస్తాము.",
+        "te-en-IN": "Process చాలా simple అండి. ముందుగా మీ need తెలుసుకుని, సరైన options explain చేస్తాము.",
+        "hi": "प्रक्रिया बहुत सीधी है। पहले हम आपकी ज़रूरत समझते हैं, और फिर सही विकल्प बताते हैं।",
+        "hi-en-IN": "Process बहुत simple है। पहले आपकी ज़रूरत समझते हैं, फिर सही options बताते हैं।",
+        "en": "The process is very simple. First, we understand your exact requirements, and then guide you through the right options.",
     },
     CAT_APPOINTMENT_DOUBTS: {
         "te": "మీకు అపాయింట్‌మెంట్ గురించి ఏ వివరాలు కావాలి అండి?",
+        "te-en-IN": "మీకు appointment గురించి ఏ details కావాలి అండి?",
         "hi": "आप अपॉइंटमेंट के बारे में क्या जानना चाहते हैं?",
+        "hi-en-IN": "आप appointment के बारे में क्या जानना चाहते हैं?",
         "en": "What would you like to know about the appointment?",
+    },
+    CAT_HUMAN_REQUEST: {
+        "te": "సరే అండి, మా సిబ్బందితో మాట్లాడాలనుకుంటున్నారని అర్థమైంది.",
+        "te-en-IN": "సరే అండి, మీరు మా team తో మాట్లాడాలని అర్థమైంది.",
+        "hi": "जी, आप हमारी टीम के किसी सदस्य से बात करना चाहते हैं।",
+        "hi-en-IN": "ठीक है जी, आप हमारी team से बात करना चाहते हैं।",
+        "en": "I understand you'd like to speak with a member of our team.",
     },
 }
 
 
+def _compile_trigger(trigger: str) -> re.Pattern[str]:
+    if trigger == "agent":
+        return re.compile(r"(?<!ai\s)(?<!\w)agent(?!\w)")
+    if trigger.isascii():
+        return re.compile(rf"(?<!\w){re.escape(trigger)}(?!\w)")
+    return re.compile(re.escape(trigger))
+
+
+_COMPILED_TRIGGERS: dict[str, tuple[re.Pattern[str], ...]] = {
+    category: tuple(_compile_trigger(trig) for trig in triggers)
+    for category, triggers in _TRIGGERS.items()
+}
+
+
 def detect_objections(text: str) -> list[str]:
-    """Detects all matching objection and concern categories in customer utterance."""
+    """Detects all matching objection and concern categories in customer utterance.
+    ASCII triggers use word boundaries so words like 'accurate', 'feedback',
+    'ideal', 'waterproof', or 'ai agent' do not trigger false objections."""
     if not text or not text.strip():
         return []
 
     lowered = text.lower()
     matches: list[str] = []
 
-    for category, triggers in _TRIGGERS.items():
-        for trig in triggers:
-            if trig in lowered:
-                if category not in matches:
-                    matches.append(category)
-                break
+    for category, patterns in _COMPILED_TRIGGERS.items():
+        if any(p.search(lowered) for p in patterns):
+            matches.append(category)
 
     return matches
 
@@ -268,7 +314,11 @@ def build_objection_guidance(categories: list[str], language: str = "en") -> str
             )
         elif cat == CAT_CANCEL:
             guidance_parts.append(
-                "Accept the cancellation gracefully and politely. Do not argue or guilt-trip them. Confirm that their cancellation is noted and they are welcome back anytime."
+                "Accept the cancellation gracefully and politely. Do not argue or guilt-trip them. Note their cancellation request clearly and state that the team will confirm — never claim the cancellation already succeeded without a tool receipt."
+            )
+        elif cat == CAT_HUMAN_REQUEST:
+            guidance_parts.append(
+                "Acknowledge politely that they would like to speak with a human team member and note that a callback request can be recorded."
             )
 
     return " ".join(guidance_parts)
@@ -276,8 +326,9 @@ def build_objection_guidance(categories: list[str], language: str = "en") -> str
 
 def get_spoken_objection_fallback(category: str, language: str = "en") -> str:
     """Returns spoken, natural objection fallback text for mock/fast mode."""
+    profile = get_language_profile(language)
     lp = lang_prefix(language)
     cat_dict = _SPOKEN_COUNTER_FRAMING.get(category)
     if not cat_dict:
         return ""
-    return cat_dict.get(lp, cat_dict.get("en", ""))
+    return cat_dict.get(profile.code, cat_dict.get(lp, cat_dict.get("en", "")))

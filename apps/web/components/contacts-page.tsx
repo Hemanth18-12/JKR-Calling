@@ -289,7 +289,7 @@ export function ContactsPage({
       c.consent_status, c.is_suppressed ? "Yes" : "No", c.created_at
     ].map(value => {
       const text = value ?? "";
-      const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
+      const safe = /^\s*[=+\-@\t\r]/.test(text) ? "'" + text : text;
       return '"' + safe.replaceAll('"','""') + '"';
     }).join(","));
 
@@ -333,6 +333,8 @@ export function ContactsPage({
           <p role="status" className="mt-3 text-xs text-muted-foreground">{shown.length} shown · CSV includes these contacts with masked numbers</p>
           {contacts.length === 0 ? (
             <p className="text-sm text-muted-foreground">No contacts yet: add your first one.</p>
+          ) : shown.length === 0 ? (
+            <p className="py-4 text-sm text-muted-foreground">No contacts match your current search or filter.</p>
           ) : (
             shown.map((c) => <ConsentRow key={workspaceId+c.id} workspaceId={workspaceId} contact={c} />)
           )}

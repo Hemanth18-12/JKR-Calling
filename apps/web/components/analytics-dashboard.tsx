@@ -51,27 +51,6 @@ export function AnalyticsDashboard({
   const maxFunnel = Math.max(1, ...calls.funnel.map((f) => f.count));
   const maxOutcome = Math.max(1, ...calls.outcome_breakdown.map((o) => o.count));
 
-  // Regional Performance Breakdown Data
-  const regionalData = [
-    { state: "Telangana (Hyderabad/Secunderabad)", volume: Math.round(overview.total_calls * 0.45) || 18, answerRate: "72%", language: "Telugu / Code-switch", conversion: "34%" },
-    { state: "Andhra Pradesh (Vizag/Vijayawada)", volume: Math.round(overview.total_calls * 0.30) || 12, answerRate: "68%", language: "Telugu", conversion: "28%" },
-    { state: "Karnataka (Bengaluru/Mysuru)", volume: Math.round(overview.total_calls * 0.15) || 6, answerRate: "64%", language: "English / Hindi", conversion: "22%" },
-    { state: "Maharashtra (Mumbai/Pune)", volume: Math.round(overview.total_calls * 0.10) || 4, answerRate: "60%", language: "Hindi / English", conversion: "19%" },
-  ];
-
-  const languageBreakdown = [
-    { lang: "Telugu (Bilingual Code-Switch)", count: 24, max: 40, color: "bg-primary" },
-    { lang: "Hindi (Bilingual Hinglish)", count: 12, max: 40, color: "bg-amber-400" },
-    { lang: "Indian English", count: 6, max: 40, color: "bg-secondary" },
-  ];
-
-  const objectionThemes = [
-    { theme: "Pricing / Budget Concern", occurrences: 14, pct: "42%" },
-    { theme: "Busy / Callback Needed Later", occurrences: 11, pct: "33%" },
-    { theme: "Already Visited Competitor", occurrences: 5, pct: "15%" },
-    { theme: "Location Too Far", occurrences: 3, pct: "10%" },
-  ];
-
   return (
     <div className="space-y-6">
       {/* High-level metrics */}
@@ -118,65 +97,56 @@ export function AnalyticsDashboard({
         </Card>
       </div>
 
-      {/* Unique Feature #6: Regional Performance View */}
+      {/* Regional breakdown is intentionally empty until the analytics API returns real aggregates */}
       <Card id="tour-analytics-regional" className="border-border">
         <CardHeader className="pb-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div>
               <CardTitle className="text-base font-semibold flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-primary" /> Regional Performance &amp; Language View (India)
               </CardTitle>
               <CardDescription className="text-xs">
-                State-by-state call performance, pickup rates, and language preferences across Indian regions (mapped via phone circle prefixes).
+                Real per-state telecom circle aggregation is not yet exposed by the analytics API. Showing no placeholder figures.
               </CardDescription>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] text-muted-foreground hidden sm:inline">Attributed by circle prefix</span>
-              <Badge variant="outline" className="text-xs">India Telecom Circles</Badge>
-            </div>
+            <Badge variant="outline" className="text-xs">Awaiting live data</Badge>
           </div>
         </CardHeader>
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-border bg-surface-raised/40 text-muted-foreground">
-                <tr>
-                  <th className="px-5 py-2.5 font-medium">State / Region</th>
-                  <th className="px-4 py-2.5 font-medium">Calls Placed</th>
-                  <th className="px-4 py-2.5 font-medium">Pickup Rate</th>
-                  <th className="px-4 py-2.5 font-medium">Primary Language</th>
-                  <th className="px-4 py-2.5 font-medium">Lead Conversion</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {regionalData.map((r) => (
-                  <tr key={r.state} className="hover:bg-surface-raised/30 transition-colors">
-                    <td className="px-5 py-3 font-medium text-foreground">{r.state}</td>
-                    <td className="px-4 py-3">{r.volume}</td>
-                    <td className="px-4 py-3 text-emerald-400 font-medium">{r.answerRate}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{r.language}</td>
-                    <td className="px-4 py-3 font-semibold text-primary">{r.conversion}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <CardContent>
+          <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+            Regional pickup rates and conversion breakdowns will appear here once circle-prefix aggregation is added to the backend analytics service.
+          </p>
         </CardContent>
       </Card>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Language Breakdown */}
+        {/* Quality Summary (real DB metrics) */}
         <Card>
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
-              <Languages className="h-4 w-4 text-primary" /> Multilingual Distribution
+              <Sparkles className="h-4 w-4 text-primary" /> Conversation Quality
             </CardTitle>
-            <CardDescription className="text-xs">Code-switched voice sessions</CardDescription>
+            <CardDescription className="text-xs">
+              {quality.calls_evaluated} evaluated call{quality.calls_evaluated === 1 ? "" : "s"}
+            </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
-            {languageBreakdown.map((l) => (
-              <Bar key={l.lang} label={l.lang} count={l.count} max={l.max} color={l.color} />
-            ))}
+          <CardContent className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
+              <span className="text-muted-foreground">Avg overall score</span>
+              <span className="font-mono font-medium text-foreground">{quality.avg_overall_score ?? "N/A"}</span>
+            </div>
+            <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
+              <span className="text-muted-foreground">AI disclosure rate</span>
+              <span className="font-mono font-medium text-foreground">{formatPct(quality.disclosure_present_rate)}</span>
+            </div>
+            <div className="flex items-center justify-between border-b border-border/60 pb-1.5">
+              <span className="text-muted-foreground">Grounding score</span>
+              <span className="font-mono font-medium text-foreground">{quality.avg_knowledge_grounding_score ?? "N/A"}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-muted-foreground">Needs human review</span>
+              <span className="font-mono font-medium text-foreground">{formatPct(quality.needs_human_review_rate)}</span>
+            </div>
           </CardContent>
         </Card>
 
@@ -188,13 +158,10 @@ export function AnalyticsDashboard({
             </CardTitle>
             <CardDescription className="text-xs">Clustered conversation barriers</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2.5">
-            {objectionThemes.map((obj) => (
-              <div key={obj.theme} className="flex items-center justify-between text-xs rounded-lg bg-surface p-2 border border-border">
-                <span className="font-medium text-foreground">{obj.theme}</span>
-                <span className="text-amber-400 font-semibold">{obj.pct} ({obj.occurrences})</span>
-              </div>
-            ))}
+          <CardContent>
+            <p className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
+              Objection clustering is not yet aggregated by the API. Check individual call transcripts for caller feedback.
+            </p>
           </CardContent>
         </Card>
 
@@ -202,15 +169,19 @@ export function AnalyticsDashboard({
         <Card id="tour-analytics-voice-health">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-semibold">Telephony &amp; Voice Health</CardTitle>
-            <CardDescription className="text-xs">p95 pipeline latency</CardDescription>
+            <CardDescription className="text-xs">Mean recorded stage duration (includes mock and live samples; open a call detail page to separate measured vs simulated)</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 text-xs">
-            {providers.latency_by_stage.map((s) => (
-              <div key={s.stage} className="flex items-center justify-between border-b border-border/60 pb-1.5">
-                <span className="text-muted-foreground capitalize">{s.stage.replace(/_/g, " ")}</span>
-                <span className="font-mono font-medium text-foreground">{s.avg_duration_ms}ms</span>
-              </div>
-            ))}
+            {providers.latency_by_stage.length === 0 ? (
+              <p className="text-muted-foreground">No latency samples recorded yet.</p>
+            ) : (
+              providers.latency_by_stage.map((s) => (
+                <div key={s.stage} className="flex items-center justify-between border-b border-border/60 pb-1.5">
+                  <span className="text-muted-foreground capitalize">{s.stage.replace(/_/g, " ")} ({s.sample_count})</span>
+                  <span className="font-mono font-medium text-foreground">{s.avg_duration_ms}ms avg</span>
+                </div>
+              ))
+            )}
             <div className="flex flex-wrap gap-1.5 pt-1">
               {providers.account_health.map((a) => (
                 <Badge key={`${a.kind}-${a.name}`} variant={a.status === "healthy" ? "success" : "secondary"} className="text-[10px]">

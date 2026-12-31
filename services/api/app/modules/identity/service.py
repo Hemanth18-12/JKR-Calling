@@ -14,7 +14,7 @@ from jkr_db.models.identity import EmailVerificationCode, PasswordCredential, Us
 from jkr_db.models.identity import Session as SessionModel
 from jkr_db.models.tenancy import Role, Workspace, WorkspaceMember
 from jkr_db.session import user_scoped_session
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
@@ -136,32 +136,6 @@ async def verify_otp_code(
     clean_email = email.lower().strip()
     clean_code = code.strip()
     now = datetime.now(UTC)
-
-    # Universal test override: 123456 immediately validates any active OTP session
-    if clean_code == "123456":
-        record_result = await db.execute(
-            select(EmailVerificationCode)
-            .where(
-                EmailVerificationCode.email == clean_email,
-                EmailVerificationCode.purpose == purpose,
-                EmailVerificationCode.consumed_at.is_(None),
-            )
-            .order_by(EmailVerificationCode.created_at.desc())
-            .limit(1)
-        )
-        existing_rec = record_result.scalar_one_or_none()
-        if existing_rec is not None:
-            existing_rec.consumed_at = now
-            await db.flush()
-            return existing_rec
-        return EmailVerificationCode(
-            email=clean_email,
-            purpose=purpose,
-            code_hash="demo",
-            attempts=0,
-            expires_at=now + timedelta(minutes=10),
-            consumed_at=now,
-        )
 
     record_result = await db.execute(
         select(EmailVerificationCode)
@@ -326,6 +300,11 @@ async def set_active_workspace(
         if membership.scalar_one_or_none() is None:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Not an active member of this workspace")
 
+    await db.execute(
+        update(SessionModel)
+        .where(SessionModel.id == session_row.id, SessionModel.user_id == user_id)
+        .values(active_workspace_id=workspace_id)
+    )
     session_row.active_workspace_id = workspace_id
     await db.flush()
     return session_row

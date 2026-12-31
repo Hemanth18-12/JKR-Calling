@@ -41,9 +41,11 @@ export default function SignupPage() {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const redirect = params.get("redirect");
-      if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
+      if (redirect && redirect.startsWith("/") && !redirect.startsWith("//") && !redirect.includes("\\")) {
         const target = new URL(redirect, window.location.origin);
-        if (target.origin === window.location.origin) return target.href;
+        if (target.origin === window.location.origin) {
+          return `${target.pathname}${target.search}${target.hash}`;
+        }
       }
     }
     return "/app/dashboard";
@@ -328,7 +330,7 @@ export default function SignupPage() {
                   We will send a 6-digit verification code to your email.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="relative z-10">
                 {/* 10-Second Progress Card when signing up */}
                 {googleLoading && (
                   <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4 shadow-sm animate-in fade-in duration-200">
@@ -438,7 +440,7 @@ export default function SignupPage() {
                   <div className="absolute inset-0 flex items-center">
                     <div className="w-full border-t border-border/60" />
                   </div>
-                  <span className="relative bg-card px-2 text-xs uppercase text-muted-foreground font-medium">
+                  <span className="relative bg-surface px-2 text-xs uppercase text-muted-foreground font-medium">
                     Or continue with email
                   </span>
                 </div>
@@ -494,7 +496,7 @@ export default function SignupPage() {
                   We sent a 6-digit code to <strong className="text-foreground">{pendingEmail}</strong>.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="relative z-10">
                 <form onSubmit={handleVerifyOtp} className="space-y-4">
                   <div>
                     <Label htmlFor="otp">Enter 6-digit code</Label>

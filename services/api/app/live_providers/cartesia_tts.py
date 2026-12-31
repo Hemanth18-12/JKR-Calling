@@ -110,7 +110,7 @@ class CartesiaTTS:
                 "language": lang,
             }
             if self._pace != 1.0:
-                body["generation_config"] = {"speed": self._pace}
+                body["generation_config"] = {"speed": max(0.6, min(1.5, self._pace))}
 
             try:
                 client = get_shared_http_client()

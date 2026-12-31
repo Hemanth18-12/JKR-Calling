@@ -61,17 +61,28 @@ class CartesiaStreamingTTSError(RuntimeError):
     """Raised for a send/receive attempted before connect(), or after close()."""
 
 
-def _classify_error(message: str, *, status_code: int | None = None) -> TTSFailureClass:
-    if status_code is None:
+def _coerce_status_code(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _classify_error(message: str, *, status_code: object = None) -> TTSFailureClass:
+    parsed_code = _coerce_status_code(status_code)
+    if parsed_code is None:
         match = _ERROR_CODE_PREFIX.match(message)
-        status_code = int(match.group(1)) if match else None
-    if status_code in (401, 403):
+        parsed_code = int(match.group(1)) if match else None
+    if parsed_code in (401, 403):
         return TTSFailureClass.AUTH_ERROR
-    if status_code == 429:
+    if parsed_code == 429:
         return TTSFailureClass.RATE_LIMIT
-    if status_code is not None and status_code >= 500:
+    if parsed_code is not None and parsed_code >= 500:
         return TTSFailureClass.PROVIDER_INTERNAL
-    if status_code is not None and status_code >= 400:
+    if parsed_code is not None and parsed_code >= 400:
         return TTSFailureClass.INVALID_REQUEST
     lower = message.lower()
     if "timeout" in lower or "timed out" in lower:
@@ -105,7 +116,7 @@ class CartesiaStreamingTTS:
         model: str = DEFAULT_CARTESIA_MODEL,
         default_voice_id: str = DEFAULT_CARTESIA_VOICE,
     ):
-        key = api_key or os.getenv("CARTESIA_API_KEY", "")
+        key = (api_key or os.getenv("CARTESIA_API_KEY", "")).strip()
         if not key:
             raise NotConfiguredError("CARTESIA_API_KEY is not set")
         self._api_key = key
@@ -155,13 +166,18 @@ class CartesiaStreamingTTS:
     async def send_text(self, *, text: str, response_id: str, chunk_index: int) -> None:
         if self._ws is None:
             raise CartesiaStreamingTTSError("send_text() called before connect()")
+        if response_id in self._cancelled_response_ids:
+            return
+        spoken = clean_text_for_tts(text, self._get_language())
+        if not spoken.strip():
+            return
         self._active_response_id = response_id
         self._audio_chunk_index_by_response.setdefault(response_id, 0)
 
         payload = {
             "context_id": response_id,
             "model_id": self._model,
-            "transcript": clean_text_for_tts(text, self._get_language()),
+            "transcript": spoken,
             "voice": {
                 "mode": "id",
                 "id": self._get_voice_id(),
@@ -175,7 +191,7 @@ class CartesiaStreamingTTS:
             "continue": True,
         }
         if self._config and self._config.pace != 1.0:
-            payload["generation_config"] = {"speed": self._config.pace}
+            payload["generation_config"] = {"speed": max(0.6, min(1.5, self._config.pace))}
 
         await self._ws.send(json.dumps(payload))
 
@@ -238,14 +254,36 @@ class CartesiaStreamingTTS:
         context_id = msg.get("context_id") or self._active_response_id
         response_id = context_id
 
+        # Handle error before chunk fallback so an error payload carrying
+        # a dict under "data" never enters base64 decoding.
+        if mtype == "error":
+            message = msg.get("error") or msg.get("message") or "unknown Cartesia error"
+            return [
+                TTSStreamFailed(
+                    response_id=response_id,
+                    failure_class=_classify_error(message, status_code=msg.get("code") or msg.get("status_code")),
+                    message=message,
+                )
+            ]
+
+        # Cartesia done/completed event: type == "done" or type == "flush_done"
+        if mtype in ("done", "flush_done"):
+            if response_id is None:
+                return []
+            if response_id in self._cancelled_response_ids:
+                return [TTSStreamCancelled(response_id=response_id)]
+            return [TTSGenerationCompleted(response_id=response_id)]
+
         # Cartesia chunk message: type == "chunk" with "data" or "audio" base64
-        if mtype == "chunk" or "data" in msg or "audio" in msg:
+        if mtype == "chunk" or (mtype is None and ("data" in msg or "audio" in msg)):
             if response_id is None:
                 return []
             if response_id in self._cancelled_response_ids:
                 return []
             b64 = msg.get("data") or msg.get("audio") or ""
-            decoded = base64.b64decode(b64) if b64 else b""
+            if not isinstance(b64, str) or not b64:
+                return []
+            decoded = base64.b64decode(b64)
             if not decoded:
                 return []
             index = self._audio_chunk_index_by_response.get(response_id, 0)
@@ -265,23 +303,5 @@ class CartesiaStreamingTTS:
                 )
             )
             return events
-
-        # Cartesia done/completed event: type == "done" or type == "timestamps"
-        if mtype in ("done", "flush_done"):
-            if response_id is None:
-                return []
-            if response_id in self._cancelled_response_ids:
-                return [TTSStreamCancelled(response_id=response_id)]
-            return [TTSGenerationCompleted(response_id=response_id)]
-
-        if mtype == "error":
-            message = msg.get("error") or msg.get("message") or "unknown Cartesia error"
-            return [
-                TTSStreamFailed(
-                    response_id=response_id,
-                    failure_class=_classify_error(message, status_code=msg.get("code") or msg.get("status_code")),
-                    message=message,
-                )
-            ]
 
         return []

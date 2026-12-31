@@ -63,7 +63,7 @@ def assert_public_host(hostname: str, url: str) -> None:
     for _family, _type, _proto, _canonname, sockaddr in infos:
         ip_str = sockaddr[0]
         ip = ipaddress.ip_address(ip_str)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
             raise SSRFBlockedError(url)
 
 

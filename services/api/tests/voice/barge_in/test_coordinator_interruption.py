@@ -170,7 +170,9 @@ async def test_concurrent_interrupt_calls_only_run_the_sequence_once():
     non_none = [r for r in results if r is not None]
     assert len(non_none) == 1
     assert provider.cancelled == [ctx.response_id]  # cancelled exactly once, not twice
-    assert clear_calls == []  # nothing was sent to Twilio in this scenario yet — but if it had been, this must be length 1, never 2
+    # Chunks are now registered on enqueue (before complete_generation()), so
+    # mid-stream barge-in sends Twilio `clear` — exactly once, never twice.
+    assert clear_calls == ["cleared"]
     await tts_session.close()
 
 

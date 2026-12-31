@@ -178,26 +178,35 @@ class TTSStreamingSession:
         self._text_queue: asyncio.Queue[_TextQueueItem] = asyncio.Queue(maxsize=TEXT_QUEUE_MAXSIZE)
         self._pending: dict[str, _PendingResponse] = {}
         self._last_mark_name_by_response: dict[str, str] = {}
-        # spec §50-51 — minimal generation ownership: at most one response
-        # is "active" at a time; starting a new one before the previous
-        # finished supersedes it rather than letting two audio streams
-        # mix. NOT full P9 stale-replay protection (spec §78) — just
-        # enough to prevent an obvious cross-response mixing bug. In
-        # normal P6 operation (no barge-in wired yet — that's P8) this
-        # path is never actually exercised: process_known_transcript_turn
-        # always awaits one response's finish() before the next customer
-        # turn can start a new one.
         self._active_response_id: str | None = None
         self._sender_task: asyncio.Task | None = None
         self._consumer_task: asyncio.Task | None = None
+        self._consumer_alive = False
         self._closed = False
+        self.on_chunk_enqueued: Callable[[str, SentAudioChunkInfo], None] | None = None
+
+    @property
+    def is_alive(self) -> bool:
+        return not self._closed and self._consumer_alive
 
     async def start(self, *, config: StreamingTTSConfig, context: TTSCallContext) -> None:
         self._config = config
         self._context = context
         await self._provider.connect(config=config, context=context)
+        self._consumer_alive = True
         self._sender_task = asyncio.create_task(self._run_sender())
         self._consumer_task = asyncio.create_task(self._run_consumer_with_reconnect())
+
+    def _on_cancel_task_done(self, task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log_event(
+                "tts_provider_cancel_failed",
+                call_session_id=self._media_session.call_session_id,
+                error_type=type(exc).__name__,
+            )
 
     def begin_response(
         self, response_id: str | None = None, *, identity: ResponseIdentity | None = None, playback_epoch: int = 0,
@@ -205,14 +214,9 @@ class TTSStreamingSession:
         response_id = response_id or f"resp_{uuid.uuid4().hex[:12]}"
         previous_id = self._active_response_id
         if previous_id is not None and previous_id != response_id:
-            # The local bookkeeping (failed/event.set()) happens
-            # SYNCHRONOUSLY here, not inside a background task — this is
-            # what makes it safe against a race with that same response's
-            # own flush-triggered completion event arriving moments later
-            # (see cancel_response()'s docstring for the bug this fixes).
-            # Only the actual provider network call is backgrounded.
             if self._mark_pending_cancelled(previous_id, reason="superseded_by_new_response"):
-                asyncio.create_task(self._provider.cancel(previous_id))
+                cancel_task = asyncio.create_task(self._provider.cancel(previous_id))
+                cancel_task.add_done_callback(self._on_cancel_task_done)
         self._active_response_id = response_id
         self._pending[response_id] = _PendingResponse(identity=identity, playback_epoch=playback_epoch)
         return TTSResponseHandle(self, response_id=response_id)
@@ -286,6 +290,10 @@ class TTSStreamingSession:
                 response_id=response_id, failed=True, failure_message="unknown_response",
                 chunks_sent=0, bytes_sent=0, final_mark_name=None, first_audio_ms=None,
             )
+        if not self._consumer_alive and not pending.event.is_set():
+            pending.failed = True
+            pending.failure_message = "consumer_not_running"
+            pending.event.set()
         try:
             # A healthy long reply can take time to finish streaming, but
             # a provider that never produces audio should fall back quickly.
@@ -424,12 +432,16 @@ class TTSStreamingSession:
                 pending.chunks_sent += 1
                 pending.bytes_sent += len(event.data)
                 duration_ms = audio_duration_ms(byte_length=len(event.data), codec=event.codec or "mulaw", sample_rate=event.sample_rate or 8000)
-                pending.sent_chunks.append(
-                    SentAudioChunkInfo(
-                        mark_name=mark_name, audio_chunk_index=event.audio_chunk_index,
-                        bytes_sent=len(event.data), duration_ms=duration_ms, sent_at=time.monotonic(),
-                    )
+                info = SentAudioChunkInfo(
+                    mark_name=mark_name, audio_chunk_index=event.audio_chunk_index,
+                    bytes_sent=len(event.data), duration_ms=duration_ms, sent_at=time.monotonic(),
                 )
+                pending.sent_chunks.append(info)
+                # Register PlaybackUnit before enqueueing to outbound_queue so
+                # fast Twilio mark acknowledgements arriving mid-stream are
+                # never dropped as unknown before complete_generation() runs.
+                if self.on_chunk_enqueued is not None:
+                    self.on_chunk_enqueued(event.response_id, info)
                 chunk = OutboundAudioChunk(
                     response_sequence_id=event.response_id, chunk_index=event.audio_chunk_index,
                     data=event.data, sample_rate=event.sample_rate or 8000, mark_name=mark_name, audio_is_mulaw_8k=True,
@@ -463,33 +475,38 @@ class TTSStreamingSession:
         RESPONSE_COMPLETION_TIMEOUT_SECONDS handles that case by resolving
         the response as failed, which then follows the ordinary chunks-
         sent-zero-vs-nonzero fallback policy."""
-        while True:
-            try:
-                await self._run_consumer()
-            except Exception as exc:
-                log_event("tts_connection_read_failed", call_session_id=self._media_session.call_session_id,
-                          error_type=type(exc).__name__)
-            if self._closed:
-                return
+        try:
+            while True:
+                try:
+                    await self._run_consumer()
+                except Exception as exc:
+                    log_event("tts_connection_read_failed", call_session_id=self._media_session.call_session_id,
+                              error_type=type(exc).__name__)
+                if self._closed:
+                    return
+                if self._active_response_id is not None:
+                    response_id = self._active_response_id
+                    log_event(
+                        "tts_connection_lost_mid_response", call_session_id=self._media_session.call_session_id,
+                        response_id=response_id,
+                    )
+                    self._resolve(response_id, failed=True, message="provider_connection_lost")
+                    return
+                if self._provider_factory is None:
+                    return  # reconnect not configured for this session — pre-P7 behavior
+                self._reconnect_cycles += 1
+                if self._reconnect_cycles > MAX_TTS_RECONNECT_CYCLES:
+                    log_event(
+                        "tts_reconnect_cycles_exhausted", call_session_id=self._media_session.call_session_id,
+                        cycles=self._reconnect_cycles,
+                    )
+                    return
+                if not await self._attempt_reconnect():
+                    return
+        finally:
+            self._consumer_alive = False
             if self._active_response_id is not None:
-                response_id = self._active_response_id
-                log_event(
-                    "tts_connection_lost_mid_response", call_session_id=self._media_session.call_session_id,
-                    response_id=response_id,
-                )
-                self._resolve(response_id, failed=True, message="provider_connection_lost")
-                return
-            if self._provider_factory is None:
-                return  # reconnect not configured for this session — pre-P7 behavior
-            self._reconnect_cycles += 1
-            if self._reconnect_cycles > MAX_TTS_RECONNECT_CYCLES:
-                log_event(
-                    "tts_reconnect_cycles_exhausted", call_session_id=self._media_session.call_session_id,
-                    cycles=self._reconnect_cycles,
-                )
-                return
-            if not await self._attempt_reconnect():
-                return
+                self._resolve(self._active_response_id, failed=True, message="provider_connection_lost")
 
     async def _attempt_reconnect(self) -> bool:
         assert self._provider_factory is not None  # only called when set — see _run_consumer_with_reconnect
@@ -525,6 +542,7 @@ class TTSStreamingSession:
         if self._closed:
             return
         self._closed = True
+        self._consumer_alive = False
         if self._sender_task is not None:
             self._sender_task.cancel()
         if self._consumer_task is not None:

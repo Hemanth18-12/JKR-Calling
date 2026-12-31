@@ -161,13 +161,30 @@ async def conversation_quality(db: AsyncSession, *, workspace_id: uuid.UUID) -> 
 async def provider_analytics(db: AsyncSession, *, workspace_id: uuid.UUID) -> dict:
     latency_result = await db.execute(
         select(CallLatencyMetric.stage, func.avg(CallLatencyMetric.duration_ms), func.count(CallLatencyMetric.id))
-        .where(CallLatencyMetric.workspace_id == workspace_id)
+        .where(
+            CallLatencyMetric.workspace_id == workspace_id,
+            CallLatencyMetric.is_simulated.is_(False),
+        )
         .group_by(CallLatencyMetric.stage)
         .order_by(CallLatencyMetric.stage)
     )
     latency_by_stage = [
         {"stage": stage, "avg_duration_ms": round(float(avg_ms), 1), "sample_count": count}
         for stage, avg_ms, count in latency_result.all()
+    ]
+
+    sim_result = await db.execute(
+        select(CallLatencyMetric.stage, func.avg(CallLatencyMetric.duration_ms), func.count(CallLatencyMetric.id))
+        .where(
+            CallLatencyMetric.workspace_id == workspace_id,
+            CallLatencyMetric.is_simulated.is_(True),
+        )
+        .group_by(CallLatencyMetric.stage)
+        .order_by(CallLatencyMetric.stage)
+    )
+    simulated_latency_by_stage = [
+        {"stage": stage, "avg_duration_ms": round(float(avg_ms), 1), "sample_count": count}
+        for stage, avg_ms, count in sim_result.all()
     ]
 
     accounts_result = await db.execute(select(ProviderAccount).where(ProviderAccount.workspace_id == workspace_id))
@@ -189,7 +206,11 @@ async def provider_analytics(db: AsyncSession, *, workspace_id: uuid.UUID) -> di
             }
         )
 
-    return {"latency_by_stage": latency_by_stage, "account_health": account_health}
+    return {
+        "latency_by_stage": latency_by_stage,
+        "simulated_latency_by_stage": simulated_latency_by_stage,
+        "account_health": account_health,
+    }
 
 
 async def campaign_analytics(db: AsyncSession, *, workspace_id: uuid.UUID, campaign_id: uuid.UUID) -> dict:

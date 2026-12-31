@@ -1,39 +1,37 @@
-# Store review and privacy disclosure draft
+# Store review and privacy disclosure draft (v1.4.0)
 
-This is an internal review checklist. Confirm the actual service configuration, retention schedule and local obligations before publishing any disclosure.
+This is an internal review checklist. Confirm the actual service configuration, retention schedule, Google Play billing compliance, and local obligations before publishing to Google Play.
 
 ## Listing
 
-JKR Calling lets business teams configure multilingual voice agents, test conversations, arrange customer appointments and check their calling balance. Calls run through the web service. Access requires an account. Some features depend on workspace permissions, enabled providers and sufficient calling time. Demo scenarios should use the test lab.
+JKR Calling lets business teams configure multilingual AI voice agents, test conversations, manage appointments, review follow-ups and staff handoffs, check their coin balance, and submit calling-credit top-up proofs. Calls run through the JKR web API. Access requires an account. Some features depend on workspace permissions, enabled providers, and sufficient calling time. Demo scenarios should use Test Lab.
 
 ## Draft disclosure
 
-JKR Calling uses account details to authenticate users and assign workspace permissions. Business owners may provide customer names, numbers, business documents and appointment details. When a call is enabled, speech and transcripts may be processed by telephony, recognition, language and synthesis providers. A workspace may also use a messaging provider for opted-in appointment confirmations. Our service stores usage records, balance changes and payment references to operate billing and investigate disputes. Android renders native screens and saves an encrypted API session cookie locally.
+JKR Calling uses account details (name, email, workspace membership, and role) to authenticate users and assign workspace permissions. Business owners may provide customer names, numbers, business details, and appointment notes. When a call is enabled, speech and transcripts may be processed by telephony, speech-to-text, language, and text-to-speech providers. A workspace may also use a messaging provider for opted-in appointment confirmations. Our service stores usage records, coin balance changes, UPI UTR references, and user-uploaded payment screenshots to verify top-ups, operate billing, and investigate disputes. Android renders native Jetpack Compose screens and stores only an encrypted session cookie in Android Keystore.
 
-Users can request account deletion in Settings or at the public account deletion page after signing in. Requests enter a review queue. The operator must distinguish personal information from shared business data and records that must be retained, then notify the user of the outcome. This draft requires actual retention periods, a support contact, processor list, a public privacy policy and operator approval before publication.
+Users can select a payment screenshot using the Android Photo Picker (`PickVisualMedia`), which shares only the selected image and requires no broad storage permission.
+
+Users can request account deletion directly in **Profile → Request account deletion** (requires typing `DELETE` to confirm) or on the web account deletion page after signing in. Requests enter a review queue. The operator must separate personal data from shared business records and retained billing/audit records, then notify the user of the outcome.
 
 ## Data safety worksheet
 
 | Data group | Purpose | Verify before submitting |
 | --- | --- | --- |
-| Name, email, identity and session IDs | Account security, membership | Sign-in processors, revocation, retention |
-| Customer phone numbers, names, notes | Contact management and calling | Consent, service provider transfers, suppression |
+| Name, email, identity, and session IDs | Account security, profile, membership | Sign-in processors, revocation, retention |
+| Customer phone numbers, names, notes | Contact management and calling | Consent, provider transfers, suppression |
 | Conversation text, recordings, appointment details | Voice service and scheduling | Retention, sharing, deletion, sensitive content |
 | Uploaded documents | Agent knowledge | Storage, embedding providers, access restrictions |
-| Payment reference, screenshot, usage history | Balance, reconciliation | Payment policy, retention, access controls |
+| Payment UTR reference, screenshot, coin ledger | Balance recharge, verification, reconciliation | Play Payments policy, retention, access controls |
 | Request and diagnostic records | Reliability and abuse prevention | Identifier collection and log retention |
 
-For each group, verify collection and sharing, optionality, purpose, encryption in transit, deletion and applicable exceptions. Include Android session storage and API processing in the review.
+## Before Google Play release
 
-## Before release
-
-- Verify Play app signing and the final application ID.
-- Provide a reviewer test account and staging procedure with mock calls. Do not publish credentials.
-- Check the current Play target, developer account and testing requirements. Confirm the required listing assets, permissions, content rating, audience and billing policy.
-- Confirm the deletion request queue is monitored and completed within the published timeline. Provide the public deletion URL and privacy policy URL in the Play listing.
-
-## V3 release evidence still needed
-
-Capture real screenshots of agent setup, the branch editor, consent history, appointments and wallet using fictional data. Exercise the Back button, onscreen keyboard, airplane mode, reauthentication, logout and account deletion on a physical device or emulator. Confirm the Play signing fingerprint and test installation over the previous release. Include uploaded customer CSVs, branch addresses and opt-in message delivery records in the data inventory. Map sharing uses owner-supplied links. The launcher does not need phone, microphone, contacts or location access.
-
-For builds with Google enabled, include Firebase Authentication and Google Identity in the data safety review. Verify the Play signing fingerprint, cancellation, failed authentication, sign-out and email fallback before distribution. Check the merged manifest for any library permissions.
+- **Google Play Payments Policy**: Verify whether selling AI calling coins inside the Play-distributed Android APK via external UPI QR complies with Google Play Billing requirements for your region (India User Choice Billing / consumption-only / business SaaS exceptions). Obtain policy/legal sign-off before submitting a store build containing in-app UPI checkout.
+- **Stable release signing**: Generate and back up the release upload keystore outside Git and enroll in Play App Signing.
+- **Firebase Android registration**: Register `ai.jkr.calling` (and `ai.jkr.calling.debug` for review builds) in Firebase project `jkr-calling-d62f9` with Play App Signing SHA-1 and SHA-256 certificates, enable Web OAuth client (`client_type == 3`), and test Google Sign-In on a physical device with Play Services.
+- **Backend readiness**: Verify `/auth/me` returns only intentional fields (add `email_verified`/auth provider/phone if desired), remove any test OTP overrides in production, enforce screenshot max size & image magic-byte validation on `POST /api/v1/coins/topup-requests`, and ensure `payment_qr.png` is genuine PNG across all surfaces.
+- **Reviewer test account**: Provide a dedicated reviewer account and staging instructions using Test Lab simulations (no real calls or paid charges).
+- **Public URLs & assets**: Publish live Privacy Policy URL, Account Deletion URL, feature graphic, adaptive icon check, content rating, target audience, and real screenshots from v1.4.0 (`Home` with top-bar coins & profile, `Profile`, `Wallet`, `Buy coins`, `Agents`, `Test Lab`, `Calls`, `Appointments`).
+- **Device QA pass**: On a real `360dp` Android device and API 34 emulator, verify top-bar fit (no overlap/clipping), Back button navigation across `Wallet`/`BuyCoins`/`Profile`, keyboard resize (`imePadding`), Photo Picker screenshot upload & zoom preview, UPI app intent + no-UPI-app fallback, airplane mode / non-401 error recovery, 401 session expiry, logout, and typed `DELETE` account deletion confirmation.
+- **Merged manifest audit**: Confirm no unexpected permissions are added by dependencies (expected: `INTERNET` plus minimal `<queries>` for `upi://pay`).

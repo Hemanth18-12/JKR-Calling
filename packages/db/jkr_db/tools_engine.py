@@ -716,7 +716,13 @@ async def _run_create_lead(db: AsyncSession, *, workspace_id: uuid.UUID, contact
         await db.flush()
     elif contact:
         for t in tags:
-            tag_exists = await db.execute(select(ContactTag).where(ContactTag.contact_id == contact.id, ContactTag.tag == t))
+            tag_exists = await db.execute(
+                select(ContactTag).where(
+                    ContactTag.workspace_id == workspace_id,
+                    ContactTag.contact_id == contact.id,
+                    ContactTag.tag == t,
+                )
+            )
             if not tag_exists.scalar_one_or_none():
                 db.add(ContactTag(workspace_id=workspace_id, contact_id=contact.id, tag=t))
         await db.flush()
@@ -739,7 +745,13 @@ async def _run_update_lead(db: AsyncSession, *, workspace_id: uuid.UUID, contact
         if contact:
             contact.conversion_status = stage
             for t in tags:
-                tag_exists = await db.execute(select(ContactTag).where(ContactTag.contact_id == contact.id, ContactTag.tag == t))
+                tag_exists = await db.execute(
+                    select(ContactTag).where(
+                        ContactTag.workspace_id == workspace_id,
+                        ContactTag.contact_id == contact.id,
+                        ContactTag.tag == t,
+                    )
+                )
                 if not tag_exists.scalar_one_or_none():
                     db.add(ContactTag(workspace_id=workspace_id, contact_id=contact.id, tag=t))
             await db.flush()
@@ -789,7 +801,12 @@ async def _run_get_information(
 
     keywords = [k.strip().lower() for k in query.split() if len(k.strip()) > 3]
     chunks_result = await db.execute(
-        select(KnowledgeChunk).where(KnowledgeChunk.workspace_id == workspace_id).limit(25)
+        select(KnowledgeChunk)
+        .where(
+            KnowledgeChunk.workspace_id == workspace_id,
+            KnowledgeChunk.approval_state == "approved",
+        )
+        .limit(50)
     )
     chunks = chunks_result.scalars().all()
 

@@ -124,6 +124,7 @@ function SchedulePanel({
 }
 
 function DryRunPanel({ workspaceId, campaignId }: { workspaceId: string; campaignId: string }) {
+  const { toast } = useToast();
   const [result, setResult] = React.useState<DryRunResponse | null>(null);
   const [loading, setLoading] = React.useState(false);
 
@@ -131,6 +132,12 @@ function DryRunPanel({ workspaceId, campaignId }: { workspaceId: string; campaig
     setLoading(true);
     try {
       setResult(await campaignsApi.dryRun(workspaceId, campaignId));
+    } catch (err) {
+      toast({
+        title: "Dry-run failed",
+        description: err instanceof ApiClientError ? err.message : "Could not run safety gate check.",
+        variant: "danger",
+      });
     } finally {
       setLoading(false);
     }
@@ -263,7 +270,8 @@ export function CampaignDetail({
     setBusy(true);
     try {
       await campaignsApi[action](workspaceId, campaign.id);
-      toast({ title: `Campaign ${action === "launch" ? "launched" : action + "d"}`, variant: "success" });
+      const label = action === "launch" ? "launched" : action === "pause" ? "paused" : "cancelled";
+      toast({ title: `Campaign ${label}`, variant: "success" });
       router.refresh();
     } catch (err) {
       toast({ title: `Could not ${action} campaign`, description: err instanceof ApiClientError ? err.message : undefined, variant: "danger" });

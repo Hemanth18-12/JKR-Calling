@@ -84,14 +84,17 @@ export function WidgetStudio({
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
 
-  const apiBase =
-    typeof window !== "undefined" && window.location.origin.includes("localhost")
-      ? "http://localhost:8000"
-      : "https://jkr-calling-api.onrender.com";
+  const isLocal = typeof window !== "undefined" && window.location.origin.includes("localhost");
+  const apiBase = isLocal
+    ? "http://localhost:8000"
+    : "https://jkr-api.onrender.com";
+  // jkr-widget.js is served from the Next.js web app (public/jkr-widget.js), not the API host.
+  const scriptOrigin =
+    typeof window !== "undefined" ? window.location.origin : "https://jkr-calling.vercel.app";
 
   const scriptTagCode = `<!-- JKR Calling AI Voice & Chat Widget -->
 <script
-  src="${apiBase}/jkr-widget.js"
+  src="${scriptOrigin}/jkr-widget.js"
   data-agent-id="${selectedAgentId || "YOUR_AGENT_ID"}"
   data-theme-color="${themeColor}"
   data-position="${position}"
@@ -108,7 +111,7 @@ export default function RootLayout({ children }) {
       <body>
         {children}
         <Script
-          src="${apiBase}/jkr-widget.js"
+          src="${scriptOrigin}/jkr-widget.js"
           data-agent-id="${selectedAgentId || "YOUR_AGENT_ID"}"
           data-theme-color="${themeColor}"
           data-position="${position}"
@@ -122,9 +125,14 @@ export default function RootLayout({ children }) {
 }`;
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2200);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2200);
+      })
+      .catch(() => {});
   };
 
   const handleSimulateSend = (e: React.FormEvent) => {
@@ -239,14 +247,14 @@ export default function RootLayout({ children }) {
           <div>
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                Wallet Balance
+                Available Time
               </span>
               <Badge variant={walletCoins > 0 ? "success" : "danger"}>
                 {walletCoins > 0 ? "Active" : "Depleted"}
               </Badge>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-lg font-bold text-foreground">{walletCoins.toLocaleString()} Coins</span>
+              <span className="text-lg font-bold text-foreground">{walletCoins.toLocaleString("en-IN")} sec</span>
               <Link
                 href="/app/billing"
                 className="text-xs font-medium text-primary hover:underline flex items-center gap-0.5"

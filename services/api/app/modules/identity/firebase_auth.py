@@ -130,6 +130,7 @@ async def verify_firebase_id_token(
             algorithms=["RS256"],
             audience=project_id,
             issuer=expected_issuer,
+            leeway=10,
             options={
                 "verify_signature": True,
                 "verify_aud": True,
@@ -149,7 +150,7 @@ async def verify_firebase_id_token(
 
     auth_time = payload.get("auth_time")
     uid = payload.get("sub")
-    if type(auth_time) is not int or auth_time > time.time() or auth_time < 0:
+    if type(auth_time) is not int or auth_time > time.time() + 10 or auth_time < 0:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase authentication time.")
     if not isinstance(uid, str) or not uid or len(uid) > 128:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase user identity.")

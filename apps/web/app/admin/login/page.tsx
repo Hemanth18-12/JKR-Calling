@@ -49,7 +49,7 @@ function AdminLoginForm() {
       authApi
         .me()
         .then((res) => {
-          if (res?.user) {
+          if (res?.user?.is_platform_super_admin) {
             window.location.href = "/admin";
           }
         })

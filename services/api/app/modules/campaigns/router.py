@@ -110,7 +110,9 @@ async def list_attempts(
     auth: AuthContext = Depends(require_permission("campaigns:view")),
     db: AsyncSession = Depends(workspace_db_for("campaigns:view")),
 ) -> list[CampaignAttemptOut]:
-    attempts = await service.list_attempts(db, workspace_id=auth.workspace_id, campaign_contact_id=campaign_contact_id)
+    attempts = await service.list_attempts(
+        db, workspace_id=auth.workspace_id, campaign_id=campaign_id, campaign_contact_id=campaign_contact_id
+    )
     return [CampaignAttemptOut.model_validate(a) for a in attempts]
 
 

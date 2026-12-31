@@ -13,7 +13,7 @@ from jkr_db.models.coins import CoinTopupRequest, CoinTransaction, CoinWallet
 from jkr_db.models.identity import User
 from jkr_db.models.tenancy import Workspace
 from jkr_db.session import get_session
-from sqlalchemy import desc, event, func, select
+from sqlalchemy import and_, desc, event, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -35,6 +35,44 @@ logger = logging.getLogger("jkr.coins.service")
 
 SCREENSHOTS_DIR = Path(__file__).resolve().parents[4] / "storage" / "screenshots"
 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
+MAX_SCREENSHOT_BASE64_CHARS = 7_500_000
+
+
+def detect_image_type(image_bytes: bytes) -> tuple[str, str] | None:
+    """Validates image magic bytes and returns (extension, media_type)."""
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    return None
+
+
+def resolve_screenshot_path(stored_name: str) -> Path:
+    """Resolves a screenshot filename safely inside SCREENSHOTS_DIR."""
+    root = SCREENSHOTS_DIR.resolve()
+    candidate = (SCREENSHOTS_DIR / stored_name).resolve()
+    if not candidate.is_relative_to(root):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid screenshot path.")
+    return candidate
+
+
+def screenshot_media_type(file_path: Path) -> str:
+    try:
+        header = file_path.read_bytes()[:16]
+    except OSError:
+        return "application/octet-stream"
+    detected = detect_image_type(header)
+    if detected is not None:
+        return detected[1]
+    ext = file_path.suffix.lower()
+    return {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(
+        ext, "application/octet-stream"
+    )
 
 
 def _to_topup_out(topup: CoinTopupRequest, ws_name: str | None, u_email: str | None) -> CoinTopupRequestOut:
@@ -178,22 +216,36 @@ async def create_topup_request(
         existing_topup, ws_name, u_email = dup_row
         return _to_topup_out(existing_topup, ws_name, u_email)
 
-    # Decode base64 screenshot
-    data_str = payload.screenshot_base64
+    # Decode base64 screenshot with size + magic-byte validation
+    data_str = payload.screenshot_base64.strip()
     if "," in data_str:
-        data_str = data_str.split(",", 1)[1]
+        data_str = data_str.split(",", 1)[1].strip()
+    if len(data_str) > MAX_SCREENSHOT_BASE64_CHARS:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Screenshot exceeds 5 MB limit.")
 
     try:
-        image_bytes = base64.b64decode(data_str)
+        image_bytes = base64.b64decode(data_str, validate=True)
     except Exception as exc:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "Invalid screenshot base64 encoding."
         ) from exc
 
+    if not image_bytes:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Screenshot file is empty.")
+    if len(image_bytes) > MAX_SCREENSHOT_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Screenshot exceeds 5 MB limit.")
+    detected = detect_image_type(image_bytes)
+    if detected is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Unsupported screenshot format. Upload a PNG, JPEG, or WebP image.",
+        )
+    ext, _media_type = detected
+
     req_id = uuid.uuid4()
     req_code = generate_short_request_code(req_id)
-    filename = f"{req_id}.png"
-    file_path = SCREENSHOTS_DIR / filename
+    filename = f"{req_id}{ext}"
+    file_path = resolve_screenshot_path(filename)
     file_path.write_bytes(image_bytes)
 
     topup = CoinTopupRequest(
@@ -539,8 +591,11 @@ async def reconcile_stuck_calls(
     query = (
         select(CallSession)
         .where(
-            CallSession.status.in_(["in_progress", "queued"]),
-            CallSession.started_at <= cutoff,
+            CallSession.status.in_(["in_progress", "queued", "dialing", "ringing"]),
+            or_(
+                CallSession.started_at <= cutoff,
+                and_(CallSession.started_at.is_(None), CallSession.created_at <= cutoff),
+            ),
         )
     )
     if workspace_id is not None:
@@ -591,14 +646,29 @@ async def get_screenshot_file_path(
     if topup is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot not found.")
 
-    # Access security: only the user who created it, or the platform super admin (jkrcalling4@gmail.com), can view
+    # Access security: creator, workspace member with billing:view, or platform super admin
     is_admin = user.is_platform_super_admin and user.email.strip().lower() == "jkrcalling4@gmail.com"
     if not is_admin and topup.user_id != user.id:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "You do not have permission to view this screenshot."
-        )
+        from jkr_db.models.tenancy import Permission, RolePermission, WorkspaceMember
 
-    file_path = SCREENSHOTS_DIR / topup.screenshot_path
+        has_billing_view = await db.scalar(
+            select(Permission.key)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .join(WorkspaceMember, WorkspaceMember.role_id == RolePermission.role_id)
+            .where(
+                WorkspaceMember.workspace_id == topup.workspace_id,
+                WorkspaceMember.user_id == user.id,
+                WorkspaceMember.status == "active",
+                Permission.key == "billing:view",
+            )
+            .limit(1)
+        )
+        if not has_billing_view:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "You do not have permission to view this screenshot."
+            )
+
+    file_path = resolve_screenshot_path(topup.screenshot_path)
     if not file_path.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot file not found on disk.")
 

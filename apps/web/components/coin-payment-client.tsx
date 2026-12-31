@@ -59,16 +59,30 @@ export function CoinPaymentClient({
   // Duplicate submission guard ref: guarantees immediate synchronous locking
   const isSubmittingRef = React.useRef(false);
 
+  const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+  const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
       toast({
         title: "Invalid file format",
-        description: "Please upload an image file (PNG, JPG, or screenshot).",
+        description: "Please upload a PNG, JPG, or WebP screenshot.",
         variant: "danger",
       });
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      toast({
+        title: "File too large",
+        description: "Please upload a screenshot smaller than 5 MB.",
+        variant: "danger",
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
@@ -186,11 +200,7 @@ export function CoinPaymentClient({
             <div className="flex justify-between items-center">
               <span className="text-muted-foreground">Plan:</span>
               <span className="text-foreground font-medium">
-                {submittedRequest.tier_id === "tier_100"
-                  ? "Starter"
-                  : submittedRequest.tier_id === "tier_250"
-                  ? "Most Popular"
-                  : "Pro Value"}
+                {COIN_TIERS.find((t) => t.id === submittedRequest.tier_id)?.label ?? submittedRequest.tier_id}
               </span>
             </div>
             <div className="flex justify-between items-center">
@@ -372,7 +382,7 @@ export function CoinPaymentClient({
                   ref={fileInputRef}
                   id="pay-screenshot-input"
                   type="file"
-                  accept="image/*"
+                  accept="image/png,image/jpeg,image/webp"
                   onChange={handleFileChange}
                   disabled={uploading}
                   className="block w-full text-xs text-muted-foreground file:mr-3 file:py-2.5 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-primary file:text-black hover:file:bg-primary/90 cursor-pointer disabled:opacity-50 border border-border rounded-xl p-1 bg-surface-raised/50"

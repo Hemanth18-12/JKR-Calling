@@ -16,11 +16,12 @@ from app.modules.coins.service import check_call_allowed, deduct_call_coins, res
 from jkr_db.models.contacts import Contact
 from jkr_db.models.tenancy import Workspace
 from jkr_db.session import get_engine, workspace_scoped_session
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
+from app.rate_limit import rate_limit
 from app.modules.live_call.audio_quality import support_opening
 from app.modules.live_call.service import (
     _execute_tool_calls, _sarvam_language_code, _slot_available, _speak, _spoken_tool_reply,
@@ -45,11 +46,26 @@ class WidgetConfigResponse(BaseModel):
     allow_voice: bool = True
 
 
+_widget_session_limit = rate_limit("widget_session", max_requests=15, window_seconds=60)
+_widget_message_limit = rate_limit("widget_message", max_requests=30, window_seconds=60)
+
+
 class StartWidgetSessionRequest(BaseModel):
     agent_id: uuid.UUID
-    visitor_name: str | None = "Website Visitor"
-    visitor_phone: str | None = None
+    visitor_name: str | None = Field(default="Website Visitor", max_length=120)
+    visitor_phone: str | None = Field(default=None, max_length=24)
     language: str | None = None
+
+    @field_validator("visitor_phone")
+    @classmethod
+    def validate_phone(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        from jkr_db.phone import normalize_e164
+        try:
+            return normalize_e164(v.strip())
+        except Exception as exc:
+            raise ValueError("Enter a valid phone number with country code (e.g. +919876543210).") from exc
 
 
 class StartWidgetSessionResponse(BaseModel):
@@ -140,7 +156,7 @@ async def get_widget_config(agent_id: uuid.UUID) -> WidgetConfigResponse:
         )
 
 
-@router.post("/session", response_model=StartWidgetSessionResponse)
+@router.post("/session", response_model=StartWidgetSessionResponse, dependencies=[Depends(_widget_session_limit)])
 async def start_widget_session(
     payload: StartWidgetSessionRequest,
     settings: Settings = Depends(get_settings),
@@ -245,7 +261,7 @@ async def start_widget_session(
     )
 
 
-@router.post("/session/{session_id}/message", response_model=WidgetMessageResponse)
+@router.post("/session/{session_id}/message", response_model=WidgetMessageResponse, dependencies=[Depends(_widget_message_limit)])
 async def send_widget_message(
     session_id: uuid.UUID,
     payload: WidgetMessageRequest,

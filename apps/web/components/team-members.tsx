@@ -50,8 +50,16 @@ export function TeamMembers({ workspaceId, members }: { workspaceId: string; mem
   };
 
   const setStatus = async (memberId: string, status: "active" | "suspended") => {
-    await workspacesApi.updateMember(workspaceId, memberId, { status });
-    router.refresh();
+    try {
+      await workspacesApi.updateMember(workspaceId, memberId, { status });
+      router.refresh();
+    } catch (err) {
+      toast({
+        title: "Could not update member",
+        description: err instanceof ApiClientError ? err.message : "Please try again.",
+        variant: "danger",
+      });
+    }
   };
 
   const handleResend = async (m: MemberOut) => {
@@ -59,8 +67,22 @@ export function TeamMembers({ workspaceId, members }: { workspaceId: string; mem
       const invId = m.invitation_id || m.id;
       const res = await workspacesApi.resendInvitation(workspaceId, invId);
       if (res?.invite_url) {
-        await navigator.clipboard.writeText(res.invite_url);
-        toast({ title: "Link Copied & Email Resent", description: `Dispatched email and copied invite link for ${m.email}`, variant: "success" });
+        let copied = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(res.invite_url);
+            copied = true;
+          }
+        } catch {
+          // Clipboard permission denied should not disguise a successful resend.
+        }
+        toast({
+          title: copied ? "Link Copied & Email Resent" : "Invitation Resent",
+          description: copied
+            ? `Dispatched email and copied invite link for ${m.email}`
+            : `Invitation email resent to ${m.email}.`,
+          variant: "success",
+        });
       } else {
         toast({ title: "Resent", description: `Invitation resent to ${m.email}`, variant: "success" });
       }

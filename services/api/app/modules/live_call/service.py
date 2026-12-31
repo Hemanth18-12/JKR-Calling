@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
+import re
 import time
 import uuid
 from dataclasses import asdict
@@ -239,7 +241,8 @@ async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, 
                 await redis.set(key, base64.b64encode(audio).decode("ascii"), ex=3600)
             return key
         finally:
-            await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end", 1, lock, owner)
+            with contextlib.suppress(Exception):
+                await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end", 1, lock, owner)
     except Exception as exc:
         logger.warning("Greeting preparation failed (%s)", type(exc).__name__)
         return None
@@ -484,70 +487,86 @@ async def start_live_test_call(
     # Live calls use a single opening; do not concatenate two stored scripts.
     from app.modules.agents.safety import detect_abusive_content
     from jkr_conversation.formatter import clean_spoken_text
-    greeting = outbound_opening(biz_name, version.primary_objective, product, language_profile)
-    if detect_abusive_content(greeting):
-        greeting = outbound_opening("our company", version.primary_objective, None, language_profile)
-    greeting = clean_spoken_text(greeting, language=language_code)
 
     token = uuid.uuid4().hex
-    webhook_url, status_callback_url, _recording_url, _closing_grace_url = _webhook_urls(settings, token)
+    redis_staged = False
 
-    # Publish call state before the provider can invoke the answer webhook.
-    # Pre-synthesize before dialing: an immediate answer must never race Redis.
-    greeting_key = None
-    prepare_at = time.monotonic()
-    if settings.twilio_voice_transport == "media_stream":
-        if settings.voice_greeting_cache_enabled:
-            greeting_key = await _prepare_stream_greeting(
-                redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
-                language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace, settings=settings,
+    async def _release_failed_start() -> None:
+        async with workspace_scoped_session(workspace_id) as write_db:
+            failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
+            if failed_session is not None and failed_session.status in {"queued", "dialing"}:
+                failed_session.status = "failed"
+                failed_session.end_reason = "error"
+                from app.modules.coins.service import deduct_call_coins
+                await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
+        if redis_staged:
+            with contextlib.suppress(Exception):
+                await redis.delete(_redis_key(token))
+
+    try:
+        greeting = outbound_opening(biz_name, version.primary_objective, product, language_profile)
+        if detect_abusive_content(greeting):
+            greeting = outbound_opening("our company", version.primary_objective, None, language_profile)
+        greeting = clean_spoken_text(greeting, language=language_code)
+
+        webhook_url, status_callback_url, _recording_url, _closing_grace_url = _webhook_urls(settings, token)
+
+        # Publish call state before the provider can invoke the answer webhook.
+        # Pre-synthesize before dialing: an immediate answer must never race Redis.
+        greeting_key = None
+        prepare_at = time.monotonic()
+        if settings.twilio_voice_transport == "media_stream":
+            if settings.voice_greeting_cache_enabled:
+                greeting_key = await _prepare_stream_greeting(
+                    redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
+                    language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace, settings=settings,
+                )
+            greeting_kind, greeting_content = None, None
+        else:
+            greeting_kind, greeting_content = await _speak(
+                greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
             )
-        greeting_kind, greeting_content = None, None
-    else:
-        greeting_kind, greeting_content = await _speak(
-            greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
-        )
-        if not greeting_content or (greeting_kind != "play" and not language_code.lower().startswith("en")):
-            async with workspace_scoped_session(workspace_id) as write_db:
-                failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
-                if failed_session is not None:
-                    failed_session.status = "failed"
-                    failed_session.end_reason = "error"
-                    from app.modules.coins.service import deduct_call_coins
-                    await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                                "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.")
-    state = {
-        "workspace_id": str(workspace_id),
-        "call_session_id": str(call_session_id),
-        "closing_text": version.closing_text,
-        "language_code": language_code,
-        "language_profile": language_profile,
-        "business_identity": biz_name,
-        "customer_name": conversation_state["customer_name"],
-        "customer_phone": to_e164,
-        "service_name": conversation_state["service_name"],
-        "calling_reason": conversation_state["calling_reason"],
-        "policy": asdict(policy_snapshot),
-        # None for every agent still on the mock/default voice persona —
-        # SarvamTTS's own "priya" default covers that case, see _speak().
-        "tts_speaker": tts_speaker,
-        "tts_pace": tts_pace,
-        "greeted": False,
-        "reserved_seconds": reserved_seconds,
-        "recent_turns": [{"speaker": "agent", "text": greeting}],
-        "agent_turns": 1,
-        "next_sequence_index": 0,
-        # Pre-synthesized above — handle_voice_webhook uses this directly
-        # instead of calling _speak() again once the customer answers.
-        "greeting_cache_key": greeting_key,
-        "greeting_prepare_ms": int((time.monotonic() - prepare_at) * 1000) if greeting_key else None,
-        "greeting_kind": greeting_kind,
-        "greeting_content": greeting_content,
-    }
-    state["objective"] = version.primary_objective
+            if not greeting_content or (greeting_kind != "play" and not language_code.lower().startswith("en")):
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.",
+                )
+        state = {
+            "workspace_id": str(workspace_id),
+            "call_session_id": str(call_session_id),
+            "closing_text": version.closing_text,
+            "language_code": language_code,
+            "language_profile": language_profile,
+            "business_identity": biz_name,
+            "customer_name": conversation_state["customer_name"],
+            "customer_phone": to_e164,
+            "service_name": conversation_state["service_name"],
+            "calling_reason": conversation_state["calling_reason"],
+            "policy": asdict(policy_snapshot),
+            # None for every agent still on the mock/default voice persona —
+            # SarvamTTS's own "priya" default covers that case, see _speak().
+            "tts_speaker": tts_speaker,
+            "tts_pace": tts_pace,
+            "greeted": False,
+            "reserved_seconds": reserved_seconds,
+            "recent_turns": [{"speaker": "agent", "text": greeting}],
+            "agent_turns": 1,
+            "next_sequence_index": 0,
+            # Pre-synthesized above — handle_voice_webhook uses this directly
+            # instead of calling _speak() again once the customer answers.
+            "greeting_cache_key": greeting_key,
+            "greeting_prepare_ms": int((time.monotonic() - prepare_at) * 1000) if greeting_key else None,
+            "greeting_kind": greeting_kind,
+            "greeting_content": greeting_content,
+        }
+        state["objective"] = version.primary_objective
+    except Exception:
+        await _release_failed_start()
+        raise
+
     try:
         await redis.set(_redis_key(token), json.dumps(state), ex=REDIS_TTL_SECONDS)
+        redis_staged = True
         # Use the same Twilio transport that owns our signed callbacks and state.
         # A separate Dograh workflow cannot be assumed to use JKR's agent engine.
         async with workspace_scoped_session(workspace_id) as write_db:
@@ -559,14 +578,12 @@ async def start_live_test_call(
             time_limit=reserved_seconds,
         )
     except Exception as exc:
-        async with workspace_scoped_session(workspace_id) as write_db:
-            failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
-            if failed_session is not None and failed_session.status in {"queued", "dialing"}:
-                failed_session.status = "failed"
-                failed_session.end_reason = "error"
-                from app.modules.coins.service import deduct_call_coins
-                await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
-        await redis.delete(_redis_key(token))
+        match = re.search(r"Twilio error (\d+)", str(exc))
+        logger.warning(
+            "Twilio call creation failed call_id=%s error_type=%s twilio_code=%s",
+            call_session_id, type(exc).__name__, match.group(1) if match else None,
+        )
+        await _release_failed_start()
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Twilio call creation failed") from exc
     async with workspace_scoped_session(workspace_id) as write_db:
         dialing_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
@@ -842,12 +859,15 @@ async def _execute_tool_calls(
                     continue
             if execution.status == "succeeded":
                 result.state.setdefault("tool_results", {})[tool_call.tool_name] = execution.output
+                if tool_call.tool_name == "book_appointment":
+                    result.state.pop("booking_pending_tool_receipt", None)
             elif tool_call.tool_name in REAL_SIDE_EFFECT_TOOLS:
                 any_real_tool_failed = True
         except (ToolNotDefinedError, ToolNotEnabledError):
             if tool_call.tool_name in REAL_SIDE_EFFECT_TOOLS:
                 any_real_tool_failed = True
     if any_real_tool_failed and any(t.tool_name == "book_appointment" for t in result.tool_calls_requested):
+        result.state.pop("booking_pending_tool_receipt", None)
         result.state["objective_status"] = "needs_human"
         result.state["appointment_readiness"] = "APPOINTMENT_PENDING"
     return any_real_tool_failed
@@ -1024,7 +1044,7 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
             secret=settings.session_secret, call_session_id=call_session_id, workspace_id=workspace_id,
             twilio_call_sid=form.get("CallSid", ""), redis_state_token=token,
         )
-        ws_url = f"{settings.effective_media_stream_ws_base_url}/api/v1/live-call/ws/twilio/media/{session_token}"
+        ws_url = f"{settings.effective_media_stream_ws_base_url.rstrip('/')}/api/v1/live-call/ws/twilio/media/{session_token}"
         return build_media_stream_twiml(ws_url)
 
     async with workspace_scoped_session(workspace_id) as db:
