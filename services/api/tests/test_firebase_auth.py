@@ -88,6 +88,7 @@ def make_firebase_token(rsa_test_keys, project_id="test-jkr-project", **payload_
         "iss": f"https://securetoken.google.com/{project_id}",
         "aud": project_id,
         "auth_time": now,
+        "firebase": {"sign_in_provider": "google.com"},
         "sub": "firebase-uid-9988",
         "iat": now,
         "exp": now + 3600,
@@ -298,7 +299,7 @@ async def test_authenticate_with_google_superadmin_gate(memory_db: AsyncSession,
         assert admin_user.is_platform_super_admin is True
 
 
-@pytest.mark.parametrize("claims", [{"auth_time": int(time.time()) + 3600}, {"sub": ""}, {"email_verified": "true"}])
+@pytest.mark.parametrize("claims", [{"firebase": {}}, {"firebase": {"sign_in_provider": "password"}}, {"auth_time": int(time.time()) + 3600}, {"sub": ""}, {"email_verified": "true"}])
 async def test_invalid_firebase_claims_rejected(rsa_test_keys, claims):
     token = make_firebase_token(rsa_test_keys, **claims)
     with patch("app.modules.identity.firebase_auth._get_google_public_certs",

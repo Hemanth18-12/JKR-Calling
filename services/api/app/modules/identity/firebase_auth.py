@@ -146,7 +146,7 @@ async def verify_firebase_id_token(
     except jwt.InvalidAudienceError as exc:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token audience.") from exc
     except Exception as exc:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"Token verification failed: {exc}") from exc
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token verification failed. Please sign in again.") from exc
 
     auth_time = payload.get("auth_time")
     uid = payload.get("sub")
@@ -154,6 +154,9 @@ async def verify_firebase_id_token(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase authentication time.")
     if not isinstance(uid, str) or not uid or len(uid) > 128:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid Firebase user identity.")
+    firebase = payload.get("firebase")
+    if not isinstance(firebase, dict) or firebase.get("sign_in_provider") != "google.com":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in using your Google account.")
     # Validate email
     email_claim = payload.get("email")
     email = email_claim.strip().lower() if isinstance(email_claim, str) else ""

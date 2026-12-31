@@ -68,6 +68,7 @@ def create_token(rsa_keys, project_id="jkr-calling-d62f9", **overrides):
         "iss": f"https://securetoken.google.com/{project_id}",
         "aud": project_id,
         "auth_time": now,
+        "firebase": {"sign_in_provider": "google.com"},
         "sub": f"firebase-uid-{uuid.uuid4().hex[:12]}",
         "iat": now,
         "exp": now + 3600,
