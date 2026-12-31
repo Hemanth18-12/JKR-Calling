@@ -107,13 +107,18 @@ data class ScreenshotResult(
     val mimeType: String
 )
 
-private val indianLocale: Locale = Locale.forLanguageTag("en-IN")
+private fun formatIndianInteger(value: Int): String {
+    val digits = max(0, value).toString()
+    if (digits.length <= 3) return digits
+    val head = digits.dropLast(3)
+    val tail = digits.takeLast(3)
+    val groupedHead = head.reversed().chunked(2).joinToString(",").reversed()
+    return "$groupedHead,$tail"
+}
 
-fun formatCoins(count: Int): String =
-    NumberFormat.getIntegerInstance(indianLocale).format(max(0, count))
+fun formatCoins(count: Int): String = formatIndianInteger(count)
 
-fun formatInr(amount: Int): String =
-    "₹" + NumberFormat.getIntegerInstance(indianLocale).format(max(0, amount))
+fun formatInr(amount: Int): String = "₹" + formatIndianInteger(amount)
 
 fun formatTalkMinutes(totalCoins: Int): String {
     val safe = max(0, totalCoins)
