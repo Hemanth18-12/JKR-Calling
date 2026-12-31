@@ -130,7 +130,9 @@ def _resolve_tts_speaker(voice: VoicePersona | None, *, provider: str | None = N
     name. Only pass voice_id through when the persona was actually set up
     for Sarvam — see docs/REALTIME_VOICE_MIGRATION_AUDIT.md."""
     if voice is not None and voice.provider in (ProviderName.SARVAM_TTS, ProviderName.CARTESIA) and voice.voice_id:
-        expected = ProviderName.CARTESIA if provider == "cartesia" else ProviderName.SARVAM_TTS if provider == "sarvam" else voice.provider
+        expected = {"cartesia": ProviderName.CARTESIA, "sarvam": ProviderName.SARVAM_TTS}.get(provider)
+        if provider is None:
+            expected = voice.provider
         if voice.provider == expected:
             return voice.voice_id
     return None
@@ -220,26 +222,56 @@ async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, 
 
     provider = select_tts_provider(settings)
     key_data = (str(workspace_id), str(version_id), profile, language_code, provider,
-                settings.cartesia_model, settings.cartesia_voice_id, "bulbul:v3", speaker, pace, text)
+                settings.cartesia_model, settings.cartesia_voice_id, settings.sarvam_tts_model,
+                settings.inworld_tts_model, settings.inworld_tts_voice_id, settings.tts_provider_order,
+                speaker, pace, text)
     digest = hashlib.sha256(json.dumps(key_data).encode()).hexdigest()
     key = f"jkr:voice:greeting:v1:{digest}"
+    # Turning off reusable caching must never defer first synthesis until after answer.
+    if not settings.voice_greeting_cache_enabled:
+        key = f"jkr:voice:greeting:once:{uuid.uuid4().hex}"
     lock = key + ":loading"
     owner = uuid.uuid4().hex
-    try:
+
+    def validate(audio):
+        from app.modules.live_call.transport.audio_codec import wav_bytes_to_pcm16
+
+        pcm, _, _ = wav_bytes_to_pcm16(require_wav(audio))
+        if not any(pcm):
+            raise ValueError("Greeting contains only silence")
+
+    async def prepared():
         cached = await redis.get(key)
-        if cached:
-            require_wav(base64.b64decode(cached, validate=True))
+        if not cached:
+            return False
+        validate(base64.b64decode(cached, validate=True))
+        # Pin for answer handoff even on hits near expiry.
+        if not await redis.set(key, cached, xx=True, ex=3600):
+            raise RuntimeError("Greeting expired during preparation")
+        return True
+
+    try:
+        if await prepared():
             return key
         if not await redis.set(lock, owner, nx=True, ex=12):
-            # Let the other dial finish warming the cache. Never race it.
-            return key
+            # Contention is not a receipt. Wait only for the current synthesis owner.
+            async with asyncio.timeout(6.5):
+                while await redis.get(lock):
+                    if await prepared():
+                        return key
+                    await asyncio.sleep(0.05)
+                if await prepared():
+                    return key
+                raise RuntimeError("Concurrent greeting synthesis failed")
         try:
-            if not await redis.get(key):
+            if not await prepared():
                 audio = await synthesize_with_recovery(
                     text=text, language_code=language_code, settings=settings, speaker=speaker, pace=pace,
                 )
-                require_wav(audio)
-                await redis.set(key, base64.b64encode(audio).decode("ascii"), ex=3600)
+                validate(audio)
+                ttl = 3600 if settings.voice_greeting_cache_enabled else 300
+                if not await redis.set(key, base64.b64encode(audio).decode("ascii"), ex=ttl):
+                    raise RuntimeError("Greeting could not be stored")
             return key
         finally:
             with contextlib.suppress(Exception):
@@ -559,45 +591,41 @@ async def start_live_test_call(
         greeting_key = None
         prepare_at = time.monotonic()
         if settings.twilio_voice_transport == "media_stream":
-            if settings.voice_greeting_cache_enabled:
-                try:
-                    greeting_key = await _prepare_stream_greeting(
-                        redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
-                        language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace,
-                        settings=settings, raise_on_failure=True,
-                    )
-                except TTSAllRoutesFailedError as exc:
-                    release_reason = "provider_unavailable"
-                    raise HTTPException(
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                        "No phone call was placed. " + exc.user_message,
-                    ) from exc
-                except Exception as exc:
-                    release_reason = "provider_unavailable"
-                    raise HTTPException(
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                        "Voice greeting preparation failed; no phone call was placed. Check speech provider status in server logs.",
-                    ) from exc
-                if not greeting_key:
-                    release_reason = "provider_unavailable"
-                    raise HTTPException(
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                        "Voice greeting could not be prepared; no phone call was placed.",
-                    )
-            else:
-                route_names = configured_tts_route_names(settings)
-                circuits = tts_circuit_status(tuple(route_names)) if route_names else {}
-                if route_names and all(not circuits[n]["available"] for n in route_names):
-                    details = "; ".join(
-                        f"{n}: HTTP {circuits[n]['last_http_status'] or circuits[n]['last_category']} "
-                        f"(cooling down {circuits[n]['cooldown_seconds']}s)"
-                        for n in route_names
-                    )
-                    release_reason = "provider_unavailable"
-                    raise HTTPException(
-                        status.HTTP_503_SERVICE_UNAVAILABLE,
-                        f"Speech synthesis unavailable; no phone call was placed. {details}.",
-                    )
+            # Cached audio alone cannot carry the next turn when every route is cooling down.
+            route_names = configured_tts_route_names(settings, language_code)
+            if settings.effective_tts_mode == "streaming" and settings.tts_stream_failure_policy == "fail":
+                route_names = [name for name in route_names if name != "openai_tts"]
+            circuits = tts_circuit_status(tuple(route_names))
+            if route_names and all(not circuits[n]["available"] for n in route_names):
+                release_reason = "provider_unavailable"
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "No phone call was placed. All compatible speech providers are cooling down.",
+                )
+            try:
+                greeting_key = await _prepare_stream_greeting(
+                    redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
+                    language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace,
+                    settings=settings, raise_on_failure=True,
+                )
+            except TTSAllRoutesFailedError as exc:
+                release_reason = "provider_unavailable"
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "No phone call was placed. " + exc.user_message,
+                ) from exc
+            except Exception as exc:
+                release_reason = "provider_unavailable"
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "Voice greeting preparation failed; no phone call was placed. Check speech provider status in server logs.",
+                ) from exc
+            if not greeting_key:
+                release_reason = "provider_unavailable"
+                raise HTTPException(
+                    status.HTTP_503_SERVICE_UNAVAILABLE,
+                    "Voice greeting could not be prepared; no phone call was placed.",
+                )
             greeting_kind, greeting_content = None, None
         else:
             from app.live_providers.tts_recovery import synthesize_with_recovery
@@ -1146,6 +1174,10 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
         return build_media_stream_twiml(ws_url)
 
     async with workspace_scoped_session(workspace_id) as db:
+        session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id).with_for_update())
+        call_session = session_result.scalar_one_or_none()
+        if call_session is None or call_session.status not in {"queued", "dialing", "ringing", "in_progress"}:
+            return _twiml_hangup_only()
         greeting = state["recent_turns"][0]["text"]
         if state.get("greeted"):
             if state.get("greeting_content"):
@@ -1154,11 +1186,8 @@ async def handle_voice_webhook(*, token: str, form: dict[str, str], signature: s
                 )
             return _twiml_speak_and_record("say", greeting, action_url=recording_url)
         await _persist_turn(db, workspace_id=workspace_id, call_session_id=call_session_id, state=state, speaker="agent", text=greeting)
-        session_result = await db.execute(select(CallSession).where(CallSession.id == call_session_id))
-        call_session = session_result.scalar_one_or_none()
-        if call_session is not None:
-            call_session.status = "in_progress"
-            call_session.answered_at = datetime.now(UTC)
+        call_session.status = "in_progress"
+        call_session.answered_at = call_session.answered_at or datetime.now(UTC)
         state["greeted"] = True
         await redis.set(_redis_key(token), json.dumps(state), xx=True, ex=REDIS_TTL_SECONDS)
 

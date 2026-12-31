@@ -90,3 +90,15 @@ async def test_connect_failure_degrades_gracefully_leaves_session_none(monkeypat
 
     assert session.tts_streaming_session is None  # falls back to batch for the whole call, never raises
     assert session.pipeline_coordinator is None  # never created without a live TTS connection
+
+
+async def test_all_cooling_routes_do_not_reconnect(monkeypatch):
+    from app.live_providers.tts_recovery import record_tts_failure
+    from app.live_providers.speech_diagnostics import ProviderSpeechError
+
+    record_tts_failure("sarvam_tts", ProviderSpeechError("sarvam_tts", status_code=402))
+    attempts = []
+    monkeypatch.setattr("app.live_providers.sarvam_streaming_tts.SarvamStreamingTTS", lambda **kw: attempts.append(kw))
+    await _connect_streaming_tts(_session(), language_code="te-IN", tts_speaker=None, tts_pace=1.0,
+                                 settings=Settings(_env_file=None, sarvam_api_key="key", tts_provider_order="sarvam"))
+    assert not attempts

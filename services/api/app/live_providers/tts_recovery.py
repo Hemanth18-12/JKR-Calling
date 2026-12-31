@@ -5,7 +5,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
-from app.live_providers._speech_common import ordered_tts_providers, tts_key_present
+from app.live_providers._speech_common import ordered_tts_providers, supports_tts_language, tts_key_present
 from app.live_providers.cartesia_tts import CartesiaTTS, _fallback_synthesize_openai
 from app.live_providers.inworld_tts import InworldTTS
 from app.live_providers.sarvam_tts import SarvamTTS
@@ -118,10 +118,10 @@ async def try_speech_routes(
     raise TTSAllRoutesFailedError(failures)
 
 
-def configured_tts_route_names(settings) -> list[str]:
+def configured_tts_route_names(settings, language_code: str = "") -> list[str]:
     names: list[str] = []
     for name in ordered_tts_providers(settings):
-        if tts_key_present(settings, name):
+        if tts_key_present(settings, name) and supports_tts_language(name, language_code):
             names.append(f"{name}_tts")
     return names
 
@@ -133,14 +133,14 @@ async def synthesize_with_recovery(
     primary = next((p for p in order if tts_key_present(settings, p)), order[0])
     routes: list[tuple[str, Callable[[], Awaitable[bytes | None]]]] = []
     for name in order:
-        if not tts_key_present(settings, name):
+        if not tts_key_present(settings, name) or not supports_tts_language(name, language_code):
             continue
         if name == "cartesia":
             async def cartesia():
                 provider = CartesiaTTS(
                     api_key=settings.cartesia_api_key,
                     model=getattr(settings, "cartesia_model", "sonic-3.6"),
-                    speaker=speaker if primary == "cartesia" else None,
+                    speaker=(speaker if primary == "cartesia" else None) or getattr(settings, "cartesia_voice_id", None),
                     pace=pace,
                 )
                 return await provider.synthesize(text=text, language_code=language_code, allow_openai_fallback=False)

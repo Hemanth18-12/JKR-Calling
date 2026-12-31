@@ -13,7 +13,7 @@ from app.live_providers.speech_diagnostics import (
 )
 
 from app.live_providers._shared_http import get_shared_http_client
-from app.live_providers._speech_common import clean_text_for_tts, openai_speech_key, require_wav
+from app.live_providers._speech_common import clean_text_for_tts, openai_speech_key, require_wav, supports_tts_language
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,8 @@ class NotConfiguredError(RuntimeError):
 
 
 async def _fallback_synthesize_openai(*, text: str, language_code: str, raise_on_error: bool = False) -> bytes | None:
+    if not supports_tts_language("openai", language_code):
+        return None
     openai_api_key = openai_speech_key()
     if not openai_api_key:
         return None

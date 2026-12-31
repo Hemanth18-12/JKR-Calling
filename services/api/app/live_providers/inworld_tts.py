@@ -100,6 +100,7 @@ class InworldTTS:
         payload: dict[str, object] = {
             "text": cleaned_text,
             "voiceId": self._voice_id,
+            "language": _map_language_code(language_code),
             "modelId": self._model,
             "audioConfig": {
                 "audioEncoding": "LINEAR16",

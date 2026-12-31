@@ -15,6 +15,7 @@ from app.live_providers._speech_common import (
     ordered_llm_providers,
     ordered_stt_providers,
     ordered_tts_providers,
+    supports_tts_language,
     tts_key_present,
 )
 from app.live_providers.inworld_stt import supports_language as inworld_stt_supports_language
@@ -62,13 +63,13 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
     sarvam = _present(settings.sarvam_api_key) or _present(settings.sarvam_tts_api_key)
     groq_stt = settings.groq_stt_fallback_enabled and _present(settings.groq_api_key)
     groq_llm = settings.groq_streaming_llm_enabled and _present(settings.groq_api_key)
-    cartesia = _present(settings.cartesia_api_key)
     inworld_key = _present(getattr(settings, "inworld_api_key", ""))
     inworld_stt = inworld_key and bool(getattr(settings, "inworld_stt_enabled", False))
     inworld_llm = inworld_key and bool(getattr(settings, "inworld_llm_enabled", False))
     openai = _present(settings.openai_api_key)
 
-    tts_routes = [route for route in ordered_tts_providers(settings) if tts_key_present(settings, route)]
+    tts_routes = [route for route in ordered_tts_providers(settings)
+                  if tts_key_present(settings, route) and supports_tts_language(route, language_code)]
 
     speech_blockers: list[str] = []
     call_blockers: list[str] = []
@@ -103,6 +104,8 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
     if not stt_routes and not speech_blockers:
         speech_blockers.append("No speech recognition route: configure SARVAM_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY.")
 
+    if openai and not supports_tts_language("openai", language_code):
+        warnings.append("OpenAI TTS skipped because Telugu is not a documented synthesis language.")
     if not tts_routes:
         if settings.twilio_voice_transport == "record" and (
             language_code.lower().startswith("en") or settings.twilio_say_fallback_enabled
@@ -112,8 +115,11 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
             speech_blockers.append("No speech synthesis route: configure SARVAM_TTS_API_KEY, SARVAM_API_KEY, CARTESIA_API_KEY, INWORLD_API_KEY, or OPENAI_API_KEY.")
     elif settings.twilio_say_fallback_enabled and settings.twilio_voice_transport == "record":
         warnings.append("TWILIO_SAY_FALLBACK_ENABLED is on; Record mode may use Twilio Say if external TTS fails.")
-    if settings.effective_tts_mode == "streaming" and not (sarvam or cartesia or inworld_key) and openai:
-        warnings.append("No native streaming TTS credential; batch OpenAI TTS is the available route.")
+    if settings.effective_tts_mode == "streaming" and tts_routes == ["openai"]:
+        if settings.tts_stream_failure_policy == "fail":
+            speech_blockers.append("Streaming TTS is required but only batch OpenAI TTS is configured.")
+        else:
+            warnings.append("No native streaming TTS credential; batch OpenAI TTS is the available route.")
 
     has_any_llm = any(
         (p == "openai" and openai) or (p == "groq" and groq_llm) or (p == "inworld" and inworld_llm)

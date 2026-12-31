@@ -451,10 +451,10 @@ class TTSStreamingSession:
             elif isinstance(event, TTSGenerationCompleted):
                 self._resolve(event.response_id, failed=False)
             elif isinstance(event, TTSStreamFailed):
-                if event.failure_class.value in ("auth_error", "payment_required"):
+                if event.failure_class.value in ("auth_error", "payment_required", "rate_limit"):
                     from app.live_providers.speech_diagnostics import ProviderSpeechError
                     from app.live_providers.tts_recovery import record_tts_failure
-                    status_code = 402 if event.failure_class.value == "payment_required" else 401
+                    status_code = {"payment_required": 402, "auth_error": 401, "rate_limit": 429}[event.failure_class.value]
                     cls_name = type(self._provider).__name__.lower()
                     route_name = (
                         "sarvam_tts" if "sarvam" in cls_name
@@ -466,8 +466,13 @@ class TTSStreamingSession:
                         route_name,
                         ProviderSpeechError(route_name, status_code=status_code),
                     )
-                if event.response_id is not None:
-                    self._resolve(event.response_id, failed=True, message=f"{event.failure_class.value}: {event.message}")
+                response_id = event.response_id or self._active_response_id
+                if response_id is not None:
+                    self._resolve(response_id, failed=True, message=event.failure_class.value)
+                if event.failure_class.value in ("auth_error", "payment_required", "rate_limit"):
+                    # Never reconnect to a route just placed in cooldown.
+                    self._consumer_alive = False
+                    return
             elif isinstance(event, TTSStreamCancelled):
                 self._resolve(event.response_id, failed=False)
 
@@ -497,7 +502,7 @@ class TTSStreamingSession:
                 except Exception as exc:
                     log_event("tts_connection_read_failed", call_session_id=self._media_session.call_session_id,
                               error_type=type(exc).__name__)
-                if self._closed:
+                if self._closed or not self._consumer_alive:
                     return
                 if self._active_response_id is not None:
                     response_id = self._active_response_id

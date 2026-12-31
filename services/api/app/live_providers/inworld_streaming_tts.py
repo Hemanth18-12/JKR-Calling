@@ -168,6 +168,7 @@ class InworldStreamingTTS:
                     "contextId": response_id,
                     "create": {
                         "voiceId": self._get_voice_id(),
+                        "language": self._get_language().split("-")[0].lower(),
                         "modelId": self._model,
                         "audioConfig": audio_config,
                     },
@@ -219,7 +220,7 @@ class InworldStreamingTTS:
                     json.dumps(
                         {
                             "contextId": response_id,
-                            "close_context": {},
+                            "cancel_context": {},
                         }
                     )
                 )
@@ -247,6 +248,10 @@ class InworldStreamingTTS:
                 continue
             for event in self._parse_event(msg):
                 yield event
+                if isinstance(event, TTSGenerationCompleted) and event.response_id in self._created_contexts:
+                    self._created_contexts.discard(event.response_id)
+                    if "flushCompleted" in (msg.get("result") or msg):
+                        await self._ws.send(json.dumps({"contextId": event.response_id, "close_context": {}}))
 
     def _parse_event(self, msg: dict) -> list[TTSStreamEvent]:
         result = msg.get("result") if isinstance(msg.get("result"), dict) else msg
@@ -272,7 +277,14 @@ class InworldStreamingTTS:
             return []
 
         status = result.get("status")
-        if status == "CONTEXT_CLOSED" or result.get("contextClosed"):
+        if isinstance(status, dict) and status.get("code") not in (None, 0, "0", "OK"):
+            message = str(status.get("message", "Inworld context failed"))
+            return [TTSStreamFailed(
+                response_id=response_id, failure_class=_classify_error(message, status_code=status.get("code")),
+                message=message,
+            )]
+        # Inworld may send an empty protobuf object as the completion signal.
+        if status == "CONTEXT_CLOSED" or result.get("contextClosed") not in (None, False):
             if response_id is None:
                 return []
             if response_id in self._cancelled_response_ids:
@@ -302,7 +314,7 @@ class InworldStreamingTTS:
                         )
                     )
 
-        if result.get("flushCompleted") or status == "FLUSH_COMPLETED":
+        if result.get("flushCompleted") not in (None, False) or status == "FLUSH_COMPLETED":
             if response_id is not None:
                 if response_id in self._cancelled_response_ids:
                     events.append(TTSStreamCancelled(response_id=response_id))

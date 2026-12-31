@@ -206,3 +206,15 @@ def test_speech_circuit_snapshot_tracks_timestamps():
     snap2 = c.snapshot()
     assert snap2["state"] == "closed"
     assert snap2["last_success_at"] is not None
+
+
+async def test_inworld_interruption_discards_buffer_and_empty_completion_object():
+    client = InworldStreamingTTS(api_key="fixture")
+    client._ws = AsyncMock()
+    client._created_contexts.add("r1")
+    await client.cancel("r1")
+    assert json.loads(client._ws.send.await_args.args[0]) == {"contextId": "r1", "cancel_context": {}}
+    result = client._parse_event({"result": {"contextId": "r2", "flushCompleted": {}}})
+    assert isinstance(result[0], TTSGenerationCompleted)
+    failure = client._parse_event({"result": {"contextId": "r3", "status": {"code": 429, "message": "limit"}}})
+    assert failure[0].failure_class is TTSFailureClass.RATE_LIMIT

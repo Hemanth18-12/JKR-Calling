@@ -92,6 +92,12 @@ async def test_tts_multilingual_cleanup_and_audio_validation(monkeypatch, provid
 
     monkeypatch.setattr(provider, "get_shared_http_client", Client)
     cls = sarvam_tts.SarvamTTS if provider is sarvam_tts else cartesia_tts.CartesiaTTS
+    if language == "te-IN":
+        with pytest.raises(RuntimeError, match="fallback failed"):
+            await cls(api_key="test").synthesize(text=" AI assistant ", language_code=language)
+        assert len(calls) == 1  # no unsupported OpenAI TTS request
+        assert calls[0].get("text", calls[0].get("transcript")) == expected
+        return
     assert await cls(api_key="test").synthesize(text=" AI assistant ", language_code=language) == pcm_to_wav(PCM)
     assert calls[0].get("text", calls[0].get("transcript")) == expected
     assert calls[1]["input"] == expected

@@ -108,7 +108,8 @@ def _mock_scalar_result(value):
 # Clear actionable 503, NO outbound dial, NO stranded wallet reservation.
 # =====================================================================
 @pytest.mark.asyncio
-async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet():
+@pytest.mark.parametrize("lang", ["te-en-IN", "hi-en-IN"])
+async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet(lang):
     reset_tts_circuits()
     settings = _live_settings()
     redis = _FakeRedis()
@@ -123,7 +124,7 @@ async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet():
         name="Aaha Dental",
         business_identity="Aaha Dental Care",
         description="Dental checkups",
-        primary_language="te-en-IN",
+        primary_language=lang,
     )
     version = SimpleNamespace(
         id=version_id,
@@ -210,7 +211,11 @@ async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet():
     assert "No phone call was placed" in msg
     assert "sarvam_tts: HTTP 402" in msg
     assert "cartesia_tts: HTTP 402" in msg
-    assert "openai_tts: HTTP 429" in msg
+    if lang == "hi-en-IN":
+        assert "openai_tts: HTTP 429" in msg
+    else:
+        assert "openai_tts" not in msg
+        openai_mock.assert_not_awaited()
     # MUST NOT dial Twilio
     twilio_dial.assert_not_awaited()
     # MUST release wallet reservation cleanly with 0s deducted
@@ -225,8 +230,11 @@ async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet():
     assert status_snap["sarvam_tts"]["last_http_status"] == 402
     assert status_snap["cartesia_tts"]["available"] is False
     assert status_snap["cartesia_tts"]["last_http_status"] == 402
-    assert status_snap["openai_tts"]["available"] is False
-    assert status_snap["openai_tts"]["last_http_status"] == 429
+    if lang == "hi-en-IN":
+        assert status_snap["openai_tts"]["available"] is False
+        assert status_snap["openai_tts"]["last_http_status"] == 429
+    else:
+        assert status_snap["openai_tts"]["last_http_status"] is None
 
     # Calling synthesize_with_recovery again during cooldown makes ZERO additional HTTP calls
     with (
@@ -235,10 +243,10 @@ async def test_a_all_tts_402_402_429_blocks_dial_and_releases_wallet():
         patch("app.live_providers.tts_recovery._fallback_synthesize_openai", openai_mock),
     ):
         with pytest.raises(TTSAllRoutesFailedError):
-            await synthesize_with_recovery(text="Hello", language_code="en-IN", settings=settings)
+            await synthesize_with_recovery(text="Hello", language_code=lang, settings=settings)
     assert sarvam_mock.await_count == 1
     assert cartesia_mock.await_count == 1
-    assert openai_mock.await_count == 1
+    assert openai_mock.await_count == (1 if lang == "hi-en-IN" else 0)
 
 
 # =====================================================================
@@ -519,3 +527,65 @@ def test_provider_error_classification_helpers():
     assert err_429.category == "rate_limited"
     assert err_429.retryable is True
     assert err_429.retry_after_seconds == 60
+
+
+async def test_failed_greeting_owner_never_authorizes_concurrent_dial():
+    from app.modules.live_call.service import _prepare_stream_greeting
+
+    redis = _FakeRedis()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fail(**_):
+        started.set()
+        await release.wait()
+        raise RuntimeError("No audio")
+
+    kwargs = dict(workspace_id=uuid.uuid4(), version_id=uuid.uuid4(), profile="te-IN", language_code="te-IN",
+                  text="Hello", speaker=None, pace=1.0, settings=_live_settings())
+    with patch("app.live_providers.tts_recovery.synthesize_with_recovery", side_effect=fail) as synth:
+        owner = asyncio.create_task(_prepare_stream_greeting(redis, **kwargs))
+        await asyncio.wait_for(started.wait(), 1)
+        waiter = asyncio.create_task(_prepare_stream_greeting(redis, **kwargs))
+        await asyncio.sleep(0)
+        release.set()
+        assert await asyncio.gather(owner, waiter) == [None, None]
+        synth.assert_awaited_once()
+
+
+async def test_uncached_greeting_still_requires_per_call_audio_and_rejects_silence():
+    from app.modules.live_call.service import _prepare_stream_greeting
+
+    redis = _FakeRedis()
+    kwargs = dict(workspace_id=uuid.uuid4(), version_id=uuid.uuid4(), profile="te-IN", language_code="te-IN",
+                  text="Hello", speaker=None, pace=1.0, settings=_live_settings(voice_greeting_cache_enabled=False))
+    audio = _valid_wav()
+    silence = audio[:44] + bytes(len(audio) - 44)
+    with patch("app.live_providers.tts_recovery.synthesize_with_recovery", side_effect=[silence, audio, audio]):
+        assert await _prepare_stream_greeting(redis, **kwargs) is None
+        first = await _prepare_stream_greeting(redis, **kwargs)
+        second = await _prepare_stream_greeting(redis, **kwargs)
+        assert first != second and await redis.get(first) and await redis.get(second)
+
+
+async def test_record_answer_after_abandonment_cannot_reopen_session():
+    import json
+    from app.modules.live_call import service
+
+    row = SimpleNamespace(status="abandoned")
+    db = AsyncMock()
+    db.execute.return_value = _mock_scalar_result(row)
+
+    @asynccontextmanager
+    async def scope(_):
+        yield db
+
+    redis = _FakeRedis()
+    await redis.set(service._redis_key("test"), json.dumps({
+        "call_session_id": str(uuid.uuid4()), "workspace_id": str(uuid.uuid4()), "greeted": True,
+    }))
+    with patch.object(service, "workspace_scoped_session", scope), patch.object(service, "validate_twilio_signature", return_value=True):
+        xml = await service.handle_voice_webhook(token="test", form={}, signature="test",
+                                                 settings=_live_settings(twilio_voice_transport="record"), redis=redis)
+    assert "<Hangup" in xml and "<Record" not in xml
+    assert row.status == "abandoned"
