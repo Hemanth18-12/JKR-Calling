@@ -234,6 +234,10 @@ class Settings(BaseSettings):
     # the whole utterance is synthesized. Only meaningful under
     # TWILIO_VOICE_TRANSPORT=media_stream — see effective_tts_mode.
     tts_mode: str = "batch"  # "batch" | "streaming"
+    # Explicit opt-in emergency fallback: allows Record mode to speak via
+    # Twilio <Say> (Google.te-IN-Standard-B / Polly.Aditi) when external TTS
+    # providers fail. Off by default so broken providers fail closed pre-dial.
+    twilio_say_fallback_enabled: bool = False
     # What to do when the streaming TTS connection fails mid-response —
     # "batch_fallback" (default) falls back to a single batch REST
     # synthesize() call on the same text IF no audio was sent yet for that

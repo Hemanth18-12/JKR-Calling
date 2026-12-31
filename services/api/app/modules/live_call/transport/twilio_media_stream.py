@@ -237,8 +237,15 @@ async def _connect_streaming_tts(
             context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
         ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
     except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
+        from app.live_providers.tts_recovery import record_tts_failure
+        tts_name = "cartesia_tts" if select_tts_provider(settings) == "cartesia" else "sarvam_tts"
+        err = record_tts_failure(tts_name, exc)
         session.record_timing("tts_connect_failed", (time.perf_counter() - t0) * 1000)
-        log_event("tts_stream_connect_failed", call_session_id=session.call_session_id, error_type=type(exc).__name__)
+        log_event(
+            "tts_stream_connect_failed", call_session_id=session.call_session_id,
+            error_type=type(exc).__name__, provider=tts_name,
+            http_status=err.status_code, category=err.category,
+        )
         if tts_session is not None:
             try:
                 await asyncio.wait_for(tts_session.close(), timeout=1.0)
@@ -360,7 +367,11 @@ async def _processing_loop(
             speaker=tts_speaker, pace=tts_pace, response_handle=feed.handle, callback_fired=feed.callback_fired(),
         )
         if spoken.fatal_failure:
+            from app.modules.live_call.service import announce_call_failure_and_hangup
             log_event("media_stream_failed", call_session_id=call_session_id, reason="greeting_tts_failed")
+            await announce_call_failure_and_hangup(
+                settings=settings, call_sid=session.twilio_call_sid, language_code=language_code,
+            )
             session.close(failed=True)
             return
     session.greeting_ready.set()
@@ -470,7 +481,13 @@ async def _run_batch_turn_loop(
                         speaker=tts_speaker, pace=redis_state.get("tts_pace", 1.0), response_handle=feed.handle, callback_fired=feed.callback_fired(),
                     )
                     if spoken.fatal_failure:
+                        from app.modules.live_call.service import announce_call_failure_and_hangup
                         log_event("media_stream_failed", call_session_id=call_session_id, reason="reply_tts_failed")
+                        await announce_call_failure_and_hangup(
+                            settings=settings,
+                            call_sid=session.twilio_call_sid,
+                            language_code=redis_state.get("language_code", language_code),
+                        )
                         session.close(failed=True)
                         return
                 if turn_result.force_close:

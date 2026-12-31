@@ -56,6 +56,23 @@ class TwilioClient:
                 response.raise_for_status()
         return response.json()["sid"]
 
+    async def update_call_twiml(self, *, call_sid: str, twiml: str, timeout: float = 4.0) -> None:
+        """Replace an active call's TwiML (e.g. graceful audible apology on fatal TTS failure)."""
+        if not call_sid or not call_sid.startswith("CA"):
+            raise ValueError("Invalid Twilio CallSid")
+        async with httpx.AsyncClient(timeout=timeout, auth=(self._account_sid, self._auth_token)) as client:
+            response = await client.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{self._account_sid}/Calls/{call_sid}.json",
+                data={"Twiml": twiml},
+            )
+        if response.is_error:
+            try:
+                err_data = response.json()
+                code = err_data.get("code", response.status_code)
+            except ValueError:
+                code = response.status_code
+            raise RuntimeError(f"Twilio call update error {code}")
+
 
 def _recording_audio_url(*, account_sid: str, recording_url: str) -> str:
     """Only send Twilio credentials to the expected recording resource."""

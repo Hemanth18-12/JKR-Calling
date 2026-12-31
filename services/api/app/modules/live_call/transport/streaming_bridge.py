@@ -733,8 +733,14 @@ async def _commit_turn_to_engine(
             if turn_state.in_grace_period:
                 pass  # already closing; a failed TTS on a reaffirm isn't fatal — just end the call below via grace expiry next tick
             else:
+                from app.modules.live_call.service import announce_call_failure_and_hangup
                 log_event("media_stream_failed", call_session_id=call_session_id, reason="reply_tts_failed")
                 session.record_timing("reply_failed", (time.monotonic() - started) * 1000, turn=committed.turn_id)
+                await announce_call_failure_and_hangup(
+                    settings=settings,
+                    call_sid=session.twilio_call_sid,
+                    language_code=redis_state.get("language_code", language_code),
+                )
                 session.close(failed=True)
                 return _CALL_ENDED
         else:

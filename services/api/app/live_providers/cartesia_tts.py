@@ -10,7 +10,11 @@ from __future__ import annotations
 import logging
 import os
 
-from app.live_providers.speech_diagnostics import log_provider_failure, pcm_to_wav
+from app.live_providers.speech_diagnostics import (
+    log_provider_failure,
+    pcm_to_wav,
+    provider_error_from_exception,
+)
 
 from app.live_providers._shared_http import get_shared_http_client
 from app.live_providers._speech_common import clean_text_for_tts, openai_speech_key, require_wav
@@ -38,7 +42,7 @@ def _map_language_code(code: str) -> str:
     return clean.split("-")[0]
 
 
-async def _fallback_synthesize_openai(*, text: str, language_code: str) -> bytes | None:
+async def _fallback_synthesize_openai(*, text: str, language_code: str, raise_on_error: bool = False) -> bytes | None:
     openai_api_key = openai_speech_key()
     if not openai_api_key:
         return None
@@ -57,6 +61,8 @@ async def _fallback_synthesize_openai(*, text: str, language_code: str) -> bytes
         return audio
     except Exception as exc:
         log_provider_failure(logger, "openai_tts", exc)
+        if raise_on_error:
+            raise provider_error_from_exception("openai_tts", exc) from exc
         return None
 
 
@@ -88,6 +94,7 @@ class CartesiaTTS:
         """Returns raw WAV bytes for the given text. Falls back to OpenAI TTS-HD
         if Cartesia is unavailable or encounters an error."""
         cleaned_text = clean_text_for_tts(text, language_code)
+        last_error: Exception | None = None
         if self._api_key:
             lang = _map_language_code(language_code)
             headers = {
@@ -130,11 +137,12 @@ class CartesiaTTS:
                 return audio
             except Exception as exc:
                 log_provider_failure(logger, "cartesia_tts", exc)
+                last_error = provider_error_from_exception("cartesia_tts", exc)
 
         if not allow_openai_fallback:
-            raise RuntimeError("Cartesia primary synthesis failed")
+            raise last_error or RuntimeError("Cartesia primary synthesis failed")
         fallback = await _fallback_synthesize_openai(text=text, language_code=language_code)
         if fallback is not None:
             return fallback
 
-        raise RuntimeError("Both Cartesia TTS and OpenAI TTS fallback failed to synthesize speech")
+        raise last_error or RuntimeError("Both Cartesia TTS and OpenAI TTS fallback failed to synthesize speech")

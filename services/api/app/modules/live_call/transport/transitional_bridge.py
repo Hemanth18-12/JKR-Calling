@@ -140,7 +140,11 @@ async def synthesize_for_stream(
             return None
         return pcm16_bytes, sample_rate
     except Exception as exc:
-        log_event("media_batch_tts_failed", error_type=type(exc).__name__)
+        from app.live_providers.speech_diagnostics import TTSAllRoutesFailedError
+        if isinstance(exc, TTSAllRoutesFailedError):
+            log_event("media_batch_tts_failed", error_type=type(exc).__name__, summary=exc.user_message)
+        else:
+            log_event("media_batch_tts_failed", error_type=type(exc).__name__)
         return None
 
 

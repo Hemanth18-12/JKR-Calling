@@ -332,7 +332,11 @@ async def run_post_call_pipeline(db: AsyncSession, *, workspace_id: uuid.UUID, c
             storage_rec_key = await asyncio.to_thread(upload_call_recording, workspace_id, call_id, audio_wav, format="wav")
         await asyncio.to_thread(upload_call_transcript, workspace_id, call_id, transcript_payload)
     except Exception as exc:
-        logger.warning("Optional object-storage persistence failed (%s)", type(exc).__name__)
+        from jkr_db.storage import ObjectStorageNotConfiguredError
+        if isinstance(exc, ObjectStorageNotConfiguredError):
+            logger.info("Optional object-storage persistence skipped: S3_ENDPOINT_URL is not configured")
+        else:
+            logger.warning("Optional object-storage persistence failed (%s)", type(exc).__name__)
 
     existing_transcript = await db.execute(select(CallTranscript).where(CallTranscript.call_session_id == call_id))
     if existing_transcript.scalar_one_or_none() is None:
