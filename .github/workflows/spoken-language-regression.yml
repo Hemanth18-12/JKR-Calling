@@ -26,6 +26,7 @@ jobs:
           packages/conversation/tests/test_mixed_spoken_language.py
           packages/conversation/tests/test_language.py
           packages/conversation/tests/test_sales_flow.py
+          packages/conversation/tests/test_business_answers.py
           packages/conversation/tests/test_live_appointment_confirmation.py
           packages/conversation/tests/test_prompt_builder.py
           packages/conversation/tests/test_formatter.py

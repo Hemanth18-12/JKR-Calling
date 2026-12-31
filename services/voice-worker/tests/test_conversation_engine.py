@@ -216,13 +216,19 @@ async def test_business_preview_does_not_consume_trial_or_paid_credit(workspace_
         agent = await db.get(Agent, agent_id)
         agent.business_identity = "Fictional Fabric Store"
         version = await db.get(AgentVersion, agent.published_version_id)
-        version.escalation_policy = {"business_profile": {"prices": "Cotton sample pack"}}
+        version.escalation_policy = {"business_profile": {"prices": "Cotton sample pack", "services": "Tailored jackets"}}
         db.add(CoinWallet(workspace_id=workspace_id, balance_coins=300, trial_seconds_remaining=120))
         await db.flush()
         created = await conversation_engine.start_session(db, workspace_id=workspace_id, agent_id=agent_id)
         call_id = created["call_id"]
         assert agent.business_identity in created["greeting"]
         assert "Dental" not in created["greeting"]
+    await asyncio.sleep(0.05)
+    async with workspace_scoped_session(workspace_id) as db:
+        opening = await conversation_engine.submit_user_turn(
+            db, workspace_id=workspace_id, call_id=call_id, text="Yes, you can talk now."
+        )
+        assert "Tailored jackets" in opening.agent_turn.text
     await asyncio.sleep(0.05)
     async with workspace_scoped_session(workspace_id) as db:
         reply = await conversation_engine.submit_user_turn(db, workspace_id=workspace_id, call_id=call_id, text="Prices?")

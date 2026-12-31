@@ -302,11 +302,21 @@ async def process_turn(
         or (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
         or (new_state.get("pending_appointment_slot") and answer in _BOOKING_YES)
     )
-    from jkr_conversation.sales_flow import YES, NO
+    from jkr_conversation.sales_flow import YES, NO, SALES_OBJECTIVES
 
-    permission_given = (live and new_state.get("sales_stage") == "permission" and
-            answer in {"yes, you can talk now", "yes you can talk now", "you can talk now",
-                       "yes, go ahead", "go ahead", "మాట్లాడండి", "हाँ बोलिए"})
+    # The text preview uses a simulated session, with no live sales state.
+    # Recognize its opening without enabling live tools or changing billing.
+    preview_opening = (
+        new_state.get("is_mock") and sequence_index == 1
+        and new_state.get("objective") in SALES_OBJECTIVES and new_state.get("business_profile")
+    )
+    permission_given = (
+        (preview_opening or (live and new_state.get("sales_stage") == "permission"))
+        and answer in {
+            "yes", "sure", "okay", "ok", "yes please", "yes, you can talk now", "yes you can talk now",
+            "you can talk now", "yes, go ahead", "go ahead", "మాట్లాడండి", "అవును", "हाँ बोलिए", "हाँ",
+        }
+    )
     sales_response = (
         live
         and not new_state.get("pending_confirmation")
@@ -317,10 +327,12 @@ async def process_turn(
                        or policy.detect_human_handoff(answer))
     callback = (live or new_state.get("is_mock")) and not safety and policy.requests_callback(customer_utterance)
     business_answer = None
-    if not (callback or safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
+    if preview_opening and permission_given and (intro := business_answers.overview(new_state, now)):
+        business_answer = business_answers.BusinessAnswer("services", intro, "overview")
+    elif not (callback or safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
         business_answer = business_answers.answer_question(new_state, customer_utterance, now)
     if business_answer:
-        extraction = ExtractionResult(turn_intent="question", detected_question=True, is_mock=False, turn_path="fast_path")
+        extraction = ExtractionResult(turn_intent="question", detected_question=True, is_mock=bool(new_state.get("is_mock")), turn_path="fast_path")
         fast_path_hit = True
     elif callback or safety or sales_response or booking_request or no_more or finish or goodbye or slot_response:
         # Safety flags are applied by the unconditional policy backstop below.
