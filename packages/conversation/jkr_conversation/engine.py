@@ -17,7 +17,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from jkr_db.models.calls import TranscriptCorrectionEvent
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -264,18 +264,26 @@ async def process_turn(
     # defaults to "legacy", under which fast_router is never even imported-
     # from at runtime here, so behavior is byte-identical to before this phase.
     t0 = time.perf_counter()
-    from jkr_conversation.appointment_confirmation import _MERIDIEM_REPLIES, _YES as _BOOKING_YES, explicit_slot_reply, requests_appointment
+    from jkr_conversation.appointment_confirmation import (
+        _MERIDIEM_REPLIES, _YES as _BOOKING_YES, _NO as _BOOKING_NO,
+        booking_answer, booking_detail, explicit_slot_reply, requests_appointment,
+    )
+
+    from jkr_conversation.sales_flow import YES, NO, SALES_OBJECTIVES
 
     live = new_state.get("live_real_call")
-    answer = customer_utterance.strip().casefold().rstrip(".!।… ")
+    answer = booking_answer(customer_utterance)
     closing_check = live and new_state.pop("asked_to_finish", False)
-    booking_request = live and (requests_appointment(customer_utterance) or (
+    pending_slot = new_state.get("pending_appointment_slot")
+    accepting_slot = pending_slot and answer in _BOOKING_YES
+    booking_request = live and not accepting_slot and (requests_appointment(customer_utterance) or (
         closing_check and answer in {
             "yes", "yes please", "sure", "ok", "okay", "avunu", "avunandi",
             "అవును", "అవునండి", "హా", "హాం", "సరే", "हाँ", "हां", "हाँ जी", "ठीक है",
         }
     ))
     no_more = live and answer in {
+        "okay, enough", "okay enough", "ok enough", "ok, enough", "enough",
         "no, nothing", "no nothing", "nothing", "nothing else", "nothing else thanks",
         "that's all", "that is all", "no that's all",
         "ఏం లేదు", "ఇంకేం లేదు", "అంతే", "అంతే అండి", "कुछ नहीं", "और कुछ नहीं", "बस", "बस इतना ही",
@@ -285,6 +293,7 @@ async def process_turn(
         "ledu", "vaddu", "లేదు", "లేదండి", "వద్దు", "వద్దండి", "నహి", "नहीं", "नही", "नहीं चाहिए",
     })
     goodbye = live and answer in {
+        "end the call", "please end the call", "hang up", "stop calling", "stop",
         "goodbye", "bye", "good bye", "bye bye", "ok bye", "okay bye", "thanks bye", "thank you bye",
         "వీడ్కోలు", "ఉంటాను", "సరే ఉంటాను", "బై", "బాయ్", "బాయ్ అండి", "సెలవు",
         "अलविदा", "बाय", "अच्छा बाय", "धन्यवाद नमस्ते",
@@ -293,16 +302,15 @@ async def process_turn(
     after_address = new_state.pop("asked_slot_after_address", False)
     if booking_context and after_address and explicit_slot_reply(answer):
         booking_request = True
-    # Corrections only apply to a proposed slot, never to a committed visit.
-    correcting_time = new_state.get("pending_appointment_slot") and re.fullmatch(
-        r"(?:change|move) (?:that|the|my) appointment to \d{1,2}(?::\d{2})? ?(?:am|pm)", answer
-    )
+    scheduling = booking_context and (new_state.get("sales_stage") == "booking" or pending_slot)
+    acknowledgment = answer in _BOOKING_YES or answer in {"yes got the call", "yes, got the call", "yes i got the call"}
+    if scheduling and answer in NO:
+        goodbye = True
     slot_response = booking_context and (
-        correcting_time or explicit_slot_reply(answer)
+        explicit_slot_reply(answer)
         or (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
-        or (new_state.get("pending_appointment_slot") and answer in _BOOKING_YES)
+        or (scheduling and (booking_detail(answer) or acknowledgment or answer in _BOOKING_NO))
     )
-    from jkr_conversation.sales_flow import YES, NO, SALES_OBJECTIVES
 
     # The text preview uses a simulated session, with no live sales state.
     # Recognize its opening without enabling live tools or changing billing.
@@ -377,9 +385,10 @@ async def process_turn(
             for key in ("objective", "known_fields", "field_confidence", "awaiting_field", "field_ask_counts",
                         "pending_confirmation", "uncertain_fields", "appointment_readiness", "objective_status"):
                 new_state[key] = booking[key]
-            new_state["sales_stage"] = "booking"
             service = new_state.get("product_label") or new_state.get("service_name")
             new_state["known_fields"]["reason_for_visit"] = service or "Consultation"
+        new_state["sales_stage"] = "booking"
+        new_state["product_interest"] = "interested"
         new_state.pop("pending_appointment_slot", None)
         new_state.pop("pending_slot_iso", None)
         new_state.pop("reopened_from_closing", None)
@@ -528,7 +537,7 @@ async def process_turn(
             new_state["asked_to_finish"] = True
             decision = PlannerDecision(action="ASK_FIELD", reason="check_before_closing")
         else:
-            decision = guard_sales(decision, state=new_state, extraction=extraction, utterance="yes" if permission_given else customer_utterance)
+            decision = guard_sales(decision, state=new_state, extraction=extraction, utterance="yes" if permission_given else answer)
         if decision.reason == "sales_date":
             known_fields = dict(new_state["known_fields"])
             field_confidence = dict(new_state["field_confidence"])
@@ -551,14 +560,39 @@ async def process_turn(
                     new_state.pop("pending_slot_iso", None)
                     new_state.pop("pending_appointment_slot", None)
                     known_fields.pop("preferred_time", None)
+                    field_confidence.pop("preferred_time", None)
                     if "preferred_time" not in new_state["missing_fields"]:
                         new_state["missing_fields"].append("preferred_time")
                     decision = replace(decision, action="ASK_FIELD", reason="appointment_slot_unavailable", target_field="preferred_time")
+                    # One bounded calendar look-up for an adjacent same-day slot.
+                    # Never carry consent from the unavailable time to its replacement.
+                    alternative = slot + timedelta(minutes=30)
+                    if (new_state.get("sales_stage") == "booking" and alternative.date() == slot.date()
+                            and alternative.utcoffset() == alternative.replace(fold=1).utcoffset()
+                            and await check_availability(alternative) is True):
+                        clock = alternative.strftime("%I:%M %p").lstrip("0")
+                        known_fields["preferred_time"] = clock
+                        new_state["missing_fields"].remove("preferred_time")
+                        new_state["pending_slot_iso"] = alternative.isoformat()
+                        new_state["pending_appointment_slot"] = [known_fields["preferred_date"], clock]
+                        decision = replace(decision, reason="offer_alternative_slot", target_field=None)
                 elif available is None:
                     # Unknown/unverified availability must never be promised or booked.
                     new_state.pop("pending_slot_iso", None)
                     new_state.pop("pending_appointment_slot", None)
                     decision = PlannerDecision(action="DEFER_QUESTION", reason="appointment_availability_unverified")
+    if (decision.reason == "sales_wait_interest" and not decision.answer_question_first
+            and not extraction.objection and (new_state.get("last_turn_debug") or {}).get("planner_reason")
+            in {"sales_interest", "sales_wait_interest"}):
+        # Do not repeat the interest gate when the previous turn already asked it.
+        new_state["asked_to_finish"] = True
+        decision = PlannerDecision(action="ASK_FIELD", reason="check_before_closing")
+    if (scheduling and acknowledgment and decision.action == "ASK_FIELD"
+            and decision.target_field in {"preferred_date", "preferred_time"}
+            and decision.reason in {"missing_required_field", "missing_appointment_slot"}):
+        previous = (new_state.get("last_turn_debug") or {}).get("planner_reason")
+        if previous != "clarify_appointment_detail":
+            decision = replace(decision, reason="clarify_appointment_detail")
     if decision.reason == "sales_interest" and (intro := business_answers.overview(new_state, now)):
         business_answer = business_answers.BusinessAnswer("services", intro, "overview")
     elif business_answer and decision.answer_question_first:
@@ -596,10 +630,15 @@ async def process_turn(
         reason = "answer_question_before_close" if rag_chunks else "unanswered_question_before_close"
         decision = replace(decision, action="DEFER_QUESTION", reason=reason)
 
+    if decision.reason == "appointment_declined":
+        new_state.pop("pending_slot_iso", None)
+        new_state.pop("pending_appointment_slot", None)
+
     # --- translate the decision into state transitions --------------------
     field_ask_counts = dict(new_state.get("field_ask_counts", {}))
     if (
-        decision.action in ("ASK_FIELD", "CLARIFY", "CONFIRM_FIELD")
+        not (scheduling and acknowledgment)
+        and decision.action in ("ASK_FIELD", "CLARIFY", "CONFIRM_FIELD")
         and decision.target_field
         and not decision.answer_question_first
     ):

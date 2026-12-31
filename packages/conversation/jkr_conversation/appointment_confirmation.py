@@ -38,15 +38,31 @@ _CLOCK = re.compile(
 _AM = {"morning", "ఉదయం", "ఉదయం అండి", "सुबह", "सुबह को", "am", "a.m"}
 
 
-def _answer(text: str) -> str:
-    return text.strip().casefold().rstrip(".!।").strip()
+def booking_answer(text: str) -> str:
+    """Collapse only unqualified affirmations. Never remove a condition or negation."""
+    words = text.strip().casefold().rstrip(".!।… ")
+    if repeated := re.fullmatch(r"(yes|yeah|అవును|హా|हाँ|हां)(?:[.,!।…\s]+\1)+", words):
+        return repeated[1]
+    return re.sub(r"^yes,\s+(?=(?:book|confirm) it$)", "yes ", words)
+
+
+def booking_detail(text: str) -> bool:
+    """A standalone answer or correction during scheduling, not a general question."""
+    words = re.sub(r"^(?:actually[, ]+)?(?:change|move|switch) (?:(?:that|the|my) appointment|it|the time|the date) to ", "", text)
+    return bool(_DAY.fullmatch(words) or _CLOCK.fullmatch(words.removeprefix("at ")) or explicit_slot_reply(words))
 
 
 def requests_appointment(text: str) -> bool:
     """Recognize an explicit booking request, even during a callback question."""
-    words = _answer(text)
-    if re.search(r"\b(?:don't|do not|no|not|cancel|why|what|how much|cost|price)\b|వద్దు|नहीं", words):
+    words = booking_answer(text)
+    if re.search(r"\b(?:don['’]t|do not|no|not|cancel|why|what|how much|cost|price|already booked|cannot|can['’]t)\b|వద్దు|नहीं", words):
         return False
+    if words in {"yes book it", "book it", "please book it"}:
+        return True
+    if re.fullmatch(r"(?:can|could|may) i (?:visit|come in)(?: on)? .+\??", words) and _DAY.search(words):
+        return True
+    if re.search(r"\bconfirm (?:my|the|an|that) appointment\b", words):
+        return not re.search(r"\b(?:already|existing|status|whether|if|did|was|when|check)\b", words)
     return bool(re.search(
         r"\b(?:book|schedule|arrange|make|need|want|like|get|set up)\b.{0,32}\bappointment\b"
         r"|(?:appointment|అపాయింట్‌?మెంట్|अपॉइंटमेंट|अपॉइंटमेण्ट).{0,16}"
@@ -58,7 +74,7 @@ def requests_appointment(text: str) -> bool:
 
 def explicit_slot_reply(text: str) -> bool:
     """An isolated date and clock, never a question, opt-out or callback request."""
-    words = _answer(text)
+    words = booking_answer(text)
     day = _DAY.match(words)
     if not day:
         return False
@@ -74,7 +90,7 @@ def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | Non
     for key in keys:
         fields.pop(key, None)
         confidence.pop(key, None)
-    text = _answer(utterance)
+    text = booking_answer(utterance)
     uncertain = dict(extraction.uncertain_fields)
     state = state if state is not None else {}
     pending_clock = state.get("ambiguous_clock")
@@ -132,8 +148,8 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
         return decision
     known = state.get("known_fields", {})
     slot = [known.get("preferred_date"), known.get("preferred_time")]
-    answer = _answer(utterance)
-    if previous and answer in _NO:
+    answer = booking_answer(utterance)
+    if (previous or state.get("sales_stage") == "booking") and answer in _NO:
         state["appointment_declined"] = True
         return replace(decision, action="COMPLETE_OBJECTIVE", reason="appointment_declined", target_field=None, answer_question_first=False, rag_query=None)
     if state.get("ambiguous_clock") and not extraction.detected_question and not extraction.objection:
