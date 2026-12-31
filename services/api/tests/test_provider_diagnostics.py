@@ -110,3 +110,55 @@ def test_admin_provider_diagnostics_route_requires_super_admin():
 
     sig = inspect.signature(admin_provider_diagnostics)
     assert sig.parameters["_auth"].default.dependency is require_super_admin
+
+
+@pytest.mark.asyncio
+async def test_admin_provider_diagnostics_endpoint_auth_matrix():
+    """Verify unauthenticated -> 401, normal user -> 403, wrong super-admin email -> 403, allowed super-admin -> 200."""
+    import types
+    import uuid
+    import httpx
+    from fastapi import FastAPI
+    from app.config import get_settings
+    from app.deps import AuthContext, get_auth_context
+    from app.modules.live_call.router import router as live_call_router
+
+    app = FastAPI()
+    app.include_router(live_call_router, prefix="/api/v1")
+    app.dependency_overrides[get_settings] = _settings
+
+    fake_diag = AsyncMock(return_value={"env": "production", "probe_executed": True, "ok": True})
+
+    def _ctx(email: str, is_super: bool) -> AuthContext:
+        user = types.SimpleNamespace(id=uuid.uuid4(), email=email, is_platform_super_admin=is_super)
+        session = types.SimpleNamespace(id=uuid.uuid4())
+        return AuthContext(user=user, session=session)
+
+    with patch("app.live_providers.provider_diagnostics.run_provider_diagnostics", fake_diag):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Unauthenticated request (real get_auth_context runs without cookie)
+            resp_unauth = await client.get("/api/v1/live-call/admin/provider-diagnostics?probe=true")
+            assert resp_unauth.status_code == 401
+            fake_diag.assert_not_awaited()
+
+            # 2. Normal authenticated customer
+            app.dependency_overrides[get_auth_context] = lambda: _ctx("customer@example.com", False)
+            resp_user = await client.get("/api/v1/live-call/admin/provider-diagnostics?probe=true")
+            assert resp_user.status_code == 403
+            fake_diag.assert_not_awaited()
+
+            # 3. Wrong email even if flag were set
+            app.dependency_overrides[get_auth_context] = lambda: _ctx("other@example.com", True)
+            resp_wrong_email = await client.get("/api/v1/live-call/admin/provider-diagnostics?probe=true")
+            assert resp_wrong_email.status_code == 403
+            fake_diag.assert_not_awaited()
+
+            # 4. Authorized platform super-admin
+            app.dependency_overrides[get_auth_context] = lambda: _ctx("jkrcalling4@gmail.com", True)
+            resp_ok = await client.get("/api/v1/live-call/admin/provider-diagnostics?probe=true")
+            assert resp_ok.status_code == 200
+            assert resp_ok.json()["probe_executed"] is True
+            fake_diag.assert_awaited_once()
+            _, kwargs = fake_diag.call_args
+            assert kwargs["probe"] is True
+            assert kwargs["probe_sarvam_tts"] is False
