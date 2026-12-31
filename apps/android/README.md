@@ -1,6 +1,10 @@
 # JKR Calling for Android 1.4.0
 
-The Android launcher displays a 100% native Jetpack Compose activity (`versionCode 5`, `versionName 1.4.0`). It requires Android 8.0 (API 26) or newer and internet access. There is no browser wrapper, WebView, Trusted Web Activity, or app-link dependency. Static shortcuts open Agents, Calls, Appointments, and Wallet inside the app. No phone, contacts, microphone, SMS, or broad storage runtime permission is required.
+The Android launcher displays a 100% native Jetpack Compose activity (`versionCode 6`, `versionName 1.4.0`). It requires Android 8.0 (API 26) or newer and internet access. There is no browser wrapper, WebView, Trusted Web Activity, or app-link dependency. Static shortcuts open Agents, Calls, Appointments, and Wallet inside the app. No phone, contacts, microphone, SMS, or broad storage runtime permission is required.
+
+## Updating an existing installation
+
+The visible version stays 1.4.0. Native changes require an Android update with the same package and signing certificate. Compare `apksigner verify --print-certs` on both APKs before installing over an older build. Preserve the previous keystore securely. A new GitHub runner normally generates a different debug certificate. An unsigned review AAB cannot update an installation. Server-side changes remain available to older compatible clients.
 
 ## Sign in
 
@@ -81,6 +85,6 @@ The backend verifies Firebase ID tokens against `FIREBASE_PROJECT_ID` (`jkr-call
    - `client[].api_key[].current_key` → `FIREBASE_KEY`
    - `client[].oauth_client[]` (or `services.appinvite_service.other_platform_oauth_client[]`) `client_type == 3` → `GOOGLE_CLIENT`
    - `client[].oauth_client[]` `client_type == 1` `android_info.certificate_hash` (matching package name) → `ANDROID_CERTS`
-6. Never commit `google-services.json`, service account keys, or OAuth client secrets. When a build lacks config or its signing SHA-1 doesn't match `ANDROID_CERTS`, the app safely keeps email/password + email OTP sign-in enabled and shows an honest status note.
+6. The Gradle build rejects a mismatched Firebase project, Android app project number or web client project number. Never commit `google-services.json`, service account keys, or OAuth client secrets. When a build lacks config or its signing SHA-1 doesn't match `ANDROID_CERTS`, the app safely keeps email/password + email OTP sign-in enabled and shows an honest status note.
 
 Verify cancellation, no-account handling, workspace routing, sign-out, and re-login on a physical Android device with Google Play Services.

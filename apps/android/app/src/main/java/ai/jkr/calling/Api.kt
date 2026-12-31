@@ -51,8 +51,12 @@ private class Session(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(BuildConfig.API_ORIGIN.toByteArray())
         val bytes = cipher.iv + cipher.doFinal(cookie.value.toByteArray())
-        storage.edit().putString("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        val saved = storage.edit().putString("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
             .putLong("deadline", cookie.expiresAt).commit()
+        if (!saved) {
+            clear()
+            throw ApiError(0, "Secure storage is unavailable. Please sign in again.")
+        }
     }
     fun read(): String? {
         val stored = storage.getString("data", null) ?: return null

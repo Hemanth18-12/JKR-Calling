@@ -27,6 +27,14 @@ def configureIdentity = { variant, packageId ->
     def projectId = doc?.project_info?.project_id?.toString()?.trim() ?: ''
     def appId = client?.client_info?.mobilesdk_app_id?.toString()?.trim() ?: ''
     def apiKey = client?.api_key?.find { it.current_key }?.current_key?.toString()?.trim() ?: ''
+    if (client && projectId != 'jkr-calling-d62f9') {
+        throw new GradleException("Unexpected Firebase project for ${packageId}. Download its JKR Android configuration.")
+    }
+    def projectNumber = doc?.project_info?.project_number?.toString()?.trim()
+    if (client && (!projectNumber || !appId.startsWith("1:${projectNumber}:android:") ||
+        !(web instanceof String) || !web.startsWith("${projectNumber}-"))) {
+        throw new GradleException("The Android app and web OAuth client must belong to the same JKR Firebase project.")
+    }
     def values = [
         GOOGLE_CLIENT: (web instanceof String) ? web : '',
         FIREBASE_PROJECT: projectId,
@@ -53,7 +61,7 @@ android {
         applicationId 'ai.jkr.calling'
         minSdk 26
         targetSdk 35
-        versionCode 5
+        versionCode 6
         versionName '1.4.0'
         buildConfigField 'String', 'API_ORIGIN', '"' + origin + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
