@@ -1,16 +1,30 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from jkr_messaging import get_redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.deps import AuthContext, require_permission, workspace_db_for
+from app.modules.coins.router import require_super_admin
 from app.modules.live_call import destinations, record_turns, service
 from app.modules.live_call.schemas import LiveTestCallCreate, LiveTestCallStarted
 
 router = APIRouter(prefix="/live-call", tags=["live-call"])
 router.include_router(destinations.router)
+
+
+@router.get("/admin/provider-diagnostics")
+async def admin_provider_diagnostics(
+    probe: bool = Query(default=False),
+    probe_sarvam_tts: bool = Query(default=False),
+    _auth: AuthContext = Depends(require_super_admin),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Super-admin-only, secret-safe provider readiness & WhatsApp diagnostics."""
+    from app.live_providers.provider_diagnostics import run_provider_diagnostics
+
+    return await run_provider_diagnostics(settings, probe=probe, probe_sarvam_tts=probe_sarvam_tts)
 
 
 @router.get("/audio/{audio_id}.wav")

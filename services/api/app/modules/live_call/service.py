@@ -211,10 +211,11 @@ async def get_cached_audio(redis: Any, *, audio_id: str) -> bytes | None:
 
 
 async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, language_code, text,
-                                   speaker, pace, settings) -> str | None:
+                                   speaker, pace, settings, raise_on_failure: bool = False) -> str | None:
     """Cache only the final, approved script. A miss has one synthesis owner."""
     import hashlib
     from app.live_providers._speech_common import select_tts_provider, require_wav
+    from app.live_providers.speech_diagnostics import TTSAllRoutesFailedError
     from app.live_providers.tts_recovery import synthesize_with_recovery
 
     provider = select_tts_provider(settings)
@@ -243,32 +244,66 @@ async def _prepare_stream_greeting(redis, *, workspace_id, version_id, profile, 
         finally:
             with contextlib.suppress(Exception):
                 await redis.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end", 1, lock, owner)
+    except TTSAllRoutesFailedError as exc:
+        logger.warning("Greeting preparation failed: %s", exc.user_message)
+        if raise_on_failure:
+            raise
+        return None
     except Exception as exc:
         logger.warning("Greeting preparation failed (%s)", type(exc).__name__)
+        if raise_on_failure:
+            raise
         return None
 
 
+def twilio_say_voice(language_code: str) -> tuple[str, str]:
+    """Return verified Twilio <Say> (language, voice) pair for emergency audio."""
+    lang = (language_code or "").lower()
+    if lang.startswith("te"):
+        return "te-IN", "Google.te-IN-Standard-B"
+    if lang.startswith("hi"):
+        return "hi-IN", "Polly.Aditi"
+    return "en-IN", "Polly.Aditi"
+
+
+def provider_failure_spoken_message(language_code: str) -> str:
+    lang = (language_code or "").lower()
+    if lang.startswith("te"):
+        return "క్షమించండి, ప్రస్తుతం మా వాయిస్ సేవలో సాంకేతిక సమస్య ఉంది. దయచేసి కొద్ది సేపట్లో మళ్ళీ ప్రయత్నించండి. ధన్యవాదాలు."
+    if lang.startswith("hi"):
+        return "क्षमा कीजिए, अभी हमारी वॉइस सेवा में तकनीकी समस्या है। कृपया थोड़ी देर बाद फिर प्रयास करें। धन्यवाद।"
+    return "Sorry, our voice service is temporarily unavailable. Please try again shortly. Goodbye."
+
+
+async def announce_call_failure_and_hangup(*, settings: Settings, call_sid: str | None, language_code: str) -> bool:
+    """Speak a polite audible error via Twilio REST TwiML update instead of dropping in silence."""
+    if not (call_sid and settings.twilio_account_sid and settings.twilio_auth_token and settings.twilio_from_number):
+        return False
+    lang, voice = twilio_say_voice(language_code)
+    message = provider_failure_spoken_message(language_code)
+    twiml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<Response><Say language="{lang}" voice="{voice}">{_escape_xml(message)}</Say><Hangup/></Response>'
+    )
+    try:
+        client = TwilioClient(
+            account_sid=settings.twilio_account_sid,
+            auth_token=settings.twilio_auth_token,
+            from_number=settings.twilio_from_number,
+        )
+        await client.update_call_twiml(call_sid=call_sid, twiml=twiml, timeout=4.0)
+        return True
+    except Exception as exc:
+        logger.warning("Audible failure announcement failed (%s)", type(exc).__name__)
+        return False
+
+
 async def _speak(
-    text: str, *, language_code: str, settings: Settings, redis: Any, speaker: str | None = None, pace: float = 1.0
+    text: str, *, language_code: str, settings: Settings, redis: Any, speaker: str | None = None, pace: float = 1.0,
+    allow_say_fallback: bool | None = None,
 ) -> tuple[str, str]:
-    """Returns ("play", audio_url) on successful Sarvam synthesis, or
-    ("say", text) to fall back to Twilio's own English voice — never raises,
-    since a TTS provider hiccup must not silently kill a live phone call.
-
-    `speaker` is the agent's configured VoicePersona.voice_id (see
-    start_live_test_call), only ever passed through when that persona is
-    actually configured for provider=sarvam_tts — SarvamTTS's own "priya"
-    default covers every agent that isn't (which today is all of them; see
-    docs/REALTIME_VOICE_MIGRATION_AUDIT.md — this used to be silently
-    ignored regardless of configuration).
-
-    `pace` is _resolve_tts_pace(voice)'s result — previously computed and
-    cached in Redis state as "tts_pace" but never actually forwarded to
-    SarvamTTS itself (dead computation; see docs/STAGE2_REAL_CALL_FIXES.md
-    Fix 3), so a configured VoicePersona.speaking_speed had no real effect
-    on this transport. Always passed through (unlike speaker) since 1.0 is
-    Sarvam's own natural-pace default — there is no "omit it" case to
-    preserve here."""
+    """Returns ("play", audio_url) on successful synthesis, or ("say", text)
+    for Twilio <Say> fallback when allowed — never raises."""
     from jkr_conversation.formatter import clean_spoken_text
     text = clean_spoken_text(text, language=language_code)
     if not text:
@@ -278,8 +313,11 @@ async def _speak(
         audio_bytes = await synthesize_with_recovery(text=text, language_code=language_code,
                                                      settings=settings, speaker=speaker, pace=pace)
         audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
-    except Exception as exc:  # provider failure must not silently read Telugu/Hindi using an English voice
+    except Exception as exc:
         logger.warning("Live TTS failed for %s (%s)", language_code, type(exc).__name__)
+        use_say = settings.twilio_say_fallback_enabled if allow_say_fallback is None else allow_say_fallback
+        if use_say:
+            return ("say", text)
         return ("say", text if language_code.lower().startswith("en") else "Sorry, the voice system is having a technical problem.")
     return ("play", _audio_url(settings, audio_id))
 
@@ -491,19 +529,23 @@ async def start_live_test_call(
     token = uuid.uuid4().hex
     redis_staged = False
 
-    async def _release_failed_start() -> None:
+    async def _release_failed_start(end_reason: str = "error") -> None:
         async with workspace_scoped_session(workspace_id) as write_db:
             failed_session = (await write_db.execute(select(CallSession).where(CallSession.id == call_session_id))).scalar_one_or_none()
             if failed_session is not None and failed_session.status in {"queued", "dialing"}:
                 failed_session.status = "failed"
-                failed_session.end_reason = "error"
+                failed_session.end_reason = end_reason
                 from app.modules.coins.service import deduct_call_coins
                 await deduct_call_coins(write_db, workspace_id=workspace_id, call_id=call_session_id, duration_seconds=0)
         if redis_staged:
             with contextlib.suppress(Exception):
                 await redis.delete(_redis_key(token))
 
+    release_reason = "error"
     try:
+        from app.live_providers.speech_diagnostics import TTSAllRoutesFailedError
+        from app.live_providers.tts_recovery import configured_tts_route_names, tts_circuit_status
+
         greeting = outbound_opening(biz_name, version.primary_objective, product, language_profile)
         if detect_abusive_content(greeting):
             greeting = outbound_opening("our company", version.primary_objective, None, language_profile)
@@ -512,25 +554,79 @@ async def start_live_test_call(
         webhook_url, status_callback_url, _recording_url, _closing_grace_url = _webhook_urls(settings, token)
 
         # Publish call state before the provider can invoke the answer webhook.
-        # Pre-synthesize before dialing: an immediate answer must never race Redis.
+        # Pre-synthesize before dialing: an immediate answer must never race Redis,
+        # and exhausted/broken TTS providers must block dialing rather than place a silent call.
         greeting_key = None
         prepare_at = time.monotonic()
         if settings.twilio_voice_transport == "media_stream":
             if settings.voice_greeting_cache_enabled:
-                greeting_key = await _prepare_stream_greeting(
-                    redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
-                    language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace, settings=settings,
-                )
+                try:
+                    greeting_key = await _prepare_stream_greeting(
+                        redis, workspace_id=workspace_id, version_id=version.id, profile=language_profile,
+                        language_code=language_code, text=greeting, speaker=tts_speaker, pace=tts_pace,
+                        settings=settings, raise_on_failure=True,
+                    )
+                except TTSAllRoutesFailedError as exc:
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "No phone call was placed. " + exc.user_message,
+                    ) from exc
+                except Exception as exc:
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Voice greeting preparation failed; no phone call was placed. Check speech provider status in server logs.",
+                    ) from exc
+                if not greeting_key:
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Voice greeting could not be prepared; no phone call was placed.",
+                    )
+            else:
+                route_names = configured_tts_route_names(settings)
+                circuits = tts_circuit_status(tuple(route_names)) if route_names else {}
+                if route_names and all(not circuits[n]["available"] for n in route_names):
+                    details = "; ".join(
+                        f"{n}: HTTP {circuits[n]['last_http_status'] or circuits[n]['last_category']} "
+                        f"(cooling down {circuits[n]['cooldown_seconds']}s)"
+                        for n in route_names
+                    )
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        f"Speech synthesis unavailable; no phone call was placed. {details}.",
+                    )
             greeting_kind, greeting_content = None, None
         else:
-            greeting_kind, greeting_content = await _speak(
-                greeting, language_code=language_code, settings=settings, redis=redis, speaker=tts_speaker, pace=tts_pace,
-            )
-            if not greeting_content or (greeting_kind != "play" and not language_code.lower().startswith("en")):
-                raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.",
+            from app.live_providers.tts_recovery import synthesize_with_recovery
+            try:
+                audio_bytes = await synthesize_with_recovery(
+                    text=greeting, language_code=language_code, settings=settings, speaker=tts_speaker, pace=tts_pace,
                 )
+                audio_id = await cache_audio(redis, audio_bytes=audio_bytes)
+                greeting_kind, greeting_content = "play", _audio_url(settings, audio_id)
+            except TTSAllRoutesFailedError as exc:
+                if settings.twilio_say_fallback_enabled:
+                    logger.warning("Using explicit Twilio <Say> fallback for greeting: %s", exc.user_message)
+                    greeting_kind, greeting_content = "say", greeting
+                else:
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "No phone call was placed. " + exc.user_message,
+                    ) from exc
+            except Exception as exc:
+                if settings.twilio_say_fallback_enabled:
+                    logger.warning("Using explicit Twilio <Say> fallback after greeting error (%s)", type(exc).__name__)
+                    greeting_kind, greeting_content = "say", greeting
+                else:
+                    release_reason = "provider_unavailable"
+                    raise HTTPException(
+                        status.HTTP_503_SERVICE_UNAVAILABLE,
+                        "Voice synthesis unavailable for the selected language. No phone call was placed. Check the speech provider status in server logs.",
+                    ) from exc
         state = {
             "workspace_id": str(workspace_id),
             "call_session_id": str(call_session_id),
@@ -561,7 +657,7 @@ async def start_live_test_call(
         }
         state["objective"] = version.primary_objective
     except Exception:
-        await _release_failed_start()
+        await _release_failed_start(release_reason)
         raise
 
     try:
@@ -597,12 +693,13 @@ def _escape_xml(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _speak_element(kind: str, content: str) -> str:
-    """`kind`/`content` come from `_speak()`: ("play", url) for real Sarvam
-    audio, or ("say", text) for the Twilio-voice fallback."""
+def _speak_element(kind: str, content: str, *, language_code: str = FALLBACK_LANGUAGE) -> str:
+    """`kind`/`content` come from `_speak()`: ("play", url) for real provider
+    audio, or ("say", text) for the verified Twilio <Say> voice fallback."""
     if kind == "play":
         return f"<Play>{_escape_xml(content)}</Play>"
-    return f'<Say language="{FALLBACK_LANGUAGE}">{_escape_xml(content)}</Say>'
+    lang, voice = twilio_say_voice(language_code)
+    return f'<Say language="{lang}" voice="{voice}">{_escape_xml(content)}</Say>'
 
 
 def _twiml_speak_and_record(kind: str, content: str, *, action_url: str) -> str:
@@ -1002,10 +1099,11 @@ async def _finalize_call(
         from app.config import get_settings
         eff_settings = settings or get_settings()
         from jkr_db.pipeline import run_post_call_pipeline
-        await run_post_call_pipeline(
-            db, workspace_id=workspace_id, call_id=call_session_id,
-            encryption_key=eff_settings.credentials_encryption_key,
-        )
+        async with db.begin_nested():
+            await run_post_call_pipeline(
+                db, workspace_id=workspace_id, call_id=call_session_id,
+                encryption_key=eff_settings.credentials_encryption_key,
+            )
     except Exception as exc:
         logger.exception("Error executing post_call_pipeline inline: %s", exc)
 

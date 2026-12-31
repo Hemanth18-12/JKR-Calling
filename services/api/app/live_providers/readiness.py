@@ -84,10 +84,14 @@ def assess_voice_readiness(settings: Settings, language_code: str) -> VoiceReadi
         speech_blockers.append("No speech recognition route: configure SARVAM_API_KEY or OPENAI_API_KEY.")
 
     if not tts_routes:
-        if settings.twilio_voice_transport == "record" and language_code.lower().startswith("en"):
-            warnings.append("English Record mode can only use Twilio Say; natural provider speech is not configured.")
+        if settings.twilio_voice_transport == "record" and (
+            language_code.lower().startswith("en") or settings.twilio_say_fallback_enabled
+        ):
+            warnings.append("External TTS is not configured; Record mode can only use Twilio Say fallback.")
         else:
             speech_blockers.append("No speech synthesis route: configure SARVAM_TTS_API_KEY, SARVAM_API_KEY, CARTESIA_API_KEY or OPENAI_API_KEY.")
+    elif settings.twilio_say_fallback_enabled and settings.twilio_voice_transport == "record":
+        warnings.append("TWILIO_SAY_FALLBACK_ENABLED is on; Record mode may use Twilio Say if external TTS fails.")
     if settings.effective_tts_mode == "streaming" and not (sarvam or cartesia) and openai:
         warnings.append("No native streaming TTS credential; batch OpenAI TTS is the available route.")
     if not openai:

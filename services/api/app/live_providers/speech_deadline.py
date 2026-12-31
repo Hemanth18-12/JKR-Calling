@@ -18,6 +18,12 @@ T = TypeVar("T")
 SPEECH_TOTAL_BUDGET_SECONDS = 6.0
 SPEECH_PRIMARY_BUDGET_SECONDS = 2.5
 
+# Permanent billing/auth failures won't resolve in seconds; skip them
+# immediately during cooldown instead of spamming dead API calls.
+PERMANENT_FAILURE_COOLDOWN_SECONDS = 300.0
+RATE_LIMIT_COOLDOWN_SECONDS = 30.0
+SERVER_OUTAGE_COOLDOWN_SECONDS = 15.0
+
 
 class SpeechDeadline:
     def __init__(self, *, total_seconds: float = SPEECH_TOTAL_BUDGET_SECONDS,
@@ -42,20 +48,45 @@ class SpeechCircuit:
     def __init__(self):
         self.failures = 0
         self.until = 0.0
+        self.last_status_code: int | None = None
+        self.last_category: str | None = None
+        self.last_summary: str | None = None
 
     def available(self) -> bool:
         return time.monotonic() >= self.until
 
+    def cooldown_remaining(self) -> int:
+        return max(0, int(self.until - time.monotonic()))
+
     def success(self):
         self.failures = 0
         self.until = 0.0
+        self.last_status_code = None
+        self.last_category = None
+        self.last_summary = None
 
     def failure(self, exc: Exception):
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        if status == 429:
-            self.until = time.monotonic() + 30
-        elif isinstance(exc, TimeoutError) or (status and status >= 500):
+        status = getattr(exc, "status_code", None)
+        if status is None:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+        if isinstance(status, str) and status.isdigit():
+            status = int(status)
+        elif not isinstance(status, int):
+            status = None
+        self.last_status_code = status
+        self.last_category = getattr(exc, "category", None)
+        self.last_summary = getattr(exc, "summary", None)
+
+        if status in (401, 402, 403):
+            self.until = time.monotonic() + PERMANENT_FAILURE_COOLDOWN_SECONDS
+            self.failures = 0
+        elif status == 429:
+            retry_after = getattr(exc, "retry_after_seconds", None)
+            wait_s = float(retry_after) if isinstance(retry_after, int) and retry_after > 0 else RATE_LIMIT_COOLDOWN_SECONDS
+            self.until = time.monotonic() + min(max(wait_s, 5.0), 120.0)
+            self.failures = 0
+        elif isinstance(exc, TimeoutError) or getattr(exc, "category", None) == "timeout" or (status and status >= 500):
             self.failures += 1
             if self.failures >= 3:
-                self.until = time.monotonic() + 15
+                self.until = time.monotonic() + SERVER_OUTAGE_COOLDOWN_SECONDS
                 self.failures = 0

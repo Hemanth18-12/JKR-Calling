@@ -189,6 +189,8 @@ async def health() -> dict:
     has_brevo = bool(os.getenv("BREVO_API_KEY"))
     has_resend = bool(os.getenv("RESEND_API_KEY"))
     provider = "brevo" if has_brevo else ("resend" if has_resend else "dev_fallback")
+    from app.live_providers.tts_recovery import tts_circuit_status
+
     return {
         "status": "ok",
         "env": settings.app_env,
@@ -203,6 +205,8 @@ async def health() -> dict:
         "effective_barge_in_enabled": settings.effective_barge_in_enabled,
         "greeting_cache_enabled": settings.voice_greeting_cache_enabled,
         "short_turns_enabled": settings.voice_short_turns_enabled,
+        "twilio_say_fallback_enabled": settings.twilio_say_fallback_enabled,
+        "tts_circuits": tts_circuit_status(),
         "event_loop_lag_ms": event_loop_lag_monitor.current_lag_ms,
         "event_loop_max_lag_ms": event_loop_lag_monitor.max_lag_ms,
     }

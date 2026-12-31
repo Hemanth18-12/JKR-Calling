@@ -29,6 +29,10 @@ DEFAULT_EXPORTS_BUCKET = "jkr-exports"
 _client: minio.Minio | None = None
 
 
+class ObjectStorageNotConfiguredError(RuntimeError):
+    """Raised when optional S3/MinIO object storage is not configured."""
+
+
 def get_minio_client() -> minio.Minio:
     """Return a singleton MinIO / S3 client configured from environment."""
     import minio  # Optional storage failure must not prevent importing post-call logic.
@@ -38,7 +42,7 @@ def get_minio_client() -> minio.Minio:
 
     raw_endpoint = os.environ.get("S3_ENDPOINT_URL", "")
     if not raw_endpoint and os.environ.get("APP_ENV", "").lower() == "production":
-        raise RuntimeError("Object storage is not configured")
+        raise ObjectStorageNotConfiguredError("Object storage is not configured")
     raw_endpoint = raw_endpoint or "http://127.0.0.1:9000"
     # Clean endpoint for minio client (remove http:// or https://)
     secure = raw_endpoint.startswith("https://")
