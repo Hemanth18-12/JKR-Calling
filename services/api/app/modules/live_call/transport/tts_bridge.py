@@ -451,6 +451,16 @@ class TTSStreamingSession:
             elif isinstance(event, TTSGenerationCompleted):
                 self._resolve(event.response_id, failed=False)
             elif isinstance(event, TTSStreamFailed):
+                if event.failure_class.value in ("auth_error", "payment_required"):
+                    from app.live_providers.speech_diagnostics import ProviderSpeechError
+                    from app.live_providers.tts_recovery import record_tts_failure
+                    status_code = 402 if event.failure_class.value == "payment_required" else 401
+                    cls_name = type(self._provider).__name__.lower()
+                    route_name = "sarvam_tts" if "sarvam" in cls_name else "cartesia_tts" if "cartesia" in cls_name else cls_name
+                    record_tts_failure(
+                        route_name,
+                        ProviderSpeechError(route_name, status_code=status_code),
+                    )
                 if event.response_id is not None:
                     self._resolve(event.response_id, failed=True, message=f"{event.failure_class.value}: {event.message}")
             elif isinstance(event, TTSStreamCancelled):

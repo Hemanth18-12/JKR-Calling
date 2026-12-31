@@ -86,6 +86,8 @@ def _classify_error(message: str, *, status_code: object) -> TTSFailureClass:
         parsed_code = int(match.group(1)) if match else None
     if parsed_code in (401, 403):
         return TTSFailureClass.AUTH_ERROR
+    if parsed_code == 402:
+        return TTSFailureClass.PAYMENT_REQUIRED
     if parsed_code == 429:
         return TTSFailureClass.RATE_LIMIT
     if parsed_code is not None and parsed_code >= 500:

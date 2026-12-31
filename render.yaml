@@ -72,9 +72,37 @@ services:
         value: twilio
       - key: APPOINTMENT_WHATSAPP_ENABLED
         value: "false"
+      - key: TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN
+        sync: false
+      - key: TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE
+        sync: false
+      - key: TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_HI
+        sync: false
+      - key: TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN
+        sync: false
+      - key: TWILIO_WHATSAPP_LOCATION_CONTENT_SID_TE
+        sync: false
+      - key: TWILIO_WHATSAPP_LOCATION_CONTENT_SID_HI
+        sync: false
       - key: OPENAI_API_KEY
         sync: false
       - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_STT_FALLBACK_ENABLED
+        sync: false
+      - key: GROQ_STREAMING_LLM_ENABLED
+        sync: false
+      - key: CONVERSATION_ENGINE_MODE
+        sync: false
+      - key: LLM_RESPONSE_MODE
+        sync: false
+      - key: STT_STREAM_FAILURE_POLICY
+        sync: false
+      - key: TTS_STREAM_FAILURE_POLICY
+        sync: false
+      - key: TWILIO_SAY_FALLBACK_ENABLED
+        sync: false
+      - key: AUTO_START_VOICE_WORKER
         sync: false
       - key: SARVAM_API_KEY
         sync: false

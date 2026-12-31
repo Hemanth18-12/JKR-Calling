@@ -1,0 +1,112 @@
+"""Tests for secret-safe provider diagnostics and Sarvam WS 402 classification."""
+from __future__ import annotations
+
+import json
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+
+from app.config import Settings
+from app.live_providers.provider_diagnostics import run_provider_diagnostics
+from app.live_providers.sarvam_streaming_tts import _classify_error
+from app.live_providers.streaming_tts import TTSFailureClass
+
+
+def _settings() -> Settings:
+    return Settings(
+        app_env="production",
+        enable_live_calls=True,
+        authorized_test_numbers="+918019101606",
+        public_webhook_base_url="https://jkr-api.onrender.com",
+        twilio_account_sid="ACsecretaccountsid0000000000001234",
+        twilio_auth_token="super-secret-twilio-token",
+        twilio_from_number="+15005550006",
+        twilio_whatsapp_from="whatsapp:+14155238886",
+        whatsapp_webhook_secret="super-secret-wa-hook",
+        sarvam_api_key="sk_sarvam_super_secret",
+        sarvam_tts_api_key="sk_sarvam_tts_super_secret",
+        cartesia_api_key="sk_car_super_secret",
+        openai_api_key="sk_openai_super_secret",
+        groq_api_key="gsk_groq_super_secret",
+        appointment_whatsapp_enabled=True,
+    )
+
+
+def test_sarvam_streaming_tts_classifies_402_as_payment_required():
+    assert _classify_error("402: insufficient credits", status_code=402) is TTSFailureClass.PAYMENT_REQUIRED
+    assert _classify_error("402: quota exhausted", status_code="402") is TTSFailureClass.PAYMENT_REQUIRED
+    assert _classify_error("401: invalid key", status_code=401) is TTSFailureClass.AUTH_ERROR
+    assert _classify_error("429: rate limit", status_code=429) is TTSFailureClass.RATE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_provider_diagnostics_never_leaks_secrets_and_defaults_non_billable(monkeypatch):
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", "HX" + "a" * 30 + "f9")
+    settings = _settings()
+
+    async def fake_get(self, url, headers=None, params=None):
+        req = httpx.Request("GET", url)
+        if url.endswith("/Balance.json"):
+            return httpx.Response(200, json={"balance": "12.50", "currency": "USD"}, request=req)
+        if url.endswith("/Calls.json"):
+            return httpx.Response(200, json={"calls": [{"sid": "CA" + "1" * 32, "status": "completed", "duration": "12", "direction": "outbound-api", "to": "+918019101606", "start_time": "2026-12-31"}]}, request=req)
+        if url.endswith("/Notifications.json"):
+            return httpx.Response(200, json={"notifications": [{"error_code": "11200", "log": "0", "call_sid": "CA" + "1" * 32, "date_created": "2026-12-31"}]}, request=req)
+        if url.endswith("/Messages.json"):
+            return httpx.Response(200, json={"messages": [{"sid": "SM" + "2" * 32, "from": "whatsapp:+14155238886", "to": "whatsapp:+918019101606", "direction": "outbound-api", "status": "failed", "error_code": 63015, "date_sent": "2026-12-31"}]}, request=req)
+        if "content.twilio.com" in url:
+            return httpx.Response(200, json={"contents": [{"sid": "HX" + "a" * 30 + "f9", "friendly_name": "appt_en", "language": "en", "types": {"twilio/text": {}}}]}, request=req)
+        if url.endswith(".json"):
+            return httpx.Response(200, json={"sid": settings.twilio_account_sid, "status": "active", "type": "Full"}, request=req)
+        if "api.cartesia.ai/voices" in url:
+            return httpx.Response(200, json=[{"id": "v1"}], request=req)
+        if "api.openai.com/v1/models" in url:
+            return httpx.Response(429, headers={"retry-after": "30"}, request=req)
+        if "api.groq.com/openai/v1/models" in url:
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-oss-20b"}]}, request=req)
+        return httpx.Response(404, request=req)
+
+    sarvam_post = AsyncMock()
+    with (
+        patch.object(httpx.AsyncClient, "get", fake_get),
+        patch.object(httpx.AsyncClient, "post", sarvam_post),
+        patch("app.live_providers.provider_diagnostics._probe_db_and_redis", AsyncMock(return_value={"database": {"ok": True}, "redis": {"ok": True}})),
+    ):
+        report = await run_provider_diagnostics(settings, probe=True, probe_sarvam_tts=False)
+
+    # Zero billable POST calls when probe_sarvam_tts=False
+    sarvam_post.assert_not_awaited()
+
+    serialized = json.dumps(report)
+    for forbidden in (
+        "ACsecretaccountsid0000000000001234",
+        "super-secret-twilio-token",
+        "super-secret-wa-hook",
+        "sk_sarvam_super_secret",
+        "sk_sarvam_tts_super_secret",
+        "sk_car_super_secret",
+        "sk_openai_super_secret",
+        "gsk_groq_super_secret",
+        "+918019101606",
+        "HX" + "a" * 30 + "f9",
+    ):
+        assert forbidden not in serialized, f"Secret leaked in diagnostic output: {forbidden}"
+
+    assert report["whatsapp"]["is_twilio_sandbox"] is True
+    assert report["whatsapp"]["appointment_templates"]["en"]["valid_hx_format"] is True
+    assert report["probes"]["twilio"]["balance"]["balance"] == "12.50"
+    assert report["probes"]["twilio"]["recent_messages"][0]["error_code"] == 63015
+    assert report["probes"]["openai_models"]["category"] == "rate_limited"
+    assert report["probes"]["groq_models"]["model_count"] == 1
+    assert report["probes"]["cartesia_voices"]["voice_count"] == 1
+    assert report["probes"]["sarvam_balance_api"]["available"] is False
+
+
+def test_admin_provider_diagnostics_route_requires_super_admin():
+    import inspect
+    from app.modules.coins.router import require_super_admin
+    from app.modules.live_call.router import admin_provider_diagnostics
+
+    sig = inspect.signature(admin_provider_diagnostics)
+    assert sig.parameters["_auth"].default.dependency is require_super_admin

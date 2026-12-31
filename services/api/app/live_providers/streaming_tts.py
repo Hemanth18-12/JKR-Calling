@@ -66,6 +66,7 @@ class TTSCapabilities:
 
 class TTSFailureClass(StrEnum):
     AUTH_ERROR = "auth_error"
+    PAYMENT_REQUIRED = "payment_required"
     RATE_LIMIT = "rate_limit"
     TIMEOUT = "timeout"
     CONNECTION_ERROR = "connection_error"
