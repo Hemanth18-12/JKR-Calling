@@ -13,11 +13,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from jkr_conversation.language import get_language_profile
 
 _TOPICS = {
+    "description": r"\b(?:what is your company|who are you|tell me about (?:your|the) (?:business|company|clinic|store))\b|మీ కంపెనీ|आपकी कंपनी",
+    "Doctor availability": r"(?:doctors?.{0,25}availab|available doctors|డాక్టర్.*అందుబాటు|डॉक्टर.*उपलब्ध)",
+    "Departments": r"\bdepartments?\b|విభాగాలు|विभाग",
+    "Packages": r"\bpackages?\b|ప్యాకేజీ|पैकेज",
+    "Appointment duration": r"appointment duration|how long (?:is|does) (?:an |the )?appointment",
     "location": r"\b(?:address|location|directions|map|maps|nearest branch|where (?:are you|is your|is the)|where.*located|where.*branch)\b|చిరునామా|లొకేషన్|ఎక్కడ|లోकेशन|लोकेशन|पता कहाँ|कहाँ|कहां|पता बत|address kya|ekkada",
     "offer": r"\b(?:discounts?|offers?|deals?|coupons?)\b|రాయితీ|ఆఫర్|డిస్కౌంట్|छूट|ऑफ़र|ऑफर|डिस्काउंट",
     "hours": r"\b(?:opening hours|working hours|business hours|hours|timings?|when do you open|when do you close|what time do you (?:open|close)|open (?:today|tomorrow|on \w+))\b|పని వేళలు|ఎప్పుడు తెరుస్తారు|సమయాలు|తెరిచి|ఎన్ని గంటల వరకు|कब खुल|कब बंद|खुलने का समय|कितने बजे तक",
     "prices": r"\b(?:fees?|costs?|charges?|prices?|pricing|how much)\b|ధర|ఎంత ఖర్చు|ఫీజు|రుసుము|कीमत|शुल्क|फीस|कितना खर्च",
-    "services": r"\b(?:what (?:services|products|courses)|services available|services offered|what do you (?:do|sell))\b|ఏం సేవలు|ఏ సేవలు|ఏమేం సేవలు|कौन सी सेवाएँ|क्या सेवाएं",
+    "services": r"\b(?:(?:which|what|list|about|details of) (?:the |your |all )?(?:services|products|courses)|what do you offer|services available|services offered|what do you (?:do|sell))\b|సేవలు|ఉత్పత్తులు|సర్వీసులు|ఏ సేవలు|ఏమేం సేవలు|सेवाएँ|सेवाएं|सर्विस|उत्पाद|क्या सेवाएं",
     "Delivery charges": r"\b(?:delivery|shipping) (?:fees?|costs?|charges?)\b|డెలివరీ ఛార్జ్|डिलीवरी चार्ज",
     "Warranty": r"\bwarranty\b|వారంటీ|वारंटी",
     "Returns": r"\breturn policy\b|రిటర్న్ పాలసీ|रिटर्न पॉलिसी",
@@ -74,6 +79,63 @@ def _current_offer(profile: dict, now: datetime) -> bool:
         return False
 
 
+def approved_context(state: dict, question: str, now: datetime) -> str:
+    """Select complete facts from the pinned call snapshot. Never clip prices or conditions."""
+    import json
+
+    profile = state.get("business_profile")
+    if not isinstance(profile, dict) or not profile:
+        return ""
+    rows = [(k, profile.get(k)) for k in (
+        "category", "description", "services", "prices", "hours", "channels", "phone", "email", "website",
+    )]
+    if profile.get("offer") and _current_offer(profile, now):
+        rows.append(("current offer", f'{profile["offer"]} through {profile["offer_expires"]}'))
+    rows.extend((f"facts.{k}", v) for k, v in (profile.get("facts") or {}).items())
+    text = question.casefold()
+    branches = profile.get("branches") or []
+    named = [b for b in branches if _matches(b, text)]
+    for branch in named or branches:
+        if named or len(branches) == 1 or branch.get("name") == state.get("selected_branch"):
+            rows.append(("branch", {k: v for k, v in branch.items() if k != "maps_url"}))
+        elif not named:
+            rows.append(("branch option", branch.get("name")))
+    words = set(re.findall(r"\w{3,}", text)) - {"what", "which", "you", "the", "are", "your", "have"}
+    def score(row):
+        return len(words.intersection(re.findall(r"\w+", str(row).casefold())))
+
+    lines = []
+    remaining = 3200
+    for key, value in sorted(rows, key=score, reverse=True):
+        if value:
+            line = json.dumps([key, value], ensure_ascii=False)
+            if len(line) + 1 <= remaining:
+                lines.append(line)
+                remaining -= len(line) + 1
+    return "\n".join(lines)
+
+
+def overview(state: dict, now: datetime) -> str:
+    profile = state.get("business_profile") or {}
+    catalog = profile.get("services") or profile.get("description")
+    if not catalog:
+        return ""
+    language = get_language_profile(state.get("language", "en-IN")).code
+    name = state.get("business_identity") or profile.get("category", "")
+    offer = profile.get("offer") if _current_offer(profile, now) else ""
+    detail = catalog.rstrip(".")
+    if offer and len(detail) + len(offer) < 220:
+        detail += f" — {offer.rstrip('.')}"
+    english = f"at {name}, we offer {detail}" if profile.get("services") else f"{name} — {detail}"
+    return {
+        "en-IN": f"Thank you, {english}. What would you like to know more about?",
+        "te-IN": f"ధన్యవాదాలు అండి, {name}లో {detail} అందుబాటులో ఉన్నాయి. దేని గురించి మరింత తెలుసుకోవాలనుకుంటున్నారు?",
+        "te-en-IN": f"థాంక్స్ అండి, {name}లో {detail} available అండి. మీకు దేని గురించి details కావాలి?",
+        "hi-IN": f"धन्यवाद, {name} में {detail} उपलब्ध हैं। आप किसके बारे में और जानना चाहेंगे?",
+        "hi-en-IN": f"थैंक्स, {name} में {detail} available हैं। आपको किसकी details चाहिए?",
+    }[language]
+
+
 def _matches(branch: dict, text: str) -> bool:
     for field in ("name", "area", "city"):
         value = str(branch.get(field) or "").strip().casefold()
@@ -93,6 +155,11 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
     if re.search(r"\b(?:emergency|pain|urgent|expensive|cancel|reschedule|book|call me|my address|not interested)\b|నొప్పి|दर्द", text):
         return None
     topics = {key for key, pattern in _PATTERNS.items() if pattern.search(text)}
+    if not topics and re.search(r"\b(?:which|what|who) doctors?\b", text):
+        topics.add("Doctors")
+    if not topics and re.search(r"\b(?:explain|repeat|say|tell).*(?:in telugu|in hindi)\b", text):
+        if state.get("last_business_topic"):
+            topics.add(state["last_business_topic"])
     if "Delivery charges" in topics:
         topics.discard("prices")
     if "offer" in topics and re.search(r"\b(?:do you offer|you offer|what do you offer)\b", text):
@@ -108,7 +175,8 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
     language = get_language_profile(state.get("language", "en-IN")).code
     unknown = BusinessAnswer(topic, _UNKNOWN[language])
     state.pop("branch_question", None)
-    if topic in {"location", "hours", "services"} and branches:
+    use_branch = topic == "location" or named or state.get("selected_branch") or not profile.get(topic)
+    if topic in {"location", "hours", "services"} and branches and use_branch:
         if len(named) == 1:
             branch = named[0]
         elif len(branches) == 1:
@@ -133,7 +201,7 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
         return unknown
     if topic == "offer" and not _current_offer(profile, now):
         return unknown
-    if topic in {"offer", "prices", "hours", "services"}:
+    if topic in {"offer", "prices", "hours", "services", "description"}:
         value = profile.get(topic)
         source = topic
     else:
@@ -141,6 +209,35 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
         source = f"facts.{topic}"
     if not value:
         return unknown if topic == "offer" else None  # let normal document retrieval try
+    if topic == "services":
+        catalog = value.rstrip(".")
+        return BusinessAnswer(topic, {
+            "en-IN": f"We offer {catalog}.",
+            "te-IN": f"మా దగ్గర {catalog} అందుబాటులో ఉన్నాయి అండి.",
+            "te-en-IN": f"మా దగ్గర {catalog} available అండి.",
+            "hi-IN": f"हमारे यहाँ {catalog} उपलब्ध हैं।",
+            "hi-en-IN": f"हमारे यहाँ {catalog} available हैं।",
+        }[language], source)
+    if topic == "prices":
+        # Keep comma-formatted numbers and offer conditions intact.
+        entries = re.split(r"[;\n]", value)
+        specific = re.search(r"how much (?:does|is) (.+?)(?: cost)?[?.!]*$", text)
+        if specific:
+            terms = set(re.findall(r"\w+", specific[1])) - {"the", "a", "an", "your", "it", "that"}
+            if terms and not terms.issubset(re.findall(r"\w+", value.casefold())):
+                return None  # Let document retrieval check before quoting unrelated rates.
+        matches = [entry.strip() for entry in entries if any(
+            word in re.findall(r"\w+", text) for word in re.findall(r"\w{4,}", entry.casefold())
+        )]
+        if len(matches) == 1 and all(re.search(r"\d", entry) for entry in entries):
+            value = matches[0]
+    if topic == "description":
+        value = f'{state.get("business_identity", "")} — {value}'
+    if topic == "Doctor availability":
+        # A posted schedule is not proof of an open appointment today.
+        schedule = {"en-IN": "Published schedule", "te-IN": "ప్రకటించిన సమయాలు",
+                    "hi-IN": "निर्धारित समय", "te-en-IN": "Doctor timings", "hi-en-IN": "Doctor timings"}
+        value = f"{schedule[language]} — {value}"
     return BusinessAnswer(topic, _FACT[language].format(value=value), source)
 
 

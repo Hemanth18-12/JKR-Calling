@@ -372,12 +372,13 @@ export function BusinessEditor({
             <h2 className="font-semibold">2. {profile.category} information</h2>
             <p className="text-sm text-muted-foreground">
               Use the offer field above for time-limited discounts. Upload
-              supporting documents in Knowledge after saving.
+              optional supporting documents in Knowledge. Publish to use these facts on new calls.
             </p>
             <div className={grid}>
               {[
                 ...new Set([
                   ...(categories[profile.category] ?? []),
+                  "FAQs", "Policies",
                   ...Object.keys(profile.facts),
                 ]),
               ].map((key) =>
