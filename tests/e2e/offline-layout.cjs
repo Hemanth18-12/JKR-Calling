@@ -23,6 +23,21 @@ async function run(){
       await ctx.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort())
       await ctx.addCookies([{name:'session',value:'mock',url:web}])
       const page=await ctx.newPage()
+      let items=[]
+      await page.route(web+'/api/v1/live-call/destinations**', async route=>{
+        const request=route.request()
+        const result={id,masked:'+12•••••0123',state:'pending',expires_at:new Date(Date.now()+300000).toISOString()}
+        if(request.method()==='DELETE') items=[]
+        if(request.method()==='POST'){
+          if(request.url().includes('/verify')){
+            if(request.postDataJSON().code!=='654321') return route.fulfill({status:400,json:{detail:'Incorrect code.'}})
+            result.state='verified'
+            result.expires_at=null
+          } else if(!request.postDataJSON().consent) throw new Error('Missing consent')
+          items=[result]
+        }
+        await route.fulfill({json:request.method()==='GET'?{items,enabled:true,can_send:true}:result})
+      })
       let errors=[]
       page.on('pageerror',e=>errors.push(e.message))
       for(const path of ['/','/signup','/app/dashboard','/app/agents','/app/agents/new','/app/agents/'+id+'/test','/app/agents/'+id+'/business','/app/contacts','/app/calls/'+id,'/app/knowledge/documents','/app/appointments','/app/billing','/app/calls','/app/integrations','/account-deletion']){
@@ -37,7 +52,30 @@ async function run(){
           await page.keyboard.press('Tab')
           await page.getByRole('textbox').first().fill('Sample store')
         }
-        if(path.endsWith('/test')) await page.getByRole('heading',{name:'Test Lab'}).waitFor({timeout:3000})
+        if(path.endsWith('/test')){
+          await page.getByRole('heading',{name:'Test Lab'}).waitFor({timeout:3000})
+          const lab=page.locator('#live-phone-test')
+          const button=name=>lab.getByRole('button',{name,exact:true})
+          await button('Add Test Number').click({timeout:5000})
+          await lab.locator('#lab-new-number').fill('+1 (202) 555-0123')
+          if(await button('Send verification code').isEnabled()) throw new Error('Expected consent gate')
+          await lab.getByLabel(/permission to receive/).check()
+          await button('Send verification code').click()
+          await lab.locator('#lab-code').fill('111111')
+          await button('Verify number').click()
+          await lab.getByText('Incorrect code.').waitFor({timeout:3000})
+          await lab.locator('#lab-code').fill('654321')
+          await button('Verify number').click()
+          await lab.getByText('Verified',{exact:true}).waitFor({timeout:3000})
+          if(!await lab.getByRole('radio').isChecked()) throw new Error('Selection missing')
+          if(await button('Place test call').isEnabled()) throw new Error('Call consent bypass')
+          if(await page.evaluate(()=>document.documentElement.scrollWidth)>width) throw new Error('Test number overflow')
+          await lab.screenshot({path:dir+'/verified-'+width+'.png'})
+          await lab.getByRole('button',{name:/Remove /}).click()
+          await button('Remove number').click()
+          await lab.getByText('Number removed.').waitFor({timeout:3000})
+          if(errors.length) throw new Error(errors.join(','))
+        }
         if(path.endsWith('/calls/'+id)) {
           await page.getByText('No conversation recorded.').waitFor({timeout:3000})
           if(await page.locator('audio').count()) throw new Error('Unexpected audio')

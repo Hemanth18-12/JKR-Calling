@@ -6,10 +6,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.deps import AuthContext, require_permission, workspace_db_for
-from app.modules.live_call import record_turns, service
+from app.modules.live_call import destinations, record_turns, service
 from app.modules.live_call.schemas import LiveTestCallCreate, LiveTestCallStarted
 
 router = APIRouter(prefix="/live-call", tags=["live-call"])
+router.include_router(destinations.router)
 
 
 @router.get("/audio/{audio_id}.wav")
@@ -39,6 +40,7 @@ async def start_live_test_call(
         workspace_id=auth.workspace_id,
         agent_id=payload.agent_id,
         to_number=payload.to_number,
+        destination_id=payload.destination_id,
         customer_name=payload.customer_name,
     )
     return LiveTestCallStarted(**result)

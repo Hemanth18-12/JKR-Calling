@@ -19,6 +19,7 @@ import Link from "next/link";
 import * as React from "react";
 
 import { isTerminalCall, isValidTestPhone } from "@/lib/call-test-state";
+import { TestDestinations } from "./test-destinations";
 import { inputStatusLabel, summarizeCall } from "@/lib/call-diagnostics";
 
 export function LiveRealCallCard({
@@ -31,6 +32,9 @@ export function LiveRealCallCard({
   const { toast } = useToast();
   const [customerName, setCustomerName] = React.useState("");
   const [toNumber, setToNumber] = React.useState("");
+  const [destinationId, setDestinationId] = React.useState("");
+  const dialNumber = toNumber.replace(/[ ()-]/g, "");
+  const ready = Boolean(destinationId) || isValidTestPhone(dialNumber);
   const [authorized, setAuthorized] = React.useState(false);
   const [calling, setCalling] = React.useState(false);
   const [started, setStarted] = React.useState<LiveTestCallStarted | null>(
@@ -88,7 +92,7 @@ export function LiveRealCallCard({
       active ||
       available === 0 ||
       !authorized ||
-      !isValidTestPhone(toNumber)
+      !ready
     )
       return;
     requestLock.current = true;
@@ -99,7 +103,7 @@ export function LiveRealCallCard({
     try {
       const result = await liveCallApi.start(workspaceId, {
         agent_id: agentId,
-        to_number: toNumber.trim(),
+        ...(destinationId ? { destination_id: destinationId } : { to_number: dialNumber }),
         customer_name: customerName.trim() || undefined,
       });
       setStarted(result);
@@ -196,36 +200,27 @@ export function LiveRealCallCard({
             </Link>
           </div>
         )}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="live-call-name">Customer name (optional)</Label>
-            <Input
-              id="live-call-name"
-              placeholder="Test customer"
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              disabled={active || calling}
-              className="mt-1"
-            />
-          </div>
-          <div>
-            <Label htmlFor="live-call-to">
-              Phone number (with country code)
-            </Label>
-            <Input
-              id="live-call-to"
-              type="tel"
-              placeholder="+91 …"
-              autoComplete="tel"
-              value={toNumber}
-              onChange={(e) => {
-                setToNumber(e.target.value);
-                setAuthorized(false);
-              }}
-              disabled={active || calling}
-              className="mt-1 font-mono"
-            />
-          </div>
+        <TestDestinations
+          workspaceId={workspaceId}
+          disabled={active || calling}
+          selected={destinationId}
+          manual={toNumber}
+          onChange={(id, number) => {
+            setDestinationId(id);
+            setToNumber(number);
+            setAuthorized(false);
+          }}
+        />
+        <div>
+          <Label htmlFor="live-call-name">Customer name (optional)</Label>
+          <Input
+            id="live-call-name"
+            placeholder="Test customer"
+            value={customerName}
+            onChange={(e) => setCustomerName(e.target.value)}
+            disabled={active || calling}
+            className="mt-1"
+          />
         </div>
         <label className="flex items-start gap-2 text-sm text-muted-foreground">
           <input
@@ -246,7 +241,7 @@ export function LiveRealCallCard({
         <Button
           onClick={call}
           loading={calling}
-          disabled={active || available === 0 || !authorized || !isValidTestPhone(toNumber)}
+          disabled={active || available === 0 || !authorized || !ready}
           className="w-full font-semibold"
         >
           <PhoneCall className="mr-1.5 h-4 w-4" />{" "}

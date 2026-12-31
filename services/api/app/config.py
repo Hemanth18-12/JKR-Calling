@@ -65,6 +65,10 @@ class Settings(BaseSettings):
 
     enable_live_calls: bool = False
     authorized_test_numbers: str = ""
+    testlab_verified_numbers_enabled: bool = False
+    testlab_otp_secret: str = ""
+    testlab_sms_service_sid: str = ""
+    testlab_sms_regions: str = ""  # comma-separated ISO country codes, deny by default
 
     # --- Live real-call test path (app/modules/live_call) — additive, off by
     # default; see docs comment in .env.example. ---
@@ -327,7 +331,11 @@ class Settings(BaseSettings):
 
     @property
     def authorized_test_numbers_list(self) -> list[str]:
-        return [n.strip() for n in self.authorized_test_numbers.split(",") if n.strip()]
+        # Render dashboard values can include literal outer quotes copied from dotenv.
+        value = self.authorized_test_numbers.strip()
+        if len(value) > 1 and value[0] in ("'", '"') and value[-1] == value[0]:
+            value = value[1:-1]
+        return [n.strip() for n in value.split(",") if n.strip()]
 
     @property
     def authorized_test_numbers_valid(self) -> bool:

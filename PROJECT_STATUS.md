@@ -1,3 +1,12 @@
+# Test Lab destination verification
+
+Branch `fix/dynamic-testlab-number-verification` starts from merged PR #28 at dd979ed. See [diagnosis, migration, activation and acceptance](docs/TESTLAB_NUMBERS.md). Backend 408020a and responsive web/Android flow d82b1c2 add an opt-in workspace grant alongside exact administrator approval. No real SMS, calls, paid API requests, production changes or merge were performed.
+
+- Migration 7bc612ae9031 passed local upgrade, downgrade, re-upgrade, fresh database and historical repair tests. The first full run exposed a repeat-create failure on a re-stamped schema. The migration now supports that case.
+- Final local PostgreSQL/Redis suite passed 1,130 tests with seven warnings. Fake SMS and mocked HTTP covered the authorization regression, ownership checks, expiry, concurrency, resend, replay, tenant isolation, revocation, opt-out and empty wallet. Production provider delivery and the private Render list remain unverified.
+- Next production build, TypeScript, 29 web tests and ESLint passed with 13 existing lint warnings. The offline browser fixture initially targeted the wrong origin. Correcting it to the same-origin SDK path yielded 75 passing layouts across five widths. Android debug APK, release bundle and lint passed with two warnings. APK v2 signature and AAB archive integrity passed. No physical device test was performed. Android uses the hosted Test Lab after web rollout.
+- Keep TESTLAB_VERIFIED_NUMBERS_ENABLED=false until sender setup, allowed countries and SMS spend are approved. ENABLE_LIVE_CALLS is a separate switch. The historical V3 review below describes the earlier release.
+
 # JKR Calling V3 review handoff
 
 Branch `phase/jkr-business-intelligence-v3` builds on `ea95100` and includes the prior local booking work. [Draft PR #28](https://github.com/Hemanth18-12/JKR-Calling/pull/28) targets main. No merge, production release, live call, paid inference, real message, payment, number purchase or Play publication was performed. GitHub ran the configured Vercel preview. This is a partial implementation awaiting field verification.
