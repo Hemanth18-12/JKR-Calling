@@ -270,6 +270,17 @@ export function AdminDashboard({
               )}
             </button>
 
+            <Link href="/admin/diagnostics">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs border-primary/30 text-primary hover:bg-primary/10"
+              >
+                <Activity className="h-3.5 w-3.5 mr-1.5" />
+                Diagnostics
+              </Button>
+            </Link>
+
             <Button
               variant="outline"
               size="sm"
