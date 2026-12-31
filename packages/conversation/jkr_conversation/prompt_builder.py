@@ -461,6 +461,33 @@ async def generate(
         from jkr_conversation.sales_flow import stage_question
         return stage_question("declined", language)
 
+    if decision.reason == "clarify_appointment_detail":
+        base = get_language_profile(language).base_language
+        if decision.target_field == "preferred_date":
+            return {
+                "en": "Would you prefer today, tomorrow, or another day?",
+                "te": "ఈ రోజు, రేపు లేదా మరో రోజు కావాలా అండి?",
+                "hi": "आज, कल या कोई और दिन ठीक रहेगा?",
+            }[base]
+        return {
+            "en": "Please tell me a time, including AM or PM.",
+            "te": "ఉదయమా, సాయంత్రమా, ఎన్ని గంటలకో చెప్పండి అండి.",
+            "hi": "सुबह या शाम कितने बजे आना चाहेंगे?",
+        }[base]
+
+    if decision.reason == "offer_alternative_slot":
+        from jkr_conversation.appointment_confirmation import recap_slot
+        prefix = {"en": "That time is unavailable.", "te": "ఆ సమయంలో ఖాళీ లేదు అండి.",
+                  "hi": "उस समय जगह खाली नहीं है।"}
+        return prefix[get_language_profile(language).base_language] + " " + recap_slot(state, language)
+
+    if (state.get("live_real_call") and state.get("sales_stage") == "booking"
+            and decision.reason in {"missing_required_field", "missing_appointment_slot"}
+            and decision.target_field in {"preferred_date", "preferred_time"}
+            and not decision.answer_question_first and not extraction.objection):
+        return _fallback_text(decision=decision, extraction=extraction, state=state, rag_chunks=rag_chunks,
+                              objective=objective, language=language)
+
     if decision.reason == "appointment_slot_unavailable":
         from jkr_conversation.language import lang_prefix
         return {

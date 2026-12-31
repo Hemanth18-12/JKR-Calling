@@ -213,3 +213,116 @@ async def test_goodbye_does_not_schedule_or_ask_again():
     assert goodbye.call_should_end
     assert not goodbye.tool_calls_requested
     assert "?" not in goodbye.reply_text
+
+
+def sales_state(language="en-IN"):
+    from jkr_conversation.state import new_conversation_state
+
+    return dict(new_conversation_state(objective="qualify_lead", language=language),
+                live_real_call=True, sales_stage="interest", timezone="Asia/Kolkata")
+
+
+async def test_real_call_interest_loop_transcript():
+    state = sales_state()
+    turns = []
+    for text in ("Okay, enough.", "You can confirm my appointment.", "Yes. Yes. Yes.", "yes got the call"):
+        result = await live_turn(text, state)
+        turns.append(result)
+        state = result.state
+    assert all("would you be interested" not in turn.reply_text.lower() for turn in turns)
+    assert all(not turn.tool_calls_requested and not turn.call_should_end for turn in turns)
+    assert all(turn.state["sales_stage"] == "booking" for turn in turns[1:])
+    assert state["product_interest"] == "interested"
+    assert state["awaiting_field"] == "preferred_date"
+    assert "preferred_date" not in state["known_fields"]
+
+
+@pytest.mark.parametrize("language,text,field", [
+    ("en-IN", "Confirm my appointment.", "preferred_date"),
+    ("en-IN", "You can confirm my appointment.", "preferred_date"),
+    ("en-IN", "Book my appointment.", "preferred_date"),
+    ("en-IN", "I want to book an appointment.", "preferred_date"),
+    ("en-IN", "Can I visit tomorrow?", "preferred_time"),
+    ("en-IN", "Schedule my appointment.", "preferred_date"),
+    ("en-IN", "Yes, book it.", "preferred_date"),
+    ("te-en-IN", "Appointment book చేయండి.", "preferred_date"),
+    ("te-en-IN", "రేపు appointment కావాలి.", "preferred_time"),
+    ("te-IN", "రేపు అపాయింట్‌మెంట్ కావాలి.", "preferred_time"),
+    ("hi-en-IN", "मेरा appointment बुक कर दीजिए।", "preferred_date"),
+    ("hi-IN", "मेरा अपॉइंटमेंट बुक कर दीजिए।", "preferred_date"),
+])
+async def test_appointment_intent_leaves_sales(language, text, field):
+    result = await live_turn(text, sales_state(language))
+    assert result.state["sales_stage"] == "booking"
+    assert result.state["awaiting_field"] == field
+    assert not result.tool_calls_requested
+
+
+async def test_slot_correction_and_verified_alternative_require_new_consent():
+    checked = []
+
+    async def available(slot):
+        checked.append(slot.strftime("%Y-%m-%d %H:%M %z"))
+        return slot.hour != 17 or slot.minute != 0
+
+    result = await live_turn("Book my appointment tomorrow at 5 PM", sales_state(), check_availability=available)
+    assert "5:30 PM" in result.reply_text and not result.tool_calls_requested
+    changed = await live_turn("Actually, change it to 6 PM", result.state, check_availability=available)
+    assert "tomorrow at 6:00 PM" in changed.reply_text and not changed.tool_calls_requested
+    moved = await live_turn("Change it to Friday", changed.state, check_availability=available)
+    assert "friday at 6:00 pm" in moved.reply_text.lower() and not moved.tool_calls_requested
+    accepted = await live_turn("Yes. Yes. Yes.", moved.state, check_availability=available)
+    assert len(accepted.tool_calls_requested) == 1
+    assert checked == ["2026-12-30 17:00 +0530", "2026-12-30 17:30 +0530",
+                       "2026-12-30 18:00 +0530", "2027-01-01 18:00 +0530", "2027-01-01 18:00 +0530"]
+
+
+async def test_no_offer_without_calendar_evidence():
+    async def unavailable(slot):
+        return False if slot.minute == 0 else None
+
+    result = await live_turn("Book my appointment tomorrow at 5 PM", sales_state(), check_availability=unavailable)
+    assert "5:30" not in result.reply_text and "pending_slot_iso" not in result.state
+    assert not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("text", ["No.", "Please end the call.", "Goodbye.", "Not interested."])
+async def test_decline_during_scheduling(text):
+    first = await live_turn("Confirm my appointment", sales_state())
+    stopped = await live_turn(text, first.state)
+    assert stopped.call_should_end and not stopped.tool_calls_requested
+
+
+async def test_unverified_availability_never_requests_booking():
+    async def unknown(slot):
+        return None
+
+    proposed = await live_turn("Book my appointment tomorrow at 5 PM", sales_state(), check_availability=unknown)
+    assert proposed.planner_reason == "appointment_availability_unverified"
+    assert "pending_slot_iso" not in proposed.state
+    repeated = await live_turn("Yes. Yes. Yes.", proposed.state, check_availability=unknown)
+    assert not repeated.tool_calls_requested and not proposed.tool_calls_requested
+
+
+async def test_acknowledgment_never_confirms_pending_time():
+    proposed = await live_turn("Book my appointment tomorrow at 5 PM", sales_state())
+    repeated = await live_turn("yes got the call", proposed.state)
+    assert not repeated.tool_calls_requested
+    assert repeated.planner_reason == "confirm_appointment_slot"
+
+
+async def test_repeated_affirmative_advances_only_one_sales_step():
+    offer = await live_turn("Yes. Yes. Yes.", sales_state())
+    assert offer.state["sales_stage"] == "offer"
+    assert not offer.tool_calls_requested
+    next_turn = await live_turn("Yes, book it.", offer.state)
+    assert next_turn.state["awaiting_field"] == "preferred_date"
+    assert not next_turn.tool_calls_requested
+
+
+@pytest.mark.parametrize("text", ["Don't confirm my appointment", "Did you confirm my appointment?",
+                                  "Can you check my existing appointment?", "I cannot visit tomorrow"])
+def test_no_new_appointment_for_denial_or_status_question(text):
+    from jkr_conversation.appointment_confirmation import requests_appointment
+
+    assert not requests_appointment(text)

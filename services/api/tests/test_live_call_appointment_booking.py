@@ -603,3 +603,48 @@ async def test_published_business_snapshot_in_media_turn():
     finally:
         await _cleanup(ws)
         await _cleanup(other["workspace_id"])
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_live_interest_to_exact_booking_receipt(enabled):
+    """Synthetic transcripts through the media handler and real workspace calendar."""
+    from app.config import Settings
+    from app.modules.live_call.transport.transitional_bridge import process_known_transcript_turn
+    from jkr_conversation.state import new_conversation_state
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.tools import Appointment
+    from jkr_db.session import workspace_scoped_session
+    from sqlalchemy import select
+    from zoneinfo import ZoneInfo
+
+    seed = await _seed_workspace_agent_and_call(tool_enabled=enabled)
+    ws, call = seed["workspace_id"], seed["call_session"]
+    runtime = {"business_identity": "Example Clinic", "recent_turns": [], "next_sequence_index": 1}
+    settings = Settings(_env_file=None, enable_live_calls=False)
+    try:
+        async with workspace_scoped_session(ws) as db:
+            current = await db.get(CallSession, call.id)
+            current.state = dict(new_conversation_state(objective="qualify_lead", language="en-IN"),
+                                 live_real_call=True, sales_stage="interest", timezone="Asia/Kolkata")
+        for speech in ("You can confirm my appointment.", "Tomorrow.", "5 PM.",
+                       "Actually, change it to 6 PM.", "Yes.", "Yes."):
+            async with workspace_scoped_session(ws) as db:
+                result = await process_known_transcript_turn(
+                    db, workspace_id=ws, agent_id=call.agent_id, call_session_id=call.id,
+                    speech_result=speech, stt_metadata={}, redis_state=runtime, settings=settings,
+                )
+                reply = result.reply_text.lower()
+                assert "would you be interested" not in reply
+                if speech != "Yes." or not enabled:
+                    assert "appointment is confirmed" not in reply
+                if speech == "Actually, change it to 6 PM.":
+                    assert "6:00 pm" in reply and "5:00 pm" not in reply
+            async with workspace_scoped_session(ws) as db:
+                rows = (await db.scalars(select(Appointment).where(Appointment.workspace_id == ws))).all()
+                assert len(rows) == int(enabled and speech == "Yes.")
+                if rows:
+                    assert rows[0].scheduled_for.astimezone(ZoneInfo("Asia/Kolkata")).hour == 18
+        if enabled:
+            assert "appointment is confirmed" in runtime["recent_turns"][-3]["text"].lower()
+    finally:
+        await _cleanup(ws)
