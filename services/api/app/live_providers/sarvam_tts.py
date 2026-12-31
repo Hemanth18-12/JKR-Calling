@@ -82,5 +82,6 @@ class SarvamTTS:
         if fallback is not None:
             return fallback
 
-        raise last_error or RuntimeError("Both Sarvam TTS and OpenAI TTS fallback failed to synthesize speech")
+        detail = f" ({last_error})" if last_error else ""
+        raise RuntimeError(f"Both Sarvam TTS and OpenAI TTS fallback failed to synthesize speech{detail}") from last_error
 
