@@ -78,6 +78,8 @@ def _classify_error(message: str, *, status_code: object = None) -> TTSFailureCl
         parsed_code = int(match.group(1)) if match else None
     if parsed_code in (401, 403):
         return TTSFailureClass.AUTH_ERROR
+    if parsed_code == 402:
+        return TTSFailureClass.PAYMENT_REQUIRED
     if parsed_code == 429:
         return TTSFailureClass.RATE_LIMIT
     if parsed_code is not None and parsed_code >= 500:
@@ -89,6 +91,8 @@ def _classify_error(message: str, *, status_code: object = None) -> TTSFailureCl
         return TTSFailureClass.TIMEOUT
     if "auth" in lower or "unauthorized" in lower or "forbidden" in lower:
         return TTSFailureClass.AUTH_ERROR
+    if "payment required" in lower or "insufficient credit" in lower or "billing" in lower:
+        return TTSFailureClass.PAYMENT_REQUIRED
     if "rate limit" in lower:
         return TTSFailureClass.RATE_LIMIT
     return TTSFailureClass.UNKNOWN

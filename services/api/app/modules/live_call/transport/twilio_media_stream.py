@@ -206,64 +206,102 @@ async def _connect_streaming_tts(
     alongside TTSStreamingSession, never on its own (spec §92-94: every
     streaming response goes through the coordinator, so a call without a
     live TTS connection has nothing for the coordinator to orchestrate)."""
-    from app.live_providers._speech_common import select_tts_provider
+    from app.live_providers._speech_common import ordered_tts_providers, tts_key_present
     from app.live_providers.streaming_tts import StreamingTTSConfig, TTSCallContext
+    from app.live_providers.tts_recovery import get_tts_circuit, record_tts_failure
     from app.modules.live_call.transport.coordinator import RealtimePipelineCoordinator
     from app.modules.live_call.transport.tts_bridge import TTSStreamingSession
 
-    t0 = time.perf_counter()
-    tts_session = None
-    try:
-        if select_tts_provider(settings) == "cartesia":
-            from app.live_providers.cartesia_streaming_tts import CartesiaStreamingTTS
+    candidates = [
+        name
+        for name in ordered_tts_providers(settings)
+        if name in ("sarvam", "cartesia", "inworld")
+        and tts_key_present(settings, name)
+        and get_tts_circuit(f"{name}_tts").available()
+    ]
+    if not candidates:
+        candidates = [
+            name
+            for name in ordered_tts_providers(settings)
+            if name in ("sarvam", "cartesia", "inworld") and tts_key_present(settings, name)
+        ]
 
-            api_key = settings.cartesia_api_key
-            model = getattr(settings, "cartesia_model", "sonic-3.6")
-            provider = CartesiaStreamingTTS(api_key=api_key, model=model)
-            provider_factory = lambda: CartesiaStreamingTTS(api_key=api_key, model=model)
-        else:
-            from app.live_providers.sarvam_streaming_tts import SarvamStreamingTTS
+    for chosen in candidates:
+        t0 = time.perf_counter()
+        tts_session = None
+        route_label = chosen
+        model = ""
+        try:
+            if chosen == "cartesia":
+                from app.live_providers.cartesia_streaming_tts import CartesiaStreamingTTS
 
-            api_key = settings.sarvam_tts_api_key or settings.sarvam_api_key
-            provider = SarvamStreamingTTS(api_key=api_key)
-            provider_factory = lambda: SarvamStreamingTTS(api_key=api_key)  # P7 §82 — fresh instance per reconnect attempt
+                api_key = settings.cartesia_api_key
+                model = getattr(settings, "cartesia_model", "sonic-3.6")
+                provider = CartesiaStreamingTTS(api_key=api_key, model=model)
+                provider_factory = lambda k=api_key, m=model: CartesiaStreamingTTS(api_key=k, model=m)
+                route_label = f"cartesia {model}"
+                cfg_model = model
+                voice_id = getattr(settings, "cartesia_voice_id", None) if tts_speaker is None else tts_speaker
+            elif chosen == "inworld":
+                from app.live_providers.inworld_streaming_tts import InworldStreamingTTS
 
-        tts_session = TTSStreamingSession(
-            provider=provider, media_session=session,
-            provider_factory=provider_factory,
-        )
-        await asyncio.wait_for(tts_session.start(
-            config=StreamingTTSConfig(target_language_code=language_code, voice_id=tts_speaker, pace=tts_pace),
-            context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
-        ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
-    except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
-        from app.live_providers.tts_recovery import record_tts_failure
-        tts_name = "cartesia_tts" if select_tts_provider(settings) == "cartesia" else "sarvam_tts"
-        err = record_tts_failure(tts_name, exc)
-        session.record_timing("tts_connect_failed", (time.perf_counter() - t0) * 1000)
+                api_key = settings.inworld_api_key
+                model = getattr(settings, "inworld_tts_model", "inworld-tts-2-flash")
+                default_voice = getattr(settings, "inworld_tts_voice_id", "Riya")
+                provider = InworldStreamingTTS(api_key=api_key, model=model, default_voice_id=default_voice)
+                provider_factory = lambda k=api_key, m=model, v=default_voice: InworldStreamingTTS(
+                    api_key=k, model=m, default_voice_id=v
+                )
+                route_label = f"inworld {model}"
+                cfg_model = model
+                voice_id = default_voice
+            else:
+                from app.live_providers.sarvam_streaming_tts import SarvamStreamingTTS
+
+                api_key = settings.sarvam_tts_api_key or settings.sarvam_api_key
+                model = getattr(settings, "sarvam_tts_model", "bulbul:v3")
+                provider = SarvamStreamingTTS(api_key=api_key)
+                provider_factory = lambda k=api_key: SarvamStreamingTTS(api_key=k)  # P7 §82 — fresh instance per reconnect attempt
+                route_label = f"sarvam {model}"
+                cfg_model = model
+                voice_id = tts_speaker
+
+            tts_session = TTSStreamingSession(
+                provider=provider, media_session=session,
+                provider_factory=provider_factory,
+            )
+            await asyncio.wait_for(tts_session.start(
+                config=StreamingTTSConfig(
+                    model=cfg_model, target_language_code=language_code, voice_id=voice_id, pace=tts_pace
+                ),
+                context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
+            ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
+            tts_name = f"{chosen}_tts"
+            err = record_tts_failure(tts_name, exc)
+            session.record_timing("tts_connect_failed", (time.perf_counter() - t0) * 1000)
+            log_event(
+                "tts_stream_connect_failed", call_session_id=session.call_session_id,
+                error_type=type(exc).__name__, provider=tts_name,
+                http_status=err.status_code, category=err.category,
+            )
+            if tts_session is not None:
+                try:
+                    await asyncio.wait_for(tts_session.close(), timeout=1.0)
+                except Exception:
+                    pass
+            continue
         log_event(
-            "tts_stream_connect_failed", call_session_id=session.call_session_id,
-            error_type=type(exc).__name__, provider=tts_name,
-            http_status=err.status_code, category=err.category,
+            "tts_stream_connected", call_session_id=session.call_session_id,
+            connect_ms=int((time.perf_counter() - t0) * 1000),
         )
-        if tts_session is not None:
-            try:
-                await asyncio.wait_for(tts_session.close(), timeout=1.0)
-            except Exception:
-                pass
+        session.voice_routes["streaming_voice"] = route_label
+        session.record_timing("tts_connect", (time.perf_counter() - t0) * 1000)
+        session.tts_streaming_session = tts_session
+        coordinator = RealtimePipelineCoordinator(call_session_id=session.call_session_id, media_session=session)
+        coordinator.attach_tts_session(tts_session)
+        session.pipeline_coordinator = coordinator
         return
-    log_event(
-        "tts_stream_connected", call_session_id=session.call_session_id,
-        connect_ms=int((time.perf_counter() - t0) * 1000),
-    )
-    session.voice_routes["streaming_voice"] = (
-        "cartesia " + model if select_tts_provider(settings) == "cartesia" else "sarvam bulbul:v3"
-    )
-    session.record_timing("tts_connect", (time.perf_counter() - t0) * 1000)
-    session.tts_streaming_session = tts_session
-    coordinator = RealtimePipelineCoordinator(call_session_id=session.call_session_id, media_session=session)
-    coordinator.attach_tts_session(tts_session)
-    session.pipeline_coordinator = coordinator
 
 
 async def _processing_loop(

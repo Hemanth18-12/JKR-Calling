@@ -92,6 +92,30 @@ services:
         sync: false
       - key: GROQ_STREAMING_LLM_ENABLED
         sync: false
+      - key: GROQ_LLM_MODEL
+        sync: false
+      - key: GROQ_FALLBACK_LLM_MODEL
+        sync: false
+      - key: INWORLD_API_KEY
+        sync: false
+      - key: INWORLD_TTS_MODEL
+        sync: false
+      - key: INWORLD_TTS_VOICE_ID
+        sync: false
+      - key: INWORLD_STT_ENABLED
+        sync: false
+      - key: INWORLD_STT_MODEL
+        sync: false
+      - key: INWORLD_LLM_ENABLED
+        sync: false
+      - key: INWORLD_LLM_MODEL
+        sync: false
+      - key: STT_PROVIDER_ORDER
+        sync: false
+      - key: TTS_PROVIDER_ORDER
+        sync: false
+      - key: LLM_PROVIDER_ORDER
+        sync: false
       - key: CONVERSATION_ENGINE_MODE
         sync: false
       - key: LLM_RESPONSE_MODE
@@ -108,9 +132,15 @@ services:
         sync: false
       - key: SARVAM_TTS_API_KEY
         sync: false
+      - key: SARVAM_TTS_MODEL
+        sync: false
+      - key: SARVAM_STT_MODEL
+        sync: false
       - key: TTS_PROVIDER
         value: sarvam
       - key: CARTESIA_API_KEY
+        sync: false
+      - key: CARTESIA_MODEL
         sync: false
       - key: S3_ENDPOINT_URL
         sync: false

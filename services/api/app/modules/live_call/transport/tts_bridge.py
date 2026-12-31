@@ -456,7 +456,12 @@ class TTSStreamingSession:
                     from app.live_providers.tts_recovery import record_tts_failure
                     status_code = 402 if event.failure_class.value == "payment_required" else 401
                     cls_name = type(self._provider).__name__.lower()
-                    route_name = "sarvam_tts" if "sarvam" in cls_name else "cartesia_tts" if "cartesia" in cls_name else cls_name
+                    route_name = (
+                        "sarvam_tts" if "sarvam" in cls_name
+                        else "cartesia_tts" if "cartesia" in cls_name
+                        else "inworld_tts" if "inworld" in cls_name
+                        else cls_name
+                    )
                     record_tts_failure(
                         route_name,
                         ProviderSpeechError(route_name, status_code=status_code),
