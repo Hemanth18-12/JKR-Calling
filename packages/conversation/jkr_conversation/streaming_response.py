@@ -76,6 +76,8 @@ class StreamingGenerationResult:
     ttft_ms: int | None
     first_speakable_chunk_ms: int | None
     full_generation_ms: int
+    provider: str | None = None
+    model: str | None = None
 
 
 @dataclass
@@ -111,6 +113,8 @@ class StreamingResponseAssembler:
         failed = False
         failure_message: str | None = None
         cancelled = False
+        provider: str | None = None
+        model: str | None = None
 
         gen = event_stream.__aiter__()
         try:
@@ -121,6 +125,10 @@ class StreamingResponseAssembler:
                 outcome = self._handle_event(
                     event, response_id=response_id, generation_id=generation_id, t0=t0, chunk_index=len(chunks),
                 )
+                if outcome.provider is not None:
+                    provider = outcome.provider
+                if outcome.model is not None:
+                    model = outcome.model
                 if outcome.ttft_ms is not None and ttft_ms is None:
                     ttft_ms = outcome.ttft_ms
                 for new_chunk in outcome.new_chunks:
@@ -173,6 +181,7 @@ class StreamingResponseAssembler:
             chunks=chunks, cancelled=cancelled, failed=failed, failure_message=failure_message,
             input_tokens=input_tokens, output_tokens=output_tokens, ttft_ms=ttft_ms,
             first_speakable_chunk_ms=first_chunk_ms, full_generation_ms=full_generation_ms,
+            provider=provider, model=model,
         )
 
     @staticmethod
@@ -192,12 +201,14 @@ class StreamingResponseAssembler:
         usage: tuple[int | None, int | None] | None = None
         failed: bool = False
         failure_message: str | None = None
+        provider: str | None = None
+        model: str | None = None
 
     def _handle_event(
         self, event: LLMStreamEvent, *, response_id: str, generation_id: str, t0: float, chunk_index: int,
     ) -> StreamingResponseAssembler._EventOutcome:
         if isinstance(event, LLMResponseStarted):
-            return self._EventOutcome()
+            return self._EventOutcome(provider=event.provider, model=event.model)
         if isinstance(event, TextDelta):
             if not event.text:
                 return self._EventOutcome()

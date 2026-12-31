@@ -16,14 +16,17 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
   Database,
   LogOut,
   MessageSquare,
   PhoneCall,
   RefreshCw,
+  Route,
   Server,
   ShieldAlert,
   ShieldCheck,
@@ -36,10 +39,14 @@ import { useRouter } from "next/navigation";
 import * as React from "react";
 
 import {
+  ALL_PROVIDER_STATUSES,
   buildRecommendations,
   circuitBadgeVariant,
   circuitStatusLabel,
   explainTwilioErrorCode,
+  formatDiagnosticTimestamp,
+  orderProviderCards,
+  providerStatusBadge,
 } from "@/lib/provider-diagnostics-helpers";
 
 interface AdminProviderDiagnosticsProps {
@@ -47,6 +54,29 @@ interface AdminProviderDiagnosticsProps {
   initialReport: ProviderDiagnosticsReport | null;
   initialError?: string | null;
   initialErrorStatus?: number | null;
+}
+
+function providerIcon(category: string, id: string) {
+  const key = `${id} ${category}`.toLowerCase();
+  if (key.includes("postgres") || key.includes("database")) {
+    return <Database className="h-4 w-4 text-muted-foreground shrink-0" />;
+  }
+  if (key.includes("redis") || key.includes("runtime") || key.includes("render")) {
+    return <Server className="h-4 w-4 text-muted-foreground shrink-0" />;
+  }
+  if (key.includes("twilio") && !key.includes("whatsapp")) {
+    return <PhoneCall className="h-4 w-4 text-muted-foreground shrink-0" />;
+  }
+  if (key.includes("whatsapp")) {
+    return <MessageSquare className="h-4 w-4 text-muted-foreground shrink-0" />;
+  }
+  if (key.includes("tts") || key.includes("sarvam_tts")) {
+    return <Volume2 className="h-4 w-4 text-primary shrink-0" />;
+  }
+  if (key.includes("llm") || key.includes("openai")) {
+    return <Cpu className="h-4 w-4 text-muted-foreground shrink-0" />;
+  }
+  return <Zap className="h-4 w-4 text-muted-foreground shrink-0" />;
 }
 
 export function AdminProviderDiagnostics({
@@ -92,7 +122,9 @@ export function AdminProviderDiagnostics({
         } else if (err.status === 403) {
           setError("Access restricted: Only the authorized platform super-admin account can run provider diagnostics.");
         } else if (err.status === 502 || err.status === 503 || err.status === 504) {
-          setError(`Backend temporarily unavailable (HTTP ${err.status}). Render may be waking up from sleep — wait 15–30 seconds and retry.`);
+          setError(
+            `Backend temporarily unavailable (HTTP ${err.status}). Render may be waking up from sleep — wait 15–30 seconds and retry.`
+          );
         } else {
           setError(err.message || `Diagnostics request failed (HTTP ${err.status}).`);
         }
@@ -145,10 +177,15 @@ export function AdminProviderDiagnostics({
   const recommendations = report ? buildRecommendations(report) : [];
   const criticalCount = recommendations.filter((r) => r.severity === "critical").length;
   const warningCount = recommendations.filter((r) => r.severity === "warning").length;
+  const structuredCards = report ? orderProviderCards(report.providers) : [];
+  const hasStructuredProviders = structuredCards.length > 0;
 
   const waMessages = (report?.probes?.twilio?.recent_messages ?? []).filter(
     (m) => m.channel === "whatsapp"
   );
+  const wa63007Count = waMessages.filter((m) => String(m.error_code) === "63007").length;
+  const contentTemplates = report?.probes?.twilio?.content_templates;
+  const emptyContentTemplates = Array.isArray(contentTemplates) && contentTemplates.length === 0;
 
   return (
     <div className="min-h-screen bg-background text-foreground">
@@ -207,9 +244,9 @@ export function AdminProviderDiagnostics({
         {/* Control Bar */}
         <Card className="border-primary/25 bg-gradient-to-br from-primary/5 via-surface to-surface">
           <CardContent className="p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight">Live Backend Readiness & Quota Check</h1>
+                <h1 className="text-lg font-bold tracking-tight">Live Backend Readiness &amp; Quota Check</h1>
                 {report && (
                   <Badge variant="outline" className="font-mono text-[11px]">
                     {report.env} · {report.git_commit ? report.git_commit.slice(0, 8) : "unknown"}
@@ -220,12 +257,12 @@ export function AdminProviderDiagnostics({
                 Runs securely through the authenticated super-admin session proxy using Render environment variables.
                 No API keys, tokens, or full phone numbers are exposed. Zero phone calls or WhatsApp messages are sent.
               </p>
-              <label className="inline-flex items-center gap-2 pt-1 text-xs text-muted-foreground cursor-pointer select-none">
+              <label className="inline-flex items-start sm:items-center gap-2 pt-1 text-xs text-muted-foreground cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={includeSarvamProbe}
                   onChange={(e) => setIncludeSarvamProbe(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-border accent-primary"
+                  className="mt-0.5 sm:mt-0 h-3.5 w-3.5 shrink-0 rounded border-border accent-primary"
                 />
                 <span>
                   Include opt-in 2-char Sarvam TTS check (<code className="font-mono text-[11px]">probe_sarvam_tts=true</code>,
@@ -257,11 +294,11 @@ export function AdminProviderDiagnostics({
         {error && (
           <Card className="border-rose-500/40 bg-rose-500/10">
             <CardContent className="p-4 flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5 text-sm text-rose-300">
+              <div className="flex items-start gap-2.5 text-sm text-rose-300 min-w-0">
                 <ShieldAlert className="h-5 w-5 shrink-0 mt-0.5 text-rose-400" />
-                <div>
+                <div className="min-w-0">
                   <p className="font-semibold">Diagnostics Unavailable</p>
-                  <p className="text-xs text-rose-200/90 mt-0.5">{error}</p>
+                  <p className="text-xs text-rose-200/90 mt-0.5 break-words">{error}</p>
                 </div>
               </div>
               {errorStatus === 401 && (
@@ -278,7 +315,7 @@ export function AdminProviderDiagnostics({
         {/* Snapshot Summary Strip */}
         {report && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground px-1">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span>
                 Mode:{" "}
                 <strong className="text-foreground">
@@ -297,7 +334,7 @@ export function AdminProviderDiagnostics({
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {criticalCount > 0 && <Badge variant="danger">{criticalCount} critical</Badge>}
               {warningCount > 0 && <Badge variant="warning">{warningCount} warnings</Badge>}
               {criticalCount === 0 && warningCount === 0 && report.probe_executed && (
@@ -307,8 +344,281 @@ export function AdminProviderDiagnostics({
           </div>
         )}
 
-        {/* 8 Core Readiness Cards */}
-        {report && (
+        {/* Routing Order Card */}
+        {report?.routing && (
+          <Card className="border-border/80 bg-surface">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm flex items-center gap-2">
+                <Route className="h-4 w-4 text-primary" />
+                Effective Provider Routing Order
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Primary-to-fallback execution order configured on the backend runtime.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 md:grid-cols-3 text-xs">
+              {[
+                { label: "STT", order: report.routing.stt_order ?? [] },
+                { label: "LLM", order: report.routing.llm_order ?? [] },
+                { label: "TTS", order: report.routing.tts_order ?? [] },
+              ].map((lane) => (
+                <div
+                  key={lane.label}
+                  className="rounded-lg border border-border/70 bg-surface-raised/30 p-3 space-y-2 min-w-0"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold tracking-wide text-foreground">{lane.label}</span>
+                    <Badge variant="outline" className="text-[10px] py-0 font-mono">
+                      {lane.order.length} route{lane.order.length === 1 ? "" : "s"}
+                    </Badge>
+                  </div>
+                  {lane.order.length === 0 ? (
+                    <p className="text-muted-foreground font-mono">none</p>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {lane.order.map((provider, idx) => (
+                        <React.Fragment key={`${lane.label}-${provider}-${idx}`}>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                              idx === 0
+                                ? "border-primary/40 bg-primary/10 text-primary font-semibold"
+                                : "border-border/70 bg-background/60 text-foreground/85"
+                            }`}
+                          >
+                            <span className="text-[10px] text-muted-foreground">{idx + 1}.</span>
+                            {provider}
+                          </span>
+                          {idx < lane.order.length - 1 && (
+                            <ArrowRight className="h-3 w-3 text-muted-foreground shrink-0" />
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Structured Provider Health Matrix (preferred when backend returns report.providers) */}
+        {report && hasStructuredProviders && (
+          <section className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-1">
+              <div>
+                <h2 className="text-sm font-semibold text-foreground">
+                  Provider &amp; Infrastructure Health ({structuredCards.length})
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Per-provider configuration, verification, model coverage, auth/quota state, circuit cooldown, and remediation.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ALL_PROVIDER_STATUSES.map((status) => {
+                  const meta = providerStatusBadge(status);
+                  return (
+                    <Badge
+                      key={status}
+                      variant={meta.variant}
+                      className={`text-[10px] py-0 px-2 ${meta.className}`}
+                    >
+                      {meta.label}
+                    </Badge>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {structuredCards.map(({ id, displayName, primary, card }) => {
+                const badge = providerStatusBadge(card.status);
+                const languages = card.supported_languages ?? [];
+                return (
+                  <Card
+                    key={id}
+                    className={`min-w-0 ${primary ? "border-primary/45 bg-surface" : "border-border/80 bg-surface"}`}
+                  >
+                    <CardHeader className="pb-2 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <CardTitle className="text-sm flex items-center gap-1.5 min-w-0">
+                          {providerIcon(card.category, id)}
+                          <span className="truncate">{displayName}</span>
+                        </CardTitle>
+                        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                          {primary && (
+                            <Badge variant="default" className="text-[10px] py-0">
+                              Primary
+                            </Badge>
+                          )}
+                          <Badge variant="outline" className="text-[10px] py-0">
+                            {card.category}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={badge.variant} className={`text-[11px] ${badge.className}`}>
+                          {badge.label}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px] py-0 font-mono">
+                          {card.configured ? "configured" : "missing config"}
+                        </Badge>
+                        <Badge variant="outline" className="text-[10px] py-0 font-mono">
+                          {card.verified ? "verified" : "unverified"}
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-2 text-xs">
+                      <dl className="space-y-1 text-muted-foreground">
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Active model</dt>
+                          <dd className="font-mono text-foreground text-right break-all">
+                            {card.active_model || "—"}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Languages</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {languages.length > 0 ? languages.join(", ") : "—"}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Auth status</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {card.auth_status || "—"}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Quota status</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {card.quota_status || "—"}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Circuit</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {card.circuit_state || "—"}
+                            {card.cooldown_seconds && card.cooldown_seconds > 0
+                              ? ` (${card.cooldown_seconds}s cooldown)`
+                              : ""}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Last HTTP</dt>
+                          <dd className="font-mono text-foreground text-right">
+                            {card.last_http_status ?? "—"}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Last success</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {formatDiagnosticTimestamp(card.last_success_at)}
+                          </dd>
+                        </div>
+                        <div className="flex items-start justify-between gap-3">
+                          <dt className="shrink-0">Last failure</dt>
+                          <dd className="font-mono text-foreground text-right break-words">
+                            {formatDiagnosticTimestamp(card.last_failure_at)}
+                          </dd>
+                        </div>
+                      </dl>
+
+                      {card.detail && (
+                        <p className="text-[11px] text-foreground/85 border-t border-border/60 pt-2 break-words">
+                          {card.detail}
+                        </p>
+                      )}
+                      {card.remediation && (
+                        <div className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-200 break-words">
+                          <span className="font-semibold text-amber-300">Remediation: </span>
+                          {card.remediation}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Probe Telemetry Details when structured cards are active */}
+        {report && hasStructuredProviders && report.probes && (
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm">Live Probe Telemetry (Non-Billable)</CardTitle>
+              <CardDescription className="text-xs">
+                Raw counts, target model availability, and probe latencies returned during the latest run.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              {[
+                { label: "Inworld Voices", probe: report.probes.inworld_voices },
+                { label: "Inworld Models", probe: report.probes.inworld_models },
+                { label: "Groq Models", probe: report.probes.groq_models },
+                { label: "Cartesia Voices", probe: report.probes.cartesia_voices },
+                { label: "OpenAI Models", probe: report.probes.openai_models },
+                { label: "Sarvam 2-char TTS", probe: report.probes.sarvam_tts_minimal },
+              ]
+                .filter((item) => item.probe)
+                .map(({ label, probe }) => (
+                  <div
+                    key={label}
+                    className="rounded-lg border border-border/70 bg-surface-raised/30 p-3 space-y-1 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">{label}</span>
+                      <Badge
+                        variant={probe?.ok ? "success" : probe?.http_status === 429 ? "warning" : "danger"}
+                        className="text-[10px] py-0"
+                      >
+                        {probe?.http_status ? `HTTP ${probe.http_status}` : probe?.ok ? "OK" : probe?.error_type ?? "ERR"}
+                      </Badge>
+                    </div>
+                    {probe?.elapsed_ms !== undefined && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Latency</span>
+                        <span className="font-mono text-foreground">{probe.elapsed_ms} ms</span>
+                      </div>
+                    )}
+                    {probe?.model_count !== undefined && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Models listed</span>
+                        <span className="font-mono text-foreground">{probe.model_count}</span>
+                      </div>
+                    )}
+                    {probe?.voice_count !== undefined && (
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>Voices accessible</span>
+                        <span className="font-mono text-foreground">{probe.voice_count}</span>
+                      </div>
+                    )}
+                    {Array.isArray(probe?.available_target_models) && (
+                      <div className="pt-1 text-muted-foreground">
+                        <span className="block">Target models available:</span>
+                        <span className="font-mono text-foreground break-all">
+                          {probe.available_target_models.length > 0
+                            ? probe.available_target_models.join(", ")
+                            : "none"}
+                        </span>
+                      </div>
+                    )}
+                    {probe?.retry_after && (
+                      <div className="flex justify-between text-amber-400">
+                        <span>Retry-After</span>
+                        <span className="font-mono">{probe.retry_after}s</span>
+                      </div>
+                    )}
+                    {probe?.note && (
+                      <p className="text-[11px] text-muted-foreground break-words pt-1">{probe.note}</p>
+                    )}
+                  </div>
+                ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Legacy 8 Core Readiness Cards (graceful fallback during backend rollout) */}
+        {report && !hasStructuredProviders && (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {/* 1. Sarvam AI */}
             <Card className="border-primary/40 bg-surface">
@@ -344,7 +654,11 @@ export function AdminProviderDiagnostics({
                   <div className="flex justify-between">
                     <span>TTS Key</span>
                     <span className="font-mono text-foreground">
-                      {report.credentials_present.sarvam_tts_api_key ? "dedicated" : report.credentials_present.sarvam_api_key ? "shared" : "missing"}
+                      {report.credentials_present.sarvam_tts_api_key
+                        ? "dedicated"
+                        : report.credentials_present.sarvam_api_key
+                        ? "shared"
+                        : "missing"}
                     </span>
                   </div>
                   <div className="flex justify-between">
@@ -453,6 +767,11 @@ export function AdminProviderDiagnostics({
                       <span className="font-mono">{report.probes.openai_models.retry_after}s</span>
                     </div>
                   )}
+                  {report.probes?.openai_models?.http_status === 403 && (
+                    <p className="text-[11px] text-amber-300 border-t border-border/60 pt-1.5">
+                      403 indicates a restricted project key (missing <code className="font-mono">models.read</code> scope) or org/region block — distinct from invalid key 401.
+                    </p>
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -467,7 +786,7 @@ export function AdminProviderDiagnostics({
                   </CardTitle>
                   <Badge variant="outline" className="text-[10px]">Fast LLM</Badge>
                 </div>
-                <CardDescription className="text-xs">Low-latency LLM inference</CardDescription>
+                <CardDescription className="text-xs">Low-latency LLM &amp; STT inference</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
                 <Badge
@@ -492,6 +811,14 @@ export function AdminProviderDiagnostics({
                     <div className="flex justify-between">
                       <span>Models Listed</span>
                       <span className="font-mono text-foreground">{report.probes.groq_models.model_count}</span>
+                    </div>
+                  )}
+                  {Array.isArray(report.probes?.groq_models?.available_target_models) && (
+                    <div className="flex justify-between gap-2">
+                      <span className="shrink-0">Target Models</span>
+                      <span className="font-mono text-foreground text-right break-all">
+                        {report.probes.groq_models.available_target_models.join(", ") || "none"}
+                      </span>
                     </div>
                   )}
                   {report.probes?.groq_models?.elapsed_ms !== undefined && (
@@ -720,11 +1047,11 @@ export function AdminProviderDiagnostics({
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2">
                 {criticalCount > 0 ? (
-                  <XCircle className="h-4 w-4 text-rose-400" />
+                  <XCircle className="h-4 w-4 text-rose-400 shrink-0" />
                 ) : warningCount > 0 ? (
-                  <AlertTriangle className="h-4 w-4 text-amber-400" />
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
                 ) : (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
                 )}
                 Quota Errors, Missing Config &amp; Recommended Fixes
               </CardTitle>
@@ -742,7 +1069,7 @@ export function AdminProviderDiagnostics({
                 recommendations.map((item, idx) => (
                   <div
                     key={`${item.provider}-${idx}`}
-                    className={`rounded-lg border p-3 text-xs space-y-1 ${
+                    className={`rounded-lg border p-3 text-xs space-y-1 min-w-0 ${
                       item.severity === "critical"
                         ? "border-rose-500/30 bg-rose-500/5"
                         : item.severity === "warning"
@@ -765,8 +1092,8 @@ export function AdminProviderDiagnostics({
                       </Badge>
                       <span className="font-semibold text-foreground">{item.provider}</span>
                     </div>
-                    <p className="text-foreground/90">{item.issue}</p>
-                    <p className="text-muted-foreground">Fix: {item.fix}</p>
+                    <p className="text-foreground/90 break-words">{item.issue}</p>
+                    <p className="text-muted-foreground break-words">Fix: {item.fix}</p>
                   </div>
                 ))
               )}
@@ -790,24 +1117,24 @@ export function AdminProviderDiagnostics({
                 <CardContent className="space-y-2 text-xs text-muted-foreground">
                   <div>
                     <span className="text-foreground/80 font-medium">STT Routes: </span>
-                    <span className="font-mono">{info.stt_routes.join(" → ") || "none"}</span>
+                    <span className="font-mono break-words">{info.stt_routes.join(" → ") || "none"}</span>
                   </div>
                   <div>
                     <span className="text-foreground/80 font-medium">TTS Routes: </span>
-                    <span className="font-mono">{info.tts_routes.join(" → ") || "none"}</span>
+                    <span className="font-mono break-words">{info.tts_routes.join(" → ") || "none"}</span>
                   </div>
                   {info.speech_blockers.length > 0 && (
-                    <div className="text-rose-400">
+                    <div className="text-rose-400 break-words">
                       Speech blockers: {info.speech_blockers.join("; ")}
                     </div>
                   )}
                   {info.call_blockers.length > 0 && (
-                    <div className="text-rose-400">
+                    <div className="text-rose-400 break-words">
                       Call blockers: {info.call_blockers.join("; ")}
                     </div>
                   )}
                   {info.warnings.length > 0 && (
-                    <div className="text-amber-400">Warnings: {info.warnings.join("; ")}</div>
+                    <div className="text-amber-400 break-words">Warnings: {info.warnings.join("; ")}</div>
                   )}
                 </CardContent>
               </Card>
@@ -818,7 +1145,7 @@ export function AdminProviderDiagnostics({
         {/* Recent Twilio Activity (Redacted) */}
         {report?.probes?.twilio && (
           <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
+            <Card className="min-w-0">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">Recent Twilio Calls (Last 5)</CardTitle>
                 <CardDescription className="text-xs">Masked SIDs and last-4 digits only</CardDescription>
@@ -855,7 +1182,7 @@ export function AdminProviderDiagnostics({
                   <div className="pt-2 border-t border-border/60 space-y-1">
                     <p className="font-semibold text-amber-400">Recent Twilio Error Notifications</p>
                     {(report.probes.twilio.recent_error_notifications ?? []).slice(0, 5).map((n, idx) => (
-                      <div key={idx} className="text-[11px] text-muted-foreground">
+                      <div key={idx} className="text-[11px] text-muted-foreground break-words">
                         <span className="font-mono text-foreground">{n.error_code}</span>{" "}
                         ({n.call_sid_masked ?? "no-call"}):{" "}
                         {explainTwilioErrorCode(n.error_code) ?? "Check Twilio Debugger."}
@@ -866,7 +1193,7 @@ export function AdminProviderDiagnostics({
               </CardContent>
             </Card>
 
-            <Card>
+            <Card className="min-w-0">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">Recent WhatsApp Messages (Redacted)</CardTitle>
                 <CardDescription className="text-xs">
@@ -874,6 +1201,21 @@ export function AdminProviderDiagnostics({
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
+                {(wa63007Count > 0 || emptyContentTemplates) && (
+                  <div className="rounded-lg border border-rose-500/35 bg-rose-500/5 p-2.5 text-[11px] space-y-1 text-rose-200 break-words">
+                    <p className="font-semibold text-rose-300">
+                      WhatsApp Sender / Template Remediation ({wa63007Count > 0 ? `error 63007 × ${wa63007Count}` : "content_templates: []"})
+                    </p>
+                    {wa63007Count > 0 && <p>{explainTwilioErrorCode("63007")}</p>}
+                    {emptyContentTemplates && (
+                      <p>
+                        No approved Content Templates found (<code className="font-mono">content_templates: []</code>). Create and approve
+                        WhatsApp Content Templates (<code className="font-mono">HX...</code>) in Twilio Messaging → Content Template Builder.
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {waMessages.length === 0 ? (
                   <p className="text-muted-foreground">No recent WhatsApp messages in last 10 Twilio records.</p>
                 ) : (
@@ -890,10 +1232,10 @@ export function AdminProviderDiagnostics({
                       <tbody>
                         {waMessages.map((m, idx) => (
                           <tr key={`${m.sid_masked}-${idx}`} className="border-b border-border/30">
-                            <td className="py-1.5 pr-2 font-mono">{m.sid_masked ?? "—"}</td>
-                            <td className="py-1.5 pr-2 font-mono">{m.to_masked ?? "—"}</td>
-                            <td className="py-1.5 pr-2 font-mono">{m.status ?? "—"}</td>
-                            <td className="py-1.5">
+                            <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{m.sid_masked ?? "—"}</td>
+                            <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{m.to_masked ?? "—"}</td>
+                            <td className="py-1.5 pr-2 font-mono whitespace-nowrap">{m.status ?? "—"}</td>
+                            <td className="py-1.5 break-words">
                               {m.error_code ? (
                                 <span className="text-rose-400">
                                   {m.error_code}
@@ -910,18 +1252,18 @@ export function AdminProviderDiagnostics({
                   </div>
                 )}
 
-                {Array.isArray(report.probes.twilio.content_templates) && (
+                {Array.isArray(contentTemplates) && (
                   <div className="pt-2 border-t border-border/60 space-y-1">
                     <p className="font-semibold text-foreground/90">
-                      Twilio Content Templates ({report.probes.twilio.content_templates.length})
+                      Twilio Content Templates ({contentTemplates.length})
                     </p>
-                    {report.probes.twilio.content_templates.length === 0 ? (
+                    {contentTemplates.length === 0 ? (
                       <p className="text-[11px] text-amber-400">
                         No approved Content Templates found in this Twilio account.
                       </p>
                     ) : (
                       <ul className="space-y-0.5 text-[11px] text-muted-foreground font-mono">
-                        {report.probes.twilio.content_templates.slice(0, 8).map((t, idx) => (
+                        {contentTemplates.slice(0, 8).map((t, idx) => (
                           <li key={idx}>
                             {t.sid_masked} · {t.friendly_name} ({t.language ?? "?"})
                           </li>
@@ -982,7 +1324,7 @@ export function AdminProviderDiagnostics({
         {report && (
           <details className="rounded-xl border border-border/80 bg-surface overflow-hidden">
             <summary className="cursor-pointer px-5 py-3 text-xs font-semibold text-muted-foreground hover:text-foreground flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
               View Raw Redacted JSON Report
             </summary>
             <pre className="p-5 pt-2 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-96 bg-black/40 border-t border-border/60">

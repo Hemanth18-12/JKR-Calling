@@ -85,24 +85,41 @@ async def _whisper(audio_bytes, language_code, filename, openai_api_key, model):
 
 
 class SarvamSTT:
-    def __init__(self, *, api_key: str, model: str = "saaras:v4"):
+    def __init__(self, *, api_key: str, model: str | None = None):
         from app.config import Settings
+        from app.live_providers._speech_common import ordered_stt_providers
+
         settings = Settings()
         self._groq = settings.groq_api_key if settings.groq_stt_fallback_enabled else ""
         self._groq_model = settings.groq_stt_model
+        self._inworld = settings.inworld_api_key if getattr(settings, "inworld_stt_enabled", False) else ""
+        self._inworld_model = getattr(settings, "inworld_stt_model", "inworld/inworld-stt-1.5")
+        self._stt_order = ordered_stt_providers(settings)
         self.failure_status = None
         if self._groq and self._groq_model not in {"whisper-large-v3", "whisper-large-v3-turbo"}:
             raise ValueError("Unsupported Groq transcription model")
-        if not api_key and not self._groq and not openai_speech_key():
-            raise NotConfiguredError("Neither SARVAM_API_KEY nor OPENAI_API_KEY is set")
+        if not api_key and not self._groq and not self._inworld and not openai_speech_key():
+            raise NotConfiguredError("Neither SARVAM_API_KEY, GROQ_API_KEY, INWORLD_API_KEY, nor OPENAI_API_KEY is set")
         self._api_key = api_key
-        self._model = model
+        self._model = model or getattr(settings, "sarvam_stt_model", "saaras:v4")
 
     async def transcribe(
         self, *, audio_bytes: bytes, language_code: str, filename: str = "recording.wav", mode: str = "codemix", allow_openai_fallback: bool = True
     ) -> SttTranscript:
+        from app.live_providers.inworld_stt import InworldSTT, supports_language as inworld_supports
+
         budget = SpeechDeadline()
-        has_fallback = allow_openai_fallback and bool(self._groq or openai_speech_key())
+        openai_key = openai_speech_key()
+        fallbacks: list[str] = []
+        if allow_openai_fallback:
+            for name in self._stt_order:
+                if name == "groq" and self._groq:
+                    fallbacks.append("groq")
+                elif name == "inworld" and self._inworld and inworld_supports(language_code):
+                    fallbacks.append("inworld")
+                elif name == "openai" and openai_key:
+                    fallbacks.append("openai")
+        has_fallback = bool(fallbacks)
         if self._api_key and _sarvam_circuit.available():
             started = time.monotonic()
             async def primary() -> SttTranscript:
@@ -141,22 +158,42 @@ class SarvamSTT:
 
         if not allow_openai_fallback:
             raise RuntimeError("Sarvam primary transcription failed")
-        if has_fallback:
+
+        for idx, route in enumerate(fallbacks):
             started = time.monotonic()
+            has_next = idx < len(fallbacks) - 1
             try:
-                fallback = await budget.run(
-                    lambda: _whisper(audio_bytes, language_code, filename, self._groq, self._groq_model)
-                    if self._groq else _fallback_transcribe_whisper(
-                        audio_bytes=audio_bytes, language_code=language_code, filename=filename,
-                    ),
-                    has_alternate=False,
-                )
+                if route == "groq":
+                    fallback = await budget.run(
+                        lambda: _whisper(audio_bytes, language_code, filename, self._groq, self._groq_model),
+                        has_alternate=has_next,
+                    )
+                elif route == "inworld":
+                    async def _run_inworld() -> SttTranscript:
+                        res = await InworldSTT(api_key=self._inworld, model=self._inworld_model).transcribe(
+                            audio_bytes=audio_bytes, language_code=language_code,
+                        )
+                        return SttTranscript(
+                            text=res.text,
+                            detected_language_code=res.detected_language_code,
+                            language_probability=res.language_probability,
+                            raw_response=res.raw_response,
+                            provider="inworld",
+                        )
+                    fallback = await budget.run(_run_inworld, has_alternate=has_next)
+                else:
+                    fallback = await budget.run(
+                        lambda: _fallback_transcribe_whisper(
+                            audio_bytes=audio_bytes, language_code=language_code, filename=filename,
+                        ),
+                        has_alternate=has_next,
+                    )
                 if fallback is not None:
                     return fallback
             except Exception as exc:
-                log_provider_failure(logger, "groq_stt" if self._groq else "openai_stt", exc)
+                log_provider_failure(logger, f"{route}_stt", exc)
             finally:
-                logger.info("Speech STT route=%s elapsed_ms=%d", "groq" if self._groq else "openai",
+                logger.info("Speech STT route=%s elapsed_ms=%d", route,
                             int((time.monotonic() - started) * 1000))
 
         raise RuntimeError("Configured speech recognition routes failed")

@@ -39,17 +39,77 @@ def require_wav(audio: bytes) -> bytes:
     return audio
 
 
+DEFAULT_STT_ORDER: tuple[str, ...] = ("sarvam", "groq", "openai", "inworld")
+DEFAULT_TTS_ORDER: tuple[str, ...] = ("sarvam", "cartesia", "inworld", "openai")
+DEFAULT_LLM_ORDER: tuple[str, ...] = ("groq", "openai", "inworld")
+
+
+def _present(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _parse_order(raw: str | None, allowed: tuple[str, ...]) -> tuple[str, ...]:
+    cleaned = (raw or "").strip()
+    if len(cleaned) > 1 and cleaned[0] in ("'", '"') and cleaned[-1] == cleaned[0]:
+        cleaned = cleaned[1:-1].strip()
+    parsed: list[str] = []
+    for token in cleaned.split(","):
+        name = token.strip().casefold()
+        if name in allowed and name not in parsed:
+            parsed.append(name)
+    return tuple(parsed) if parsed else allowed
+
+
+def ordered_stt_providers(settings: Settings) -> tuple[str, ...]:
+    if hasattr(settings, "parsed_provider_order"):
+        return settings.parsed_provider_order("stt")
+    return _parse_order(getattr(settings, "stt_provider_order", None), DEFAULT_STT_ORDER)
+
+
+def ordered_llm_providers(settings: Settings) -> tuple[str, ...]:
+    if hasattr(settings, "parsed_provider_order"):
+        return settings.parsed_provider_order("llm")
+    return _parse_order(getattr(settings, "llm_provider_order", None), DEFAULT_LLM_ORDER)
+
+
+def ordered_tts_providers(settings: Settings) -> tuple[str, ...]:
+    if hasattr(settings, "parsed_provider_order"):
+        base = settings.parsed_provider_order("tts")
+    else:
+        base = _parse_order(getattr(settings, "tts_provider_order", None), DEFAULT_TTS_ORDER)
+    preferred = (getattr(settings, "tts_provider", "") or "").strip().casefold()
+    if preferred in DEFAULT_TTS_ORDER:
+        return (preferred, *(p for p in base if p != preferred))
+    return base
+
+
+def tts_key_present(settings: Settings, provider: str) -> bool:
+    if provider == "sarvam":
+        return _present(getattr(settings, "sarvam_tts_api_key", "")) or _present(getattr(settings, "sarvam_api_key", ""))
+    if provider == "cartesia":
+        return _present(getattr(settings, "cartesia_api_key", ""))
+    if provider == "inworld":
+        return _present(getattr(settings, "inworld_api_key", ""))
+    if provider == "openai":
+        return _present(getattr(settings, "openai_api_key", ""))
+    return False
+
+
+def basic_auth_header(api_key: str) -> str:
+    """Format an already-Base64 Standard API key as HTTP Basic auth without double-encoding."""
+    cleaned = api_key.strip()
+    if cleaned.lower().startswith("basic "):
+        return f"Basic {cleaned[6:].strip()}"
+    return f"Basic {cleaned}"
+
+
 def select_tts_provider(settings: Settings) -> str:
-    """Prefer the configured provider when available, not whichever key exists."""
-    preferred = settings.tts_provider.casefold()
-    cartesia = bool(settings.cartesia_api_key)
-    sarvam = bool(settings.sarvam_tts_api_key or settings.sarvam_api_key)
-    if preferred == "sarvam" and sarvam:
-        return "sarvam"
-    if preferred == "cartesia" and cartesia:
-        return "cartesia"
-    if cartesia:
-        return "cartesia"
-    if sarvam:
-        return "sarvam"
-    return "sarvam" if preferred != "cartesia" else "cartesia"
+    """Prefer the configured provider and fallback order when credentials are present."""
+    order = ordered_tts_providers(settings)
+    for name in order:
+        if tts_key_present(settings, name):
+            return name
+    preferred = (getattr(settings, "tts_provider", "") or "").strip().casefold()
+    if preferred in ("sarvam", "cartesia", "inworld"):
+        return preferred
+    return "sarvam"

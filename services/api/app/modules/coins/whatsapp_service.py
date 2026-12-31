@@ -168,39 +168,44 @@ async def send_whatsapp_admin_alert(
 
     provider = settings.whatsapp_provider.lower().strip()
 
-    # 1. Dispatch via Twilio WhatsApp
+    # 1. Dispatch via Twilio WhatsApp (never silently assume sandbox in production)
     if provider == "twilio" and settings.twilio_account_sid and settings.twilio_auth_token:
-        twilio_from = settings.twilio_whatsapp_from or "whatsapp:+14155238886"
-        if not twilio_from.startswith("whatsapp:"):
-            twilio_from = f"whatsapp:{twilio_from}"
-        twilio_to = f"whatsapp:{admin_whatsapp}"
+        twilio_from = (settings.twilio_whatsapp_from or "").strip()
+        if not twilio_from and settings.app_env != "production":
+            twilio_from = "whatsapp:+14155238886"
+        if not twilio_from:
+            whatsapp_error = "TWILIO_WHATSAPP_FROM is not configured"
+        else:
+            if not twilio_from.startswith("whatsapp:"):
+                twilio_from = f"whatsapp:{twilio_from}"
+            twilio_to = f"whatsapp:{admin_whatsapp}"
 
-        twilio_url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Messages.json"
-        data = {
-            "From": twilio_from,
-            "To": twilio_to,
-            "Body": message_body,
-            "MediaUrl": signed_img_url,
-        }
+            twilio_url = f"https://api.twilio.com/2010-04-01/Accounts/{settings.twilio_account_sid}/Messages.json"
+            data = {
+                "From": twilio_from,
+                "To": twilio_to,
+                "Body": message_body,
+                "MediaUrl": signed_img_url,
+            }
 
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    twilio_url,
-                    data=data,
-                    auth=(settings.twilio_account_sid, settings.twilio_auth_token),
-                )
-                if resp.status_code in (200, 201):
-                    res_json = resp.json()
-                    message_sid = res_json.get("sid")
-                    whatsapp_sent = True
-                    logger.info("WhatsApp topup alert accepted via Twilio")
-                else:
-                    whatsapp_error = f"Twilio HTTP {resp.status_code}"
-                    logger.warning("Twilio WhatsApp alert failed: %s", whatsapp_error)
-        except Exception as exc:
-            whatsapp_error = f"Twilio dispatch exception: {type(exc).__name__}"
-            logger.error("Twilio WhatsApp error: %s", type(exc).__name__)
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(
+                        twilio_url,
+                        data=data,
+                        auth=(settings.twilio_account_sid, settings.twilio_auth_token),
+                    )
+                    if resp.status_code in (200, 201):
+                        res_json = resp.json()
+                        message_sid = res_json.get("sid")
+                        whatsapp_sent = True
+                        logger.info("WhatsApp topup alert accepted via Twilio")
+                    else:
+                        whatsapp_error = f"Twilio HTTP {resp.status_code}"
+                        logger.warning("Twilio WhatsApp alert failed: %s", whatsapp_error)
+            except Exception as exc:
+                whatsapp_error = f"Twilio dispatch exception: {type(exc).__name__}"
+                logger.error("Twilio WhatsApp error: %s", type(exc).__name__)
 
     # 2. Dispatch via Meta WhatsApp Cloud API
     elif provider == "meta" and settings.meta_whatsapp_phone_number_id and settings.meta_whatsapp_access_token:

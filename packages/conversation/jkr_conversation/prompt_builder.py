@@ -298,7 +298,7 @@ def _build_prompt(
         f"1. Open: Greet {cust_greeting_target} warmly, state your name and that you are calling from {clean_biz}.\n"
         f"2. Reference reason: Clearly state why you are calling: {calling_reason}.\n"
         f"{step_3}\n"
-        "4. Handle questions: If they ask anything about the business, products, pricing, or policies, answer genuinely using APPROVED KNOWLEDGE or general context — then steer back to the flow.\n"
+        "4. Handle questions: If they ask anything about the business, products, pricing, or policies, answer strictly using APPROVED KNOWLEDGE only (use general knowledge only for non-business concepts) — then steer back to the flow.\n"
         f"{step_5}\n"
         f"{step_6}\n"
         f"7. If declined / not interested: Thank them warmly and sincerely for their time ('{decline_example}'), and end the call gracefully without pushing.\n\n"

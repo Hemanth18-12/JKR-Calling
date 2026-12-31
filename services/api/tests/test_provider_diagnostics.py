@@ -17,6 +17,7 @@ def _settings() -> Settings:
     return Settings(
         app_env="production",
         enable_live_calls=True,
+        tts_provider="sarvam",
         authorized_test_numbers="+918019101606",
         public_webhook_base_url="https://jkr-api.onrender.com",
         twilio_account_sid="ACsecretaccountsid0000000000001234",
@@ -27,6 +28,7 @@ def _settings() -> Settings:
         sarvam_api_key="sk_sarvam_super_secret",
         sarvam_tts_api_key="sk_sarvam_tts_super_secret",
         cartesia_api_key="sk_car_super_secret",
+        inworld_api_key="Basic_inworld_super_secret_base64==",
         openai_api_key="sk_openai_super_secret",
         groq_api_key="gsk_groq_super_secret",
         appointment_whatsapp_enabled=True,
@@ -61,10 +63,16 @@ async def test_provider_diagnostics_never_leaks_secrets_and_defaults_non_billabl
             return httpx.Response(200, json={"sid": settings.twilio_account_sid, "status": "active", "type": "Full"}, request=req)
         if "api.cartesia.ai/voices" in url:
             return httpx.Response(200, json=[{"id": "v1"}], request=req)
+        if "api.inworld.ai/tts/v1/voices" in url:
+            assert headers and headers["Authorization"].startswith("Basic ")
+            assert "Bearer " not in headers["Authorization"]
+            return httpx.Response(200, json={"voices": [{"voiceId": "Riya"}]}, request=req)
+        if "api.inworld.ai/v1/models" in url:
+            return httpx.Response(200, json={"data": [{"id": "inworld/models/gemma-4-26b-a4b-it"}]}, request=req)
         if "api.openai.com/v1/models" in url:
-            return httpx.Response(429, headers={"retry-after": "30"}, request=req)
+            return httpx.Response(403, request=req)
         if "api.groq.com/openai/v1/models" in url:
-            return httpx.Response(200, json={"data": [{"id": "openai/gpt-oss-20b"}]}, request=req)
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-oss-20b"}, {"id": "whisper-large-v3-turbo"}]}, request=req)
         return httpx.Response(404, request=req)
 
     sarvam_post = AsyncMock()
@@ -86,6 +94,7 @@ async def test_provider_diagnostics_never_leaks_secrets_and_defaults_non_billabl
         "sk_sarvam_super_secret",
         "sk_sarvam_tts_super_secret",
         "sk_car_super_secret",
+        "Basic_inworld_super_secret_base64==",
         "sk_openai_super_secret",
         "gsk_groq_super_secret",
         "+918019101606",
@@ -97,10 +106,19 @@ async def test_provider_diagnostics_never_leaks_secrets_and_defaults_non_billabl
     assert report["whatsapp"]["appointment_templates"]["en"]["valid_hx_format"] is True
     assert report["probes"]["twilio"]["balance"]["balance"] == "12.50"
     assert report["probes"]["twilio"]["recent_messages"][0]["error_code"] == 63015
-    assert report["probes"]["openai_models"]["category"] == "rate_limited"
-    assert report["probes"]["groq_models"]["model_count"] == 1
+    assert report["probes"]["openai_models"]["category"] == "auth_failed"
+    assert report["probes"]["openai_models"]["http_status"] == 403
+    assert report["probes"]["groq_models"]["model_count"] == 2
+    assert set(report["probes"]["groq_models"]["available_target_models"]) == {"openai/gpt-oss-20b", "whisper-large-v3-turbo"}
     assert report["probes"]["cartesia_voices"]["voice_count"] == 1
+    assert report["probes"]["inworld_voices"]["voice_count"] == 1
     assert report["probes"]["sarvam_balance_api"]["available"] is False
+    assert report["credentials_present"]["inworld_api_key"] is True
+    assert report["routing"]["tts_order"][0] == "sarvam"
+    assert "inworld_tts" in report["providers"]
+    assert "groq_llm" in report["providers"]
+    assert report["providers"]["openai"]["status"] == "auth_failed"
+    assert "403" in (report["providers"]["openai"]["remediation"] or "")
 
 
 def test_admin_provider_diagnostics_route_requires_super_admin():

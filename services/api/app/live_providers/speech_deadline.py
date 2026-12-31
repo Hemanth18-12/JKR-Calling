@@ -51,6 +51,9 @@ class SpeechCircuit:
         self.last_status_code: int | None = None
         self.last_category: str | None = None
         self.last_summary: str | None = None
+        self.last_error_summary: str | None = None
+        self.last_success_at: float | None = None
+        self.last_failure_at: float | None = None
 
     def available(self) -> bool:
         return time.monotonic() >= self.until
@@ -64,6 +67,8 @@ class SpeechCircuit:
         self.last_status_code = None
         self.last_category = None
         self.last_summary = None
+        self.last_error_summary = None
+        self.last_success_at = time.time()
 
     def failure(self, exc: Exception):
         status = getattr(exc, "status_code", None)
@@ -75,7 +80,12 @@ class SpeechCircuit:
             status = None
         self.last_status_code = status
         self.last_category = getattr(exc, "category", None)
-        self.last_summary = getattr(exc, "summary", None)
+        summary = getattr(exc, "summary", None)
+        if summary is None:
+            summary = f"HTTP {status}" if status is not None else type(exc).__name__
+        self.last_summary = summary
+        self.last_error_summary = summary
+        self.last_failure_at = time.time()
 
         if status in (401, 402, 403):
             self.until = time.monotonic() + PERMANENT_FAILURE_COOLDOWN_SECONDS
@@ -90,3 +100,16 @@ class SpeechCircuit:
             if self.failures >= 3:
                 self.until = time.monotonic() + SERVER_OUTAGE_COOLDOWN_SECONDS
                 self.failures = 0
+
+    def snapshot(self) -> dict[str, object]:
+        available = self.available()
+        return {
+            "state": "closed" if available else "open",
+            "available": available,
+            "cooldown_seconds": self.cooldown_remaining(),
+            "last_http_status": self.last_status_code,
+            "last_category": self.last_category,
+            "last_success_at": self.last_success_at,
+            "last_failure_at": self.last_failure_at,
+            "last_error_summary": self.last_error_summary,
+        }

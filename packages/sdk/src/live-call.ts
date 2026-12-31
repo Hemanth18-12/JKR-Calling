@@ -41,10 +41,46 @@ export type HttpProbeResult = {
   category?: string;
   retry_after?: string | null;
   model_count?: number;
+  available_target_models?: string[];
   voice_count?: number;
   error_type?: string;
   note?: string;
   reason?: string;
+};
+
+export type ProviderHealthStatus =
+  | "configured"
+  | "not_tested"
+  | "healthy"
+  | "auth_failed"
+  | "quota_exhausted"
+  | "rate_limited"
+  | "unavailable"
+  | "unsupported_language";
+
+export type ProviderHealthCard = {
+  name: string;
+  category: string;
+  status: ProviderHealthStatus;
+  configured: boolean;
+  verified: boolean;
+  active_model?: string | null;
+  supported_languages?: string[];
+  auth_status?: string | null;
+  quota_status?: string | null;
+  circuit_state?: string | null;
+  cooldown_seconds?: number | null;
+  last_success_at?: string | null;
+  last_failure_at?: string | null;
+  last_http_status?: number | null;
+  detail?: string | null;
+  remediation?: string | null;
+};
+
+export type ProviderRoutingOrder = {
+  stt_order: string[];
+  tts_order: string[];
+  llm_order: string[];
 };
 
 export type TwilioProbeResult = {
@@ -145,6 +181,7 @@ export type ProviderDiagnosticsReport = {
     sarvam_api_key: boolean;
     sarvam_tts_api_key: boolean;
     cartesia_api_key: boolean;
+    inworld_api_key?: boolean;
     openai_api_key: boolean;
     groq_api_key: boolean;
     twilio_account_sid: boolean;
@@ -154,6 +191,8 @@ export type ProviderDiagnosticsReport = {
     s3_endpoint_configured: boolean;
     firebase_project_id: string | null;
   };
+  routing?: ProviderRoutingOrder;
+  providers?: Record<string, ProviderHealthCard>;
   tts_circuits: Record<string, CircuitStatus>;
   voice_readiness: Record<string, LanguageVoiceReadiness>;
   whatsapp: {
@@ -192,6 +231,8 @@ export type ProviderDiagnosticsReport = {
   probes?: {
     twilio?: TwilioProbeResult;
     cartesia_voices?: HttpProbeResult;
+    inworld_voices?: HttpProbeResult;
+    inworld_models?: HttpProbeResult;
     openai_models?: HttpProbeResult;
     groq_models?: HttpProbeResult;
     sarvam_balance_api?: { available: boolean; note: string };

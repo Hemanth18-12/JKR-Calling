@@ -142,6 +142,14 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("SARVAM_API_KEY", "SARVAM_KEY", "sarvam_api_key"),
     )
+    sarvam_tts_model: str = Field(
+        default="bulbul:v3",
+        validation_alias=AliasChoices("SARVAM_TTS_MODEL", "sarvam_tts_model"),
+    )
+    sarvam_stt_model: str = Field(
+        default="saaras:v4",
+        validation_alias=AliasChoices("SARVAM_STT_MODEL", "sarvam_stt_model"),
+    )
     cartesia_api_key: str = Field(
         default="",
         validation_alias=AliasChoices("CARTESIA_API_KEY", "cartesia_api_key"),
@@ -154,9 +162,49 @@ class Settings(BaseSettings):
         default="db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
         validation_alias=AliasChoices("CARTESIA_VOICE_ID", "cartesia_voice_id"),
     )
+    inworld_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("INWORLD_API_KEY", "inworld_api_key"),
+    )
+    inworld_tts_model: str = Field(
+        default="inworld-tts-2-flash",
+        validation_alias=AliasChoices("INWORLD_TTS_MODEL", "inworld_tts_model"),
+    )
+    inworld_tts_voice_id: str = Field(
+        default="Riya",
+        validation_alias=AliasChoices("INWORLD_TTS_VOICE_ID", "inworld_tts_voice_id"),
+    )
+    inworld_stt_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("INWORLD_STT_ENABLED", "inworld_stt_enabled"),
+    )
+    inworld_stt_model: str = Field(
+        default="inworld/inworld-stt-1.5",
+        validation_alias=AliasChoices("INWORLD_STT_MODEL", "inworld_stt_model"),
+    )
+    inworld_llm_model: str = Field(
+        default="inworld/models/gemma-4-26b-a4b-it",
+        validation_alias=AliasChoices("INWORLD_LLM_MODEL", "inworld_llm_model"),
+    )
+    inworld_llm_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("INWORLD_LLM_ENABLED", "inworld_llm_enabled"),
+    )
     tts_provider: str = Field(
         default="cartesia",
         validation_alias=AliasChoices("TTS_PROVIDER", "TTS_PROVIDER_DEFAULT", "tts_provider"),
+    )
+    stt_provider_order: str = Field(
+        default="sarvam,groq,openai,inworld",
+        validation_alias=AliasChoices("STT_PROVIDER_ORDER", "stt_provider_order"),
+    )
+    tts_provider_order: str = Field(
+        default="sarvam,cartesia,inworld,openai",
+        validation_alias=AliasChoices("TTS_PROVIDER_ORDER", "tts_provider_order"),
+    )
+    llm_provider_order: str = Field(
+        default="groq,openai,inworld",
+        validation_alias=AliasChoices("LLM_PROVIDER_ORDER", "llm_provider_order"),
     )
     dograh_api_url: str = Field(
         default="",
@@ -203,9 +251,30 @@ class Settings(BaseSettings):
     voice_greeting_cache_enabled: bool = False
     voice_short_turns_enabled: bool = False
     sarvam_realtime_v4_enabled: bool = False
-    groq_api_key: str = ""
-    groq_stt_fallback_enabled: bool = False
-    groq_stt_model: str = "whisper-large-v3-turbo"
+    groq_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("GROQ_API_KEY", "groq_api_key"),
+    )
+    groq_stt_fallback_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("GROQ_STT_FALLBACK_ENABLED", "groq_stt_fallback_enabled"),
+    )
+    groq_stt_model: str = Field(
+        default="whisper-large-v3-turbo",
+        validation_alias=AliasChoices("GROQ_STT_MODEL", "groq_stt_model"),
+    )
+    groq_llm_model: str = Field(
+        default="openai/gpt-oss-20b",
+        validation_alias=AliasChoices("GROQ_LLM_MODEL", "GROQ_STREAMING_MODEL", "groq_llm_model"),
+    )
+    groq_fallback_llm_model: str = Field(
+        default="openai/gpt-oss-120b",
+        validation_alias=AliasChoices("GROQ_FALLBACK_LLM_MODEL", "groq_fallback_llm_model"),
+    )
+    groq_streaming_llm_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("GROQ_STREAMING_LLM_ENABLED", "groq_streaming_llm_enabled"),
+    )
     batch_turn_silence_seconds: float = Field(default=2.0, ge=0.5, le=4.0)
     stt_mode: str = "batch"  # "batch" | "streaming"
     # What to do if the persistent Sarvam streaming connection fails to
@@ -337,6 +406,29 @@ class Settings(BaseSettings):
 
     default_workspace_daily_budget_paise: int = 500_000
     default_workspace_monthly_budget_paise: int = 10_000_000
+
+    def parsed_provider_order(self, kind: str) -> tuple[str, ...]:
+        """Parse, sanitize, and deduplicate a configured provider priority list."""
+        defaults: dict[str, tuple[str, ...]] = {
+            "stt": ("sarvam", "groq", "openai", "inworld"),
+            "tts": ("sarvam", "cartesia", "inworld", "openai"),
+            "llm": ("groq", "openai", "inworld"),
+        }
+        raw_by_kind: dict[str, str] = {
+            "stt": self.stt_provider_order,
+            "tts": self.tts_provider_order,
+            "llm": self.llm_provider_order,
+        }
+        if kind not in defaults:
+            raise ValueError(f"Unsupported provider order kind: {kind}")
+        allowed = defaults[kind]
+        raw = _strip_env_value(raw_by_kind[kind] or "")
+        result: list[str] = []
+        for token in raw.split(","):
+            name = token.strip().casefold()
+            if name in allowed and name not in result:
+                result.append(name)
+        return tuple(result) if result else allowed
 
     @property
     def is_local(self) -> bool:

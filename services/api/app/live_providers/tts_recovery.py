@@ -5,8 +5,9 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
-from app.live_providers._speech_common import select_tts_provider
+from app.live_providers._speech_common import ordered_tts_providers, tts_key_present
 from app.live_providers.cartesia_tts import CartesiaTTS, _fallback_synthesize_openai
+from app.live_providers.inworld_tts import InworldTTS
 from app.live_providers.sarvam_tts import SarvamTTS
 from app.live_providers.speech_deadline import SpeechCircuit, SpeechDeadline
 from app.live_providers.speech_diagnostics import (
@@ -19,6 +20,7 @@ from app.live_providers.speech_diagnostics import (
 logger = logging.getLogger(__name__)
 
 _tts_circuits: dict[str, SpeechCircuit] = {}
+DEFAULT_TTS_CIRCUIT_NAMES: tuple[str, ...] = ("sarvam_tts", "cartesia_tts", "inworld_tts", "openai_tts")
 
 
 def get_tts_circuit(name: str) -> SpeechCircuit:
@@ -39,20 +41,27 @@ def record_tts_failure(name: str, exc: Exception) -> ProviderSpeechError:
     return err
 
 
-def tts_circuit_status(providers: tuple[str, ...] = ("sarvam_tts", "cartesia_tts", "openai_tts")) -> dict[str, dict]:
+def record_tts_success(name: str) -> None:
+    get_tts_circuit(name).success()
+
+
+def tts_circuit_status(providers: tuple[str, ...] = DEFAULT_TTS_CIRCUIT_NAMES) -> dict[str, dict]:
     """Secret-safe snapshot of per-provider TTS circuit health."""
     out: dict[str, dict] = {}
     for name in providers:
         c = _tts_circuits.get(name)
         if c is None:
-            out[name] = {"available": True, "cooldown_seconds": 0, "last_http_status": None, "last_category": None}
-        else:
             out[name] = {
-                "available": c.available(),
-                "cooldown_seconds": c.cooldown_remaining(),
-                "last_http_status": c.last_status_code,
-                "last_category": c.last_category,
+                "state": "closed",
+                "available": True,
+                "cooldown_seconds": 0,
+                "last_http_status": None,
+                "last_category": None,
+                "last_success_at": None,
+                "last_failure_at": None,
             }
+        else:
+            out[name] = c.snapshot()
     return out
 
 
@@ -110,46 +119,55 @@ async def try_speech_routes(
 
 
 def configured_tts_route_names(settings) -> list[str]:
-    primary = select_tts_provider(settings)
     names: list[str] = []
-    for name in (primary, "sarvam" if primary == "cartesia" else "cartesia"):
-        if name == "cartesia" and settings.cartesia_api_key:
-            names.append("cartesia_tts")
-        if name == "sarvam" and (settings.sarvam_tts_api_key or settings.sarvam_api_key):
-            names.append("sarvam_tts")
-    if settings.openai_api_key:
-        names.append("openai_tts")
+    for name in ordered_tts_providers(settings):
+        if tts_key_present(settings, name):
+            names.append(f"{name}_tts")
     return names
 
 
 async def synthesize_with_recovery(
     *, text: str, language_code: str, settings, speaker: str | None = None, pace: float = 1.0,
 ) -> bytes:
-    primary = select_tts_provider(settings)
+    order = ordered_tts_providers(settings)
+    primary = next((p for p in order if tts_key_present(settings, p)), order[0])
     routes: list[tuple[str, Callable[[], Awaitable[bytes | None]]]] = []
-    for name in (primary, "sarvam" if primary == "cartesia" else "cartesia"):
-        if name == "cartesia" and settings.cartesia_api_key:
+    for name in order:
+        if not tts_key_present(settings, name):
+            continue
+        if name == "cartesia":
             async def cartesia():
                 provider = CartesiaTTS(
                     api_key=settings.cartesia_api_key,
-                    model=settings.cartesia_model,
+                    model=getattr(settings, "cartesia_model", "sonic-3.6"),
                     speaker=speaker if primary == "cartesia" else None,
                     pace=pace,
                 )
                 return await provider.synthesize(text=text, language_code=language_code, allow_openai_fallback=False)
             routes.append(("cartesia_tts", cartesia))
-        if name == "sarvam" and (settings.sarvam_tts_api_key or settings.sarvam_api_key):
+        elif name == "sarvam":
             async def sarvam():
                 provider = SarvamTTS(
                     api_key=settings.sarvam_tts_api_key or settings.sarvam_api_key,
+                    model=getattr(settings, "sarvam_tts_model", "bulbul:v3"),
                     pace=pace,
                     **({"speaker": speaker} if primary == "sarvam" and speaker else {}),
                 )
                 return await provider.synthesize(text=text, language_code=language_code, allow_openai_fallback=False)
             routes.append(("sarvam_tts", sarvam))
-    if settings.openai_api_key:
-        routes.append((
-            "openai_tts",
-            lambda: _fallback_synthesize_openai(text=text, language_code=language_code, raise_on_error=True),
-        ))
+        elif name == "inworld":
+            async def inworld():
+                provider = InworldTTS(
+                    api_key=settings.inworld_api_key,
+                    model=getattr(settings, "inworld_tts_model", "inworld-tts-2-flash"),
+                    voice_id=speaker if (primary == "inworld" and speaker) else getattr(settings, "inworld_tts_voice_id", "Riya"),
+                    pace=pace,
+                )
+                return await provider.synthesize(text=text, language_code=language_code, allow_openai_fallback=False)
+            routes.append(("inworld_tts", inworld))
+        elif name == "openai":
+            routes.append((
+                "openai_tts",
+                lambda: _fallback_synthesize_openai(text=text, language_code=language_code, raise_on_error=True),
+            ))
     return await try_speech_routes(routes)

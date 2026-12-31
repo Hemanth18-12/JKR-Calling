@@ -183,7 +183,7 @@ def recap_slot(state: dict, language: str) -> str:
     if profile.code == "hi-en-IN":
         return f"क्या मैं {date}, {time} के लिए आपका appointment book कर दूँ?"
     return {
-        "te": f"{date}, {time}కి మీ అపాయింట్‌మెంట్ ఖరారు చేయమంటారా?",
+        "te": f"{date}, {time}కి మీ అపాయింట్‌మెంట్ ఖరారు చేయమంటారా అండి?",
         "hi": f"क्या मैं {date}, {time} के लिए आपका अपॉइंटमेंट पक्का कर दूँ?",
         "en": f"Shall I book your appointment for {date} at {time}?",
     }[lang_prefix(language)]
