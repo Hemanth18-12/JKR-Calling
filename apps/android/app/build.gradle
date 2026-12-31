@@ -1,11 +1,11 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
 
-def origin = providers.gradleProperty('jkrOrigin').getOrElse('https://jkr-calling.vercel.app')
-if (!(origin ==~ /https:\/\/[a-z0-9.-]+/)) {
-    throw new GradleException('jkrOrigin must be a bare HTTPS origin')
-}
+def origin = providers.gradleProperty('jkrApiOrigin').getOrElse('https://jkr-api.onrender.com')
+if (!(origin ==~ /https:\/\/[a-z0-9.-]+/)) throw new GradleException('Use a bare HTTPS API origin')
 def signingPath = System.getenv('JKR_ANDROID_KEYSTORE')
 android {
     namespace 'ai.jkr.calling'
@@ -14,15 +14,17 @@ android {
         applicationId 'ai.jkr.calling'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '1.1.0'
-        manifestPlaceholders = [hostName: URI.create(origin).host]
-        resValue 'string', 'launch_url', origin + '/app/dashboard'
-        ['agents', 'appointments', 'calls', 'billing'].each { path ->
-            resValue 'string', path + '_url', origin + '/app/' + path
-        }
-        resValue 'string', 'asset_statements', escapeStatements(origin)
+        versionCode 3
+        versionName '1.2.0'
+        buildConfigField 'String', 'API_ORIGIN', '"' + origin + '"'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    buildFeatures { compose true; buildConfig true }
     signingConfigs {
         release {
             if (signingPath) {
@@ -45,10 +47,18 @@ android {
     }
 }
 
-static String escapeStatements(String origin) {
-    return ('[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"web","site":"' + origin + '"}}]').replace('"', '\\"')
-}
-
 dependencies {
-    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
+    implementation platform('androidx.compose:compose-bom:2025.05.01')
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    androidTestImplementation platform('androidx.compose:compose-bom:2025.05.01')
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
