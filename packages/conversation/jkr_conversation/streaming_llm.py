@@ -14,6 +14,7 @@ verified against the live API (not guessed) in the audit doc.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -347,6 +348,13 @@ async def stream_openai_chat_completion(
         yield LLMResponseFailed(failure_class=LLMFailureClass.UNKNOWN, message=type(exc).__name__)
 
 
+# Bound provider wait only. Time spent by the consumer playing audio should
+# never cancel its task or start a second provider.
+_FIRST_TEXT_SECONDS = 2.5
+_ALL_FIRST_TEXT_SECONDS = 5.0
+_NEXT_EVENT_SECONDS = 5.0
+
+
 async def stream_with_failover(
     routes: Sequence[LLMStreamRoute],
     *,
@@ -371,7 +379,12 @@ async def stream_with_failover(
     factory = stream_factory or stream_openai_chat_completion
     last_failure: LLMResponseFailed | None = None
 
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + _ALL_FIRST_TEXT_SECONDS
     for route in routes:
+        if clock() >= deadline:
+            break
+        first_deadline = min(deadline, clock() + _FIRST_TEXT_SECONDS)
         emitted_text = False
         pending_started: LLMResponseStarted | None = None
         pending_usage: LLMUsage | None = None
@@ -387,7 +400,17 @@ async def stream_with_failover(
                 provider=route.provider,
             )
             stream_iter = stream_obj.__aiter__()
-            async for event in stream_iter:
+            while True:
+                until = clock() + _NEXT_EVENT_SECONDS if emitted_text else first_deadline
+                try:
+                    if until <= clock():
+                        raise TimeoutError
+                    async with asyncio.timeout_at(until):
+                        event = await anext(stream_iter)
+                except TimeoutError:
+                    event = LLMResponseFailed(LLMFailureClass.TIMEOUT, "Provider response deadline exceeded")
+                except StopAsyncIteration:
+                    event = LLMResponseFailed(LLMFailureClass.STREAM_INTERRUPTED, "Provider stream ended early")
                 if isinstance(event, LLMResponseStarted):
                     pending_started = LLMResponseStarted(
                         request_id=event.request_id,

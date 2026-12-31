@@ -156,3 +156,13 @@ def requests_map(text: str) -> bool:
         and re.search(r"\b(?:location|address|maps?|directions)\b|చిరునామా|లొకేషన్|पता|लोकेशन", text)
         and re.search(r"^(?:(?:can|could|would) you )?(?:please )?(?:send|share)\b|పంపండి|పంపించండి|भेजिए|भेज दो|भेजें", text)
     )
+
+
+def appointment_followup(state: dict) -> str:
+    return {
+        "en-IN": "What day and time would suit you for an appointment?",
+        "te-IN": "మీరు రావడానికి ఏ రోజు, ఏ సమయం అనుకూలం అండి?",
+        "te-en-IN": "Appointment కోసం మీకు ఏ రోజు, ఏ time బాగుంటుంది అండి?",
+        "hi-IN": "आप किस दिन और कितने बजे आना चाहेंगे?",
+        "hi-en-IN": "Appointment के लिए कौन सा दिन और time ठीक रहेगा?",
+    }[get_language_profile(state.get("language", "en-IN")).code]

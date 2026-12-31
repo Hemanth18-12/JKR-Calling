@@ -223,3 +223,30 @@ async def test_groq_stream_never_emits_reasoning(monkeypatch):
     assert call["json"]["reasoning_effort"] == "low"
     assert call["json"]["include_reasoning"] is False
     assert call["json"]["model"] == "openai/gpt-oss-20b"
+
+
+async def test_failover_only_before_first_spoken_text(monkeypatch):
+    import asyncio
+    from jkr_conversation import streaming_llm as stream
+
+    monkeypatch.setattr(stream, "_FIRST_TEXT_SECONDS", 0.025)
+    attempts = []
+    failures = []
+
+    async def provider(**kwargs):
+        attempts.append(kwargs["provider"])
+        yield stream.LLMResponseStarted(None)
+        if len(attempts) == 1:
+            await asyncio.sleep(1)
+        yield stream.TextDelta("One answer")
+        # A truncated stream must never launch the third route.
+
+    routes = [stream.LLMStreamRoute(name, "fake", "fake") for name in ("groq", "openai", "inworld")]
+    events = [event async for event in stream.stream_with_failover(
+        routes, system="", user="", max_tokens=25, stream_factory=provider,
+        on_failure=lambda route, event: failures.append(event.failure_class),
+    )]
+    assert attempts == ["groq", "openai"]
+    assert failures == [stream.LLMFailureClass.TIMEOUT, stream.LLMFailureClass.STREAM_INTERRUPTED]
+    assert [e.text for e in events if isinstance(e, stream.TextDelta)] == ["One answer"]
+    assert isinstance(events[-1], stream.LLMResponseFailed)

@@ -9,6 +9,7 @@ no cost) and letting tests inject a fake implementation with no network.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -235,7 +236,8 @@ class MultiProviderLLMClient:
         )
         try:
             client = _get_http_client()
-            response = await client.post(url, headers=headers, json=payload)
+            async with asyncio.timeout(4.0):
+                response = await client.post(url, headers=headers, json=payload)
             status_code = response.status_code
             if status_code >= 400:
                 _record_provider_http_failure(route.provider, status_code)
@@ -255,7 +257,7 @@ class MultiProviderLLMClient:
                 return None
             _record_provider_success(route.provider)
             return cleaned
-        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+        except (TimeoutError, httpx.TimeoutException, httpx.ConnectError) as exc:
             _record_provider_transient_failure(route.provider, type(exc).__name__)
             logger.warning(
                 "LLM %s failed provider=%s model=%s error=%s", op, route.provider, route.model, type(exc).__name__
