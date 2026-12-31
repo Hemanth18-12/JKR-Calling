@@ -729,7 +729,7 @@ fun BuyCoinsScreen(m: Workspace) {
             if (encoded == null) {
                 imageError = "Couldn't read that image or it exceeds 1.5 MB. Please choose a clear PNG or JPEG screenshot."
             } else {
-                m.setTopupScreenshot(encoded)
+                m.attachTopupScreenshot(encoded)
             }
         }
     }

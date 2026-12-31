@@ -269,7 +269,7 @@ class NativeTest {
         compose.runOnIdle { m.openBuyCoins("tier_250") }
         compose.waitUntil(5000) { !m.busy && m.page == Page.BuyCoins }
         compose.runOnIdle {
-            m.setTopupScreenshot(shot)
+            m.attachTopupScreenshot(shot)
             m.topupUtr = "428190182746"
             m.submitTopup("tier_250")
             m.submitTopup("tier_250")
@@ -291,7 +291,7 @@ class NativeTest {
         compose.runOnIdle { m.openBuyCoins("tier_250") }
         compose.waitUntil(5000) { !m.busy && m.page == Page.BuyCoins }
         compose.runOnIdle {
-            m.setTopupScreenshot(shot)
+            m.attachTopupScreenshot(shot)
             m.topupUtr = "428190182746"
             m.submitTopup("tier_250")
         }

@@ -139,7 +139,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         topupLock.set(false)
     }
 
-    fun setTopupScreenshot(result: ScreenshotResult) {
+    fun attachTopupScreenshot(result: ScreenshotResult) {
         topupScreenshot = result
     }
 
