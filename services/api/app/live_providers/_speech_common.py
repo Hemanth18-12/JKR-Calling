@@ -83,6 +83,11 @@ def ordered_tts_providers(settings: Settings) -> tuple[str, ...]:
     return base
 
 
+def supports_tts_language(provider: str, language_code: str) -> bool:
+    """OpenAI's published TTS language list excludes Telugu, including mixed Telugu."""
+    return provider != "openai" or language_code.lower().split("-")[0] != "te"
+
+
 def tts_key_present(settings: Settings, provider: str) -> bool:
     if provider == "sarvam":
         return _present(getattr(settings, "sarvam_tts_api_key", "")) or _present(getattr(settings, "sarvam_api_key", ""))

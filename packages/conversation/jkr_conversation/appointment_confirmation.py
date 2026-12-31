@@ -56,6 +56,16 @@ def requests_appointment(text: str) -> bool:
     ))
 
 
+def explicit_slot_reply(text: str) -> bool:
+    """An isolated date and clock, never a question, opt-out or callback request."""
+    words = _answer(text)
+    day = _DAY.match(words)
+    if not day:
+        return False
+    rest = words[day.end():].strip(" ,")
+    return bool(_CLOCK.fullmatch(rest.removeprefix("at ").strip()))
+
+
 def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | None = None) -> ExtractionResult:
     """Recover explicit dates and clocks from the customer's own words, including mixed speech."""
     fields = dict(extraction.extracted_fields)

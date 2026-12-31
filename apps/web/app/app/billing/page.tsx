@@ -15,24 +15,10 @@ export default async function BillingPage() {
     coinsApi.getTopupRequests(workspace.id, { cookieHeader }),
     coinsApi.getTransactions(workspace.id, { cookieHeader }),
   ]);
-  const usage =
-    usageRes.status === "fulfilled"
-      ? usageRes.value
-      : { usage_by_type: [], total_calls: 0, total_call_seconds: 0, campaign_budgets: [] };
-  const wallet =
-    walletRes.status === "fulfilled"
-      ? walletRes.value
-      : {
-          workspace_id: workspace.id,
-          balance_coins: 0,
-          trial_seconds_remaining: 0,
-          reserved_seconds: 0,
-          available_seconds: 0,
-          total_recharged_coins: 0,
-          total_spent_coins: 0,
-        };
-  const requests = requestsRes.status === "fulfilled" ? requestsRes.value : [];
-  const transactions = transactionsRes.status === "fulfilled" ? transactionsRes.value : [];
+  const usage = usageRes.status === "fulfilled" ? usageRes.value : null;
+  const wallet = walletRes.status === "fulfilled" ? walletRes.value : null;
+  const requests = requestsRes.status === "fulfilled" ? requestsRes.value : null;
+  const transactions = transactionsRes.status === "fulfilled" ? transactionsRes.value : null;
   const partialFailure =
     usageRes.status === "rejected" ||
     walletRes.status === "rejected" ||
@@ -54,19 +40,19 @@ export default async function BillingPage() {
       )}
 
       {/* Part 1 & 2: Coin Wallet, QR Payment, and Transactions */}
-      <CoinsWallet
+      {wallet && <CoinsWallet
         workspaceId={workspace.id}
         initialWallet={wallet}
         initialRequests={requests}
         initialTransactions={transactions}
-      />
+      />}
 
-      <div className="border-t border-border/80 pt-6">
+      {usage && <div className="border-t border-border/80 pt-6">
         <h2 className="text-lg font-semibold tracking-tight text-foreground mb-4">
           Telemetry &amp; Provider Metrics
         </h2>
         <UsageSummaryView usage={usage} />
-      </div>
+      </div>}
     </div>
   );
 }

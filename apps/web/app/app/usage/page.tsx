@@ -21,16 +21,7 @@ export default async function UsagePage() {
     coinsApi.getWallet(workspace.id, { cookieHeader }),
   ]);
 
-  const usage =
-    usageResult.status === "fulfilled"
-      ? usageResult.value
-      : {
-          usage_by_type: [],
-          total_calls: 0,
-          total_call_seconds: 0,
-          campaign_budgets: [],
-        };
-
+  const usage = usageResult.status === "fulfilled" ? usageResult.value : null;
   const wallet = walletResult.status === "fulfilled" ? walletResult.value : null;
 
 
@@ -39,7 +30,7 @@ export default async function UsagePage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Usage &amp; Telemetry</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Real metered telemetry from actual voice calls: exact per-second billing with zero rounding padding.
+          Review metered calls, reserved time and available credit.
         </p>
       </div>
 
@@ -98,7 +89,7 @@ export default async function UsagePage() {
       </div>
 
       {/* Telemetry Meter View */}
-      <UsageSummaryView usage={usage} />
+      {usage ? <UsageSummaryView usage={usage} /> : <p role="alert">Usage unavailable. Refresh to try again.</p>}
     </div>
   );
 }

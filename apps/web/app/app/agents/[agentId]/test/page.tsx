@@ -1,3 +1,4 @@
+import { mayStopCall } from "@/lib/call-test-state";
 import { notFound } from "next/navigation";
 import { MessageSquareText, PhoneCall, ArrowDownRight } from "lucide-react";
 
@@ -6,7 +7,7 @@ import { TestLabChat } from "@/components/test-lab-chat";
 import { getActiveWorkspaceContext } from "@/lib/session";
 
 export default async function AgentTestLabTabPage({ params }: { params: { agentId: string } }) {
-  const { workspace } = await getActiveWorkspaceContext();
+  const { me, workspace } = await getActiveWorkspaceContext();
   if (!workspace) notFound();
 
   return (
@@ -33,7 +34,7 @@ export default async function AgentTestLabTabPage({ params }: { params: { agentI
           <ArrowDownRight className="h-4 w-4 shrink-0 text-muted-foreground group-hover:text-primary" />
         </a>
       </nav>
-      <LiveRealCallCard key={workspace.id} workspaceId={workspace.id} agentId={params.agentId} />
+      <LiveRealCallCard key={workspace.id} canStop={mayStopCall(workspace.role_key, me?.user.is_platform_super_admin)} workspaceId={workspace.id} agentId={params.agentId} />
       <TestLabChat workspaceId={workspace.id} agentId={params.agentId} />
     </div>
   );

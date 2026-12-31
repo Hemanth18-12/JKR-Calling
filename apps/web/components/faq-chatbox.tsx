@@ -36,11 +36,11 @@ const FAQ_DATA: FAQItem[] = [
     category: "platform",
     question: "What is JKR AI Calling?",
     answer:
-      "JKR AI Calling is an India-first AI voice platform engineered for ultra-low latency telephone conversations. It combines streaming Indian language STT/TTS, deterministic turn routing, and multi-tenant telephony infrastructure.",
+      "JKR Calling helps teams answer questions, schedule appointments and review customer conversations in several Indian languages.",
     bullets: [
-      "Sub-second response latency with FastTurnRouter.",
-      "Native support for Telugu, Hindi, and Indian English.",
-      "Complete multi-tenant workspace isolation with PostgreSQL Row-Level Security.",
+      "Review timing and speech recognition for individual calls in Call history.",
+      "Agents support Telugu, Hindi, English and mixed-language profiles.",
+      "Each workspace has separate agents, contacts and calling credits.",
     ],
     badge: "Overview",
     linkHref: "/app/dashboard",
@@ -66,11 +66,11 @@ const FAQ_DATA: FAQItem[] = [
     category: "safety",
     question: "What is the Safety Disclosure & Consent Gate?",
     answer:
-      "Every outbound and inbound call strictly enforces India compliance rules. Before collecting sensitive info or executing tools, the agent announces its AI identity and records customer consent.",
+      "Review the AI disclosure and obtain the appropriate consent before calling customers. Use Compliance to check calling hours, consent and suppression records.",
     bullets: [
       "Mandatory AI disclosure statement configured per agent persona.",
-      "Explicit consent status (Granted / Revoked) logged with cryptographic timestamps.",
-      "Immediate human callback handoff if customer requests a real representative.",
+      "Review opt-outs and exclusions before contacting a customer.",
+      "Staff can review requests for a callback.",
     ],
     badge: "Compliance",
     linkHref: "/app/compliance",
@@ -81,11 +81,11 @@ const FAQ_DATA: FAQItem[] = [
     category: "voice",
     question: "How does automatic Barge-in work when a customer interrupts?",
     answer:
-      "When a customer begins speaking while the AI agent is mid-sentence, the low-latency Voice Activity Detection (VAD) pipeline detects speech in under 200ms.",
+      "With interruption detection enabled, the agent listens for speech while it talks. Timing varies with call quality, background noise and the configured voice services.",
     bullets: [
-      "Instantly halts TTS speech synthesis.",
+      "Stops the current reply when an interruption is detected.",
       "Sends a clear packet to Twilio Media Streams to flush the caller's audio buffer.",
-      "Seamlessly answers the customer's new question without awkward overlapping audio.",
+      "The next turn uses the newly captured customer speech.",
     ],
     badge: "Real-time Voice",
   },
@@ -96,9 +96,9 @@ const FAQ_DATA: FAQItem[] = [
     answer:
       "Agents execute server-side tools during the call. When a customer agrees to a time slot, the agent calls the book_appointment tool, which validates availability and logs the event.",
     bullets: [
-      "Available tools: check_calendar_slots, book_appointment, reschedule, cancel, create_crm_lead.",
-      "All bookings appear immediately in the Appointments & Contacts tabs.",
-      "Enforces daily & monthly workspace budget caps to prevent accidental overages.",
+      "Enable booking tools and review your workspace availability.",
+      "Verify saved reservations in Appointments.",
+      "A requested time is provisional until the booking is saved.",
     ],
     badge: "Workflows",
     linkHref: "/app/appointments",
@@ -109,11 +109,11 @@ const FAQ_DATA: FAQItem[] = [
     category: "platform",
     question: "Which telephony and AI providers are connected?",
     answer:
-      "JKR AI Calling connects directly with best-in-class Indian voice and language infrastructure:",
+      "Your deployment determines which voice providers are available. A platform administrator can review their status in Provider Diagnostics.",
     bullets: [
       "Telephony: Twilio Media Streams (WebSocket transport).",
       "STT & TTS: Sarvam AI for natural Indian accents and fast transcription.",
-      "Intelligence: OpenAI GPT models for contextual reasoning and tool calling.",
+      "Intelligence providers include Groq, OpenAI and Inworld.",
     ],
     badge: "Integrations",
     linkHref: "/app/integrations",
@@ -124,12 +124,12 @@ const FAQ_DATA: FAQItem[] = [
     category: "workflows",
     question: "How do I launch an automated voice calling campaign?",
     answer:
-      "You can launch targeted outbound campaigns in 4 simple steps:",
+      "Use the campaign workflow for simulations. Live campaign dialing is restricted.",
     bullets: [
       "1. Upload your customer contact list via CSV in the Contacts tab.",
       "2. Select or create a published Agent Persona.",
       "3. Set your campaign schedule, concurrency limits, and retry policy.",
-      "4. Click 'Start Campaign' and monitor live call outcomes in real time.",
+      "4. Review validation and simulation results before planning any outreach.",
     ],
     badge: "Campaigns",
     linkHref: "/app/campaigns",
@@ -142,9 +142,9 @@ const FAQ_DATA: FAQItem[] = [
     answer:
       "Yes. JKR AI Calling employs strict multi-tenant architecture with PostgreSQL Row-Level Security (RLS). Users and API sessions are cryptographically bound to their active workspace.",
     bullets: [
-      "Tenant-isolated databases and encrypted session cookies (SameSite & Secure).",
-      "9 Granular RBAC permission roles (Workspace Owner, Admin, Agent Manager, etc.).",
-      "Comprehensive immutable audit trail logging all actions and call recordings.",
+      "Your account can access workspaces where you have a membership.",
+      "Workspace roles control which actions each member can perform.",
+      "Review the audit history on the Compliance page.",
     ],
     badge: "Security",
     linkHref: "/app/settings",

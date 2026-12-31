@@ -398,7 +398,7 @@ async def terminate_call(
     )
     return SupervisorActionOut(
         call_id=str(call_id),
-        status="terminated",
+        status=result.get("status", "terminated"),
         action="terminate",
         detail=result,
     )

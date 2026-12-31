@@ -157,3 +157,19 @@ async def test_map_request_requires_explicit_channel_and_action(text, expected):
     result = await turn(state, text)
     assert result.state.get("requested_map_branch") == expected
     assert "goo.gl" not in result.reply_text
+
+
+@pytest.mark.parametrize("language,question,slot", [
+    ("en-IN", "Where is your hospital?", "Today at 5 PM."),
+    ("te-IN", "మీ ఆసుపత్రి ఎక్కడ ఉంది?", "ఈరోజు సాయంత్రం 5 గంటలకు"),
+    ("te-en-IN", "మీ hospital ఎక్కడ ఉంది?", "ఈరోజు 5 PM"),
+    ("hi-IN", "आपका अस्पताल कहाँ है?", "आज शाम 5 बजे"),
+    ("hi-en-IN", "Hospital कहाँ है?", "आज 5 PM"),
+])
+async def test_address_then_exact_slot_without_inference_or_implicit_consent(language, question, slot):
+    state = conversation({"branches": [{"name": "East", "address": "Garden Road"}]}, language)
+    answer = await turn(state, question)
+    assert "Garden Road" in answer.reply_text and "?" in answer.reply_text
+    recap = await turn(answer.state, slot)
+    assert recap.state["pending_slot_iso"]
+    assert not recap.call_should_end

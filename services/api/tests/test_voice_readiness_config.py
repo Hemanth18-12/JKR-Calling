@@ -37,7 +37,7 @@ def _settings(**overrides):
 
 
 def test_openai_only_can_fall_back_but_is_not_native_streaming():
-    report = assess_voice_readiness(_settings(openai_api_key="synthetic-openai"), "te-IN")
+    report = assess_voice_readiness(_settings(openai_api_key="synthetic-openai"), "hi-IN")
     assert report.ready
     assert report.stt_routes == ("openai_whisper",)
     assert report.tts_routes == ("openai",)
@@ -148,3 +148,16 @@ def test_allowlist_requires_exact_e164_destination():
     assert settings.is_authorized_test_number("+12025550124")
     assert not settings.is_authorized_test_number("+12025550125")
     assert assess_voice_readiness(settings, "te-IN").ready
+
+@pytest.mark.parametrize("lang", ["te-IN", "te-en-IN"])
+def test_openai_only_cannot_synthesize_telugu(lang):
+    report = assess_voice_readiness(_settings(openai_api_key="synthetic-openai"), lang)
+    assert not report.ready
+    assert report.tts_routes == ()
+    assert any("Telugu" in warning for warning in report.warnings)
+
+
+def test_strict_streaming_cannot_dial_with_batch_only_voice():
+    report = assess_voice_readiness(_settings(openai_api_key="test", tts_stream_failure_policy="fail"), "en-IN")
+    assert not report.ready
+    assert any("Streaming TTS" in item for item in report.speech_blockers)

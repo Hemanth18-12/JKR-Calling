@@ -50,7 +50,7 @@ export function summarizeCall(call: Pick<CallDetail, "turns" | "audio_input_diag
       ? "No customer transcript" : "No customer transcript or input diagnostic recorded",
     summary: customer.length
       ? `${customer.length} customer and ${assistant.length} assistant turns recorded.`
-      : assistant.length ? "The assistant spoke, but no customer turn was transcribed. This does not establish whether the customer spoke or the audio path failed."
+      : assistant.length ? "An assistant turn was saved, but no customer turn was transcribed. This does not establish whether the customer spoke or the audio path failed."
       : "No conversation was transcribed.",
   };
 }
@@ -64,7 +64,16 @@ export function summarizeLatency(metrics: CallDetail["latency_metrics"] = []) {
     const selected = source.filter(m => predicate(m.stage));
     return selected.length ? Math.round(selected.reduce((sum, m) => sum + m.duration_ms, 0) / selected.length) : null;
   };
+  const onsetSamples = source.filter(m => m.stage === "speech_end_to_media")
+    .map(m => m.duration_ms).sort((a, b) => a - b);
+  const percentile = (fraction: number) => onsetSamples.length
+    ? onsetSamples[Math.ceil(fraction * onsetSamples.length) - 1] ?? null
+    : null;
   return {
+    onsetSamples: onsetSamples.length,
+    onsetP50: percentile(0.5),
+    onsetP95: percentile(0.95),
+    handset: live.length ? mean(s => s === "handset_response_onset") : null,
     kind: live.length ? "Measured backend" : simulated.length ? "Simulated" : "Not measured",
     stt: mean(s => s === "stt_transcribe"),
     endpoint: mean(s => s === "speech_end_to_commit"),

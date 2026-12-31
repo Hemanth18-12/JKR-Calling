@@ -33,7 +33,8 @@ def test_tts_preserves_invalid_dates_and_ambiguous_amounts():
 
 
 @pytest.mark.asyncio
-async def test_cartesia_openai_pcm_fallback(monkeypatch):
+@pytest.mark.parametrize("language,phrase", [("hi", "नमस्ते"), ("te", "నమస్కారం")])
+async def test_cartesia_openai_pcm_fallback(monkeypatch, language, phrase):
     requests = []
     pcm = b"\x01\x00" * 240
     async def handler(request):
@@ -46,12 +47,18 @@ async def test_cartesia_openai_pcm_fallback(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         monkeypatch.setattr(cartesia_tts, "get_shared_http_client", lambda: client)
         monkeypatch.setattr(cartesia_tts, "openai_speech_key", lambda: "synthetic")
-        result = await cartesia_tts.CartesiaTTS(api_key="synthetic").synthesize(
-            text="నమస్కారం", language_code="te-IN")
-    assert result == pcm_to_wav(pcm)
-    assert len(requests) == 2
+        provider = cartesia_tts.CartesiaTTS(api_key="synthetic")
+        if language == "te":
+            # Unsupported fallback must not generate a second charge.
+            with pytest.raises(RuntimeError, match="403"):
+                await provider.synthesize(text=phrase, language_code="te-IN")
+            assert len(requests) == 1
+        else:
+            result = await provider.synthesize(text=phrase, language_code="hi-IN")
+            assert result == pcm_to_wav(pcm)
+            assert len(requests) == 2
     body = json.loads(requests[0].content)
-    assert body["language"] == "te"
+    assert body["language"] == language
     assert body["output_format"]["container"] == "wav"
 
 

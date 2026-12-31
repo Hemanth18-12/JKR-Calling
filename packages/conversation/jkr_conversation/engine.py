@@ -264,7 +264,7 @@ async def process_turn(
     # defaults to "legacy", under which fast_router is never even imported-
     # from at runtime here, so behavior is byte-identical to before this phase.
     t0 = time.perf_counter()
-    from jkr_conversation.appointment_confirmation import _MERIDIEM_REPLIES, _YES as _BOOKING_YES, requests_appointment
+    from jkr_conversation.appointment_confirmation import _MERIDIEM_REPLIES, _YES as _BOOKING_YES, explicit_slot_reply, requests_appointment
 
     live = new_state.get("live_real_call")
     answer = customer_utterance.strip().casefold().rstrip(".!।… ")
@@ -290,8 +290,12 @@ async def process_turn(
         "अलविदा", "बाय", "अच्छा बाय", "धन्यवाद नमस्ते",
     }
     booking_context = live and new_state.get("objective") == "book_appointment"
+    after_address = new_state.pop("asked_slot_after_address", False)
+    if booking_context and after_address and explicit_slot_reply(answer):
+        booking_request = True
     slot_response = booking_context and (
-        (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
+        explicit_slot_reply(answer)
+        or (new_state.get("ambiguous_clock") and answer in _MERIDIEM_REPLIES)
         or (new_state.get("pending_appointment_slot") and answer in _BOOKING_YES)
     )
     from jkr_conversation.sales_flow import YES, NO
@@ -659,6 +663,15 @@ async def process_turn(
         on_speakable_chunk=on_speakable_chunk, latency_sink=latency_ms, cancellation_token=cancellation_token,
         recent_interrupt_count=recent_interrupt_count,
     )
+    if (live and booking_context and business_answer and business_answer.source == "branches.address"
+            and not new_state.get("requested_map_branch") and not new_state.get("pending_confirmation")
+            and not known_fields.get("preferred_time") and not known_fields.get("preferred_date")
+            and not new_state.get("address_followup_used") and not new_state.get("ambiguous_clock")):
+        from jkr_conversation.business_answers import appointment_followup
+
+        raw_reply += " " + appointment_followup(new_state)
+        new_state["asked_slot_after_address"] = True
+        new_state["address_followup_used"] = True
     if not business_answer:
         latency_ms["generation"] = int((time.perf_counter() - t0) * 1000)
 

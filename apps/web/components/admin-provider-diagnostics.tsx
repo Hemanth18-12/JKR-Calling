@@ -97,6 +97,7 @@ export function AdminProviderDiagnostics({
   const [lastRunAt, setLastRunAt] = React.useState<string | null>(null);
 
   const runDiagnostics = async () => {
+    if (running) return;
     setRunning(true);
     setError(null);
     setErrorStatus(null);
@@ -138,6 +139,7 @@ export function AdminProviderDiagnostics({
       });
     } finally {
       setRunning(false);
+      setIncludeSarvamProbe(false);
     }
   };
 
@@ -154,8 +156,14 @@ export function AdminProviderDiagnostics({
       document.body.appendChild(textarea);
       textarea.focus();
       textarea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textarea);
+      try {
+        if (!document.execCommand("copy")) throw new Error();
+      } catch {
+        toast({ title: "Copy failed", description: "Allow clipboard access and retry.", variant: "danger" });
+        return;
+      } finally {
+        textarea.remove();
+      }
     }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -190,7 +198,7 @@ export function AdminProviderDiagnostics({
   return (
     <div className="min-h-screen bg-background text-foreground">
       {/* Sticky Top Navbar matching Admin Console */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-surface/95 backdrop-blur-md px-4 sm:px-8 py-3.5">
+      <header className="sm:sticky top-0 z-30 border-b border-border/80 bg-surface/95 backdrop-blur-md px-4 sm:px-8 py-3.5">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-primary to-amber-600 shadow-md shadow-primary/20 border border-primary/30">
@@ -312,6 +320,9 @@ export function AdminProviderDiagnostics({
           </Card>
         )}
 
+        {error && report && <p role="alert" className="text-sm text-amber-300">
+          Showing the previous snapshot. Verify the latest provider status before dialing.
+        </p>}
         {/* Snapshot Summary Strip */}
         {report && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground px-1">
@@ -319,7 +330,7 @@ export function AdminProviderDiagnostics({
               <span>
                 Mode:{" "}
                 <strong className="text-foreground">
-                  {report.probe_executed ? "Full Read-Only Probe" : "Config Snapshot (Click Run Diagnostics for live probes)"}
+                  {report.probe_executed ? "Latest probe results" : "Config Snapshot (Click Run Diagnostics for live probes)"}
                 </strong>
               </span>
               <span>
@@ -338,7 +349,7 @@ export function AdminProviderDiagnostics({
               {criticalCount > 0 && <Badge variant="danger">{criticalCount} critical</Badge>}
               {warningCount > 0 && <Badge variant="warning">{warningCount} warnings</Badge>}
               {criticalCount === 0 && warningCount === 0 && report.probe_executed && (
-                <Badge variant="success">No critical issues detected</Badge>
+                <Badge variant="success">No reported blockers</Badge>
               )}
             </div>
           </div>
@@ -350,10 +361,10 @@ export function AdminProviderDiagnostics({
             <CardHeader className="pb-2">
               <CardTitle className="text-sm flex items-center gap-2">
                 <Route className="h-4 w-4 text-primary" />
-                Effective Provider Routing Order
+                Configured provider order
               </CardTitle>
               <CardDescription className="text-xs">
-                Primary-to-fallback execution order configured on the backend runtime.
+                A configured route or successful model listing does not verify account credit, compatible language support or successful speech output. Confirm all three stages before dialing.
               </CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3 md:grid-cols-3 text-xs">
@@ -430,7 +441,8 @@ export function AdminProviderDiagnostics({
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {structuredCards.map(({ id, displayName, primary, card }) => {
+              {structuredCards.map(({ id, displayName, reported, card }) => {
+                const primary = reported && id === `${report.runtime.configured_tts_provider}_tts`;
                 const badge = providerStatusBadge(card.status);
                 const languages = card.supported_languages ?? [];
                 return (
@@ -442,7 +454,7 @@ export function AdminProviderDiagnostics({
                       <div className="flex items-start justify-between gap-2">
                         <CardTitle className="text-sm flex items-center gap-1.5 min-w-0">
                           {providerIcon(card.category, id)}
-                          <span className="truncate">{displayName}</span>
+                          <span className="break-words">{displayName.replace(/\s*\(primary\)/i, "")}</span>
                         </CardTitle>
                         <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
                           {primary && (
@@ -460,7 +472,7 @@ export function AdminProviderDiagnostics({
                           {badge.label}
                         </Badge>
                         <Badge variant="outline" className="text-[10px] py-0 font-mono">
-                          {card.configured ? "configured" : "missing config"}
+                          {!reported ? "not reported" : card.configured ? "configured" : "missing config"}
                         </Badge>
                         <Badge variant="outline" className="text-[10px] py-0 font-mono">
                           {card.verified ? "verified" : "unverified"}
@@ -1109,8 +1121,8 @@ export function AdminProviderDiagnostics({
                 <CardHeader className="pb-2">
                   <div className="flex items-center justify-between gap-2">
                     <CardTitle className="text-sm font-mono">{lang}</CardTitle>
-                    <Badge variant={info.ready ? "success" : "danger"} className="text-[10px]">
-                      {info.ready ? "Ready" : "Blocked"}
+                    <Badge variant={info.ready ? "secondary" : "danger"} className="text-[10px]">
+                      {info.ready ? "Config passed" : "Config blocked"}
                     </Badge>
                   </div>
                 </CardHeader>
@@ -1118,6 +1130,10 @@ export function AdminProviderDiagnostics({
                   <div>
                     <span className="text-foreground/80 font-medium">STT Routes: </span>
                     <span className="font-mono break-words">{info.stt_routes.join(" → ") || "none"}</span>
+                  </div>
+                  <div>
+                    <span className="text-foreground/80 font-medium">LLM order </span>
+                    <span className="font-mono break-words">{report.routing?.llm_order?.join(" → ") || "unreported"}</span>
                   </div>
                   <div>
                     <span className="text-foreground/80 font-medium">TTS Routes: </span>

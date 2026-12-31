@@ -11,6 +11,7 @@ Optional single short Sarvam TTS check (consumes ~2 chars of Sarvam credit):
 from __future__ import annotations
 
 import argparse
+import base64
 import asyncio
 import json
 import os
@@ -25,6 +26,7 @@ import httpx
 from app.config import Settings, get_settings
 from app.live_providers._speech_common import (
     basic_auth_header,
+    require_wav,
     ordered_llm_providers,
     ordered_stt_providers,
     ordered_tts_providers,
@@ -303,6 +305,8 @@ async def _probe_sarvam_tts_minimal(settings: Settings) -> dict[str, Any]:
             )
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         entry: dict[str, Any] = {"http_status": resp.status_code, "ok": resp.is_success, "elapsed_ms": elapsed_ms}
+        if resp.is_success:
+            require_wav(base64.b64decode(resp.json()["audios"][0], validate=True))
         if resp.status_code == 402:
             entry["category"] = "payment_required"
             entry["note"] = "Organization prepaid credit pool exhausted (Settings -> Billing -> Credits Left)."
@@ -419,7 +423,6 @@ def _build_provider_cards(
     groq_probe = probes.get("groq_models")
     twilio_probe = probes.get("twilio")
 
-    groq_targets = (groq_probe or {}).get("available_target_models") or []
 
     def _card(
         *,
@@ -437,6 +440,9 @@ def _build_provider_cards(
         detail: str | None = None,
         remediation: str | None = None,
     ) -> dict[str, Any]:
+        # Catalog/API access is not evidence of inference, playback or quota.
+        if status == "healthy" and not verified:
+            status = "configured"
         return {
             "name": name,
             "category": category,
@@ -545,11 +551,11 @@ def _build_provider_cards(
             category="stt",
             configured=groq_stt_cfg,
             status=_status_from_probe_and_circuit(configured=groq_stt_cfg, probe_result=groq_probe),
-            verified=bool(groq_probe and groq_probe.get("ok") and settings.groq_stt_model in groq_targets),
+            verified=False,
             active_model=settings.groq_stt_model,
             supported_languages=["te-IN", "hi-IN", "en-IN"],
             auth_status="valid" if (groq_probe and groq_probe.get("ok")) else ("key_present" if groq_key else "missing"),
-            quota_status="ok" if (groq_probe and groq_probe.get("ok")) else "unknown",
+            quota_status="unknown",
             last_http_status=(groq_probe or {}).get("http_status"),
             detail="Transcription-only fallback STT (99+ languages including Telugu & Hindi).",
             remediation="Add GROQ_API_KEY and set GROQ_STT_FALLBACK_ENABLED=true on Render." if not groq_stt_cfg else None,
@@ -559,11 +565,11 @@ def _build_provider_cards(
             category="llm",
             configured=groq_llm_cfg,
             status=_status_from_probe_and_circuit(configured=groq_llm_cfg, probe_result=groq_probe),
-            verified=bool(groq_probe and groq_probe.get("ok") and getattr(settings, "groq_llm_model", "openai/gpt-oss-20b") in groq_targets),
+            verified=False,
             active_model=getattr(settings, "groq_llm_model", "openai/gpt-oss-20b"),
             supported_languages=["te-IN", "hi-IN", "en-IN", "te-en", "hi-en"],
             auth_status="valid" if (groq_probe and groq_probe.get("ok")) else ("key_present" if groq_key else "missing"),
-            quota_status="ok" if (groq_probe and groq_probe.get("ok")) else "unknown",
+            quota_status="unknown",
             last_http_status=(groq_probe or {}).get("http_status"),
             detail=f"Primary low-latency LLM candidate (fallback: {getattr(settings, 'groq_fallback_llm_model', 'openai/gpt-oss-120b')}); reasoning suppressed.",
             remediation="Add GROQ_API_KEY and set GROQ_STREAMING_LLM_ENABLED=true on Render." if not groq_llm_cfg else None,
@@ -573,7 +579,7 @@ def _build_provider_cards(
             category="tts",
             configured=cartesia_key,
             status=cartesia_status,
-            verified=bool(cartesia_probe and cartesia_probe.get("ok")),
+            verified=False,
             active_model=getattr(settings, "cartesia_model", "sonic-3.6"),
             supported_languages=["te-IN", "hi-IN", "en-IN"],
             auth_status="valid" if (cartesia_probe and cartesia_probe.get("ok")) else ("key_present" if cartesia_key else "missing"),
@@ -601,7 +607,7 @@ def _build_provider_cards(
             category="llm",
             configured=inworld_llm_cfg,
             status=_status_from_probe_and_circuit(configured=inworld_llm_cfg, probe_result=inworld_models_probe or inworld_voices_probe),
-            verified=bool(inworld_models_probe and inworld_models_probe.get("ok")),
+            verified=False,
             active_model=getattr(settings, "inworld_llm_model", "inworld/models/gemma-4-26b-a4b-it"),
             supported_languages=["te-IN", "hi-IN", "en-IN"],
             auth_status="valid" if (inworld_models_probe and inworld_models_probe.get("ok")) else ("key_present" if inworld_key else "missing"),
@@ -615,7 +621,7 @@ def _build_provider_cards(
             category="tts",
             configured=inworld_key,
             status=inworld_tts_status,
-            verified=bool(inworld_voices_probe and inworld_voices_probe.get("ok")),
+            verified=False,
             active_model=getattr(settings, "inworld_tts_model", "inworld-tts-2-flash"),
             supported_languages=["te-IN", "hi-IN", "en-IN"],
             auth_status="valid" if (inworld_voices_probe and inworld_voices_probe.get("ok")) else ("key_present" if inworld_key else "missing"),
@@ -630,14 +636,14 @@ def _build_provider_cards(
             category="multi",
             configured=openai_key,
             status=openai_status,
-            verified=bool(openai_probe and openai_probe.get("ok")),
+            verified=False,
             active_model="gpt-4o-mini / whisper-1 / tts-1-hd",
-            supported_languages=["te-IN", "hi-IN", "en-IN"],
+            supported_languages=["hi-IN", "en-IN"],
             auth_status="valid" if (openai_probe and openai_probe.get("ok")) else ("failed" if openai_status == "auth_failed" else ("key_present" if openai_key else "missing")),
             quota_status="rate_limited" if openai_status == "rate_limited" else "unknown",
             circuit=circuits.get("openai_tts"),
             last_http_status=(openai_probe or {}).get("http_status"),
-            detail=(openai_probe or {}).get("note") or "Fallback LLM, Whisper STT, and TTS-1-HD.",
+            detail=(openai_probe or {}).get("note") or "Fallback LLM, Whisper STT and TTS-1-HD. No Telugu TTS routing.",
             remediation=openai_remediation,
         ),
         "twilio_voice": _card(
@@ -645,7 +651,7 @@ def _build_provider_cards(
             category="telephony",
             configured=twilio_cfg,
             status=twilio_status,
-            verified=bool(twilio_probe and twilio_probe.get("ok")),
+            verified=False,
             active_model=settings.twilio_voice_transport,
             supported_languages=["te-IN", "hi-IN", "en-IN"],
             auth_status="valid" if (twilio_probe and twilio_probe.get("ok")) else ("key_present" if twilio_cfg else "missing"),

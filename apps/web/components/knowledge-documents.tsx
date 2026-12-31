@@ -1417,7 +1417,7 @@ export function KnowledgeDocuments({
                   </span>
                 </div>
                 <span className="text-[11px] text-muted-foreground">
-                  Latency: {testResponse.latency_ms?.total_ms ?? 0} ms
+                  Latency: {testResponse.latency_ms?.total_ms != null ? `${testResponse.latency_ms.total_ms} ms` : "Not measured"}
                 </span>
               </div>
 

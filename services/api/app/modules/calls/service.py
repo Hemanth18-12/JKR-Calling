@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import HTTPException, status
@@ -297,6 +299,54 @@ async def listen_call(
     )
 
 
+async def _stop_twilio_test(db: AsyncSession, settings: Settings, call: CallSession) -> dict:
+    """Serialize supervisor stops. Only a confirmed pre-answer cancellation releases the hold here."""
+    if call.status not in {"queued", "dialing", "ringing", "in_progress"}:
+        return {"status": call.status}
+    if call.state.get("stop_requested"):
+        return {"status": "pending"}
+    sid = call.state.get("provider_call_sid")
+    account = settings.twilio_account_sid
+    if not isinstance(sid, str) or not re.fullmatch(r"CA[0-9a-fA-F]{32}", sid):
+        raise HTTPException(409, "Waiting for a provider call ID. Refresh the call before retrying.")
+    if not re.fullmatch(r"AC[0-9a-fA-F]{32}", account or "") or not settings.twilio_auth_token:
+        raise HTTPException(503, "Telephony credentials unavailable. Check the provider console.")
+    target = "completed" if call.status == "in_progress" or call.answered_at else "canceled"
+    try:
+        async with asyncio.timeout(5), httpx.AsyncClient(timeout=4, trust_env=False) as client:
+            response = await client.post(
+                f"https://api.twilio.com/2010-04-01/Accounts/{account}/Calls/{sid}.json",
+                auth=(account, settings.twilio_auth_token), data={"Status": target},
+            )
+            response.raise_for_status()
+            receipt = response.json()
+            if (not isinstance(receipt, dict) or receipt.get("sid") != sid
+                    or receipt.get("account_sid") != account or receipt.get("status") != target):
+                raise ValueError("Mismatched receipt")
+    except (httpx.HTTPError, ValueError, TimeoutError):
+        raise HTTPException(502, "Provider did not confirm the stop. Check call status before retrying.") from None
+
+    # Twilio sends no callback for calls canceled while queued. Connected
+    # calls still use the signed completion callback and its actual duration.
+    canceled = target == "canceled"
+    if canceled:
+        from app.modules.coins.service import deduct_call_coins
+
+        call.status = "abandoned"
+        call.ended_at = datetime.now(UTC)
+        call.end_reason = "agent_ended"
+        call.duration_seconds = 0
+        await deduct_call_coins(db, workspace_id=call.workspace_id, call_id=call.id, duration_seconds=0)
+    else:
+        call.state = {**call.state, "stop_requested": True}
+    db.add(CallEvent(
+        workspace_id=call.workspace_id, call_session_id=call.id,
+        event_type="call_ended" if canceled else "stop_requested",
+        payload={"reason": "supervisor_terminated"},
+    ))
+    return {"status": "abandoned" if canceled else "pending"}
+
+
 async def terminate_call(
     db: AsyncSession,
     *,
@@ -305,11 +355,15 @@ async def terminate_call(
     call_id: uuid.UUID,
     reason: str = "supervisor_terminated",
 ) -> dict:
-    session_result = await db.execute(
-        select(CallSession).where(CallSession.id == call_id, CallSession.workspace_id == workspace_id)
-    )
-    if session_result.scalar_one_or_none() is None:
+    lookup = select(CallSession).where(CallSession.id == call_id, CallSession.workspace_id == workspace_id)
+    call = await db.scalar(lookup)
+    if call is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Call not found")
+    if not call.is_mock and (call.state or {}).get("live_real_call"):
+        call = await db.scalar(lookup.with_for_update().execution_options(populate_existing=True))
+        if call is None:
+            raise HTTPException(404, "Call not found")
+        return await _stop_twilio_test(db, settings, call)
 
     res_data = await _post_to_voice_worker(
         settings,

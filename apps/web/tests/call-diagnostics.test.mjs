@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { mayStopCall, isTerminalCall } from "../lib/call-test-state.ts";
 import assert from "node:assert/strict";
 import { summarizeCall, summarizeLatency, formatDuration, inputStatusLabel, languageLabel } from "../lib/call-diagnostics.ts";
 const turn = (speaker, text, sequence_index) => ({speaker, text, sequence_index});
@@ -59,4 +60,24 @@ test("streaming timings distinguish answer, endpoint and reply", () => {
   assert.equal(result.media, 690);
   assert.equal(result.onset, 1350);
   assert.equal(result.total, null);
+});
+
+test("server percentiles exclude simulated media, marks and invalid timings", () => {
+  const timings = Array.from({ length: 20 }, (_, i) => metric("speech_end_to_media", 20 - i));
+  const result = summarizeLatency([...timings, metric("speech_end_to_media", 999, true),
+    metric("speech_end_to_media", -1), metric("playback_ack", 15)]);
+  assert.equal(result.onsetSamples, 20);
+  assert.equal(result.onsetP50, 10);
+  assert.equal(result.onsetP95, 19);
+  assert.equal(result.handset, null);
+  assert.equal(summarizeLatency([metric("handset_response_onset", 9, true)]).handset, null);
+});
+
+test("call control follows supervisor roles and terminal status", () => {
+  assert.equal(mayStopCall("agent_operator"), false);
+  assert.equal(mayStopCall("workspace_owner"), true);
+  assert.equal(mayStopCall("sales_manager"), true);
+  assert.equal(mayStopCall("viewer", true), true);
+  assert.equal(isTerminalCall("terminated"), true);
+  assert.equal(isTerminalCall("in_progress"), false);
 });

@@ -30,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import * as React from "react";
+import { paymentProofPath } from "@/lib/payment-proof";
 
 interface AdminCoinsReviewProps {
   initialRequests: CoinTopupRequestOut[];
@@ -48,6 +49,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
   // Approve dialog state
   const [approvingId, setApprovingId] = React.useState<string | null>(null);
   const [approveNotes, setApproveNotes] = React.useState("");
+  const reviewLock = React.useRef(false);
   const [actionBusy, setActionBusy] = React.useState(false);
 
   // Reject dialog state
@@ -96,6 +98,8 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
 
   const handleApprove = async () => {
     if (!approvingId) return;
+    if (reviewLock.current) return;
+    reviewLock.current = true;
     setActionBusy(true);
     try {
       await adminCoinsApi.approveTopup(approvingId, { notes: approveNotes.trim() || undefined });
@@ -114,12 +118,15 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
         variant: "danger",
       });
     } finally {
+      reviewLock.current = false;
       setActionBusy(false);
     }
   };
 
   const handleReject = async () => {
     if (!rejectingId) return;
+    if (reviewLock.current) return;
+    reviewLock.current = true;
     setActionBusy(true);
     try {
       await adminCoinsApi.rejectTopup(rejectingId, { notes: rejectReason.trim() || "Payment verification failed" });
@@ -138,15 +145,11 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
         variant: "danger",
       });
     } finally {
+      reviewLock.current = false;
       setActionBusy(false);
     }
   };
 
-  const safeScreenshotUrl = (url: string | null | undefined) => {
-    if (!url) return "";
-    if (url.startsWith("/api/v1/coins/screenshots/") || url.startsWith("https://")) return url;
-    return "";
-  };
 
   const filteredRequests = requests.filter((r) => {
     if (filter !== "all" && r.status !== filter) return false;
@@ -315,14 +318,14 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       <button
                         type="button"
                         onClick={() => {
-                          setActiveScreenshotUrl(req.screenshot_url);
+                          setActiveScreenshotUrl(paymentProofPath(req.id) ?? null);
                           setActiveScreenshotReq(req);
                         }}
                         className="group flex items-center gap-2.5 rounded-xl border border-border/80 bg-surface-raised/90 p-1.5 hover:border-primary/60 hover:bg-surface-raised transition-all text-left shadow-sm"
                       >
                         <div className="h-11 w-11 rounded-lg overflow-hidden bg-black/60 relative flex items-center justify-center border border-border shrink-0 shadow-inner group-hover:ring-2 group-hover:ring-primary/40 transition-all">
                           <img
-                            src={req.screenshot_url}
+                            src={paymentProofPath(req.id)}
                             alt="Payment Proof"
                             className="h-full w-full object-cover transition-transform group-hover:scale-105"
                             onError={(e) => {
@@ -496,7 +499,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
               </div>
               <div className="flex items-center gap-2">
                 <a
-                  href={safeScreenshotUrl(activeScreenshotUrl) || undefined}
+                  href={activeScreenshotUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-primary hover:underline flex items-center gap-1 font-semibold px-2.5 py-1 rounded bg-primary/10 border border-primary/20"
@@ -620,7 +623,7 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
                         <span>Customer Payment Screenshot:</span>
                         <a
-                          href={safeScreenshotUrl(reqToApprove.screenshot_url) || undefined}
+                          href={paymentProofPath(reqToApprove.id)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="text-primary hover:underline flex items-center gap-1 text-[11px]"
@@ -631,12 +634,12 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                       <div
                         className="relative max-h-56 w-full overflow-hidden rounded-lg border border-border bg-black/70 flex items-center justify-center cursor-pointer group"
                         onClick={() => {
-                          setActiveScreenshotUrl(reqToApprove.screenshot_url);
+                          setActiveScreenshotUrl(paymentProofPath(reqToApprove.id) ?? null);
                           setActiveScreenshotReq(reqToApprove);
                         }}
                       >
                         <img
-                          src={reqToApprove.screenshot_url}
+                          src={paymentProofPath(reqToApprove.id)}
                           alt="Payment Proof"
                           className="max-h-56 w-auto object-contain transition-transform group-hover:scale-102"
                         />
@@ -711,12 +714,12 @@ export function AdminCoinsReview({ initialRequests }: AdminCoinsReviewProps) {
                     <div
                       className="relative max-h-36 w-full overflow-hidden rounded-lg border border-border bg-black/70 flex items-center justify-center cursor-pointer"
                       onClick={() => {
-                        setActiveScreenshotUrl(reqToReject.screenshot_url);
+                        setActiveScreenshotUrl(paymentProofPath(reqToReject.id) ?? null);
                         setActiveScreenshotReq(reqToReject);
                       }}
                     >
                       <img
-                        src={reqToReject.screenshot_url}
+                        src={paymentProofPath(reqToReject.id)}
                         alt="Payment Proof"
                         className="max-h-36 w-auto object-contain"
                       />

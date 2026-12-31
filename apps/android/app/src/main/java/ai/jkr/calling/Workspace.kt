@@ -85,6 +85,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
     private var walletParent = Page.More
     private var initial = Page.Home
     private var started = false
+    private var expectedUserId: String? = null
 
     val activeMembership: JSONObject?
         get() = me.rows("memberships").find { it.str("workspace_id") == workspace }
@@ -161,6 +162,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
 
     private suspend fun reset() {
         api.clear()
+        expectedUserId = null
         me = JSONObject()
         workspace = ""
         challenge = null
@@ -181,26 +183,42 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
 
     fun google(getToken: suspend () -> String?) = run {
         val token = getToken() ?: return@run
-        require(token.isNotBlank())
-        api.request("/auth/google", "POST", json("id_token" to token))
-        challenge = null
-        restore()
+        if (token.isBlank()) throw ApiError(0, "Google returned no token. Choose your account again.")
+        finishLogin(api.request("/auth/google", "POST", json("id_token" to token)))
     }
 
     fun login(endpoint: String, payload: JSONObject) = run {
         val result = api.request("/auth/$endpoint", "POST", payload)
         if (result.str("status") == "otp_required") challenge = result
         else if (endpoint == "resend-otp") message = "Check your inbox for a new code."
-        else {
-            challenge = null
-            restore()
+        else finishLogin(result)
+    }
+
+    // After the session is issued, a network retry must only read /auth/me.
+    // Replaying an OTP, Google token or signup POST can create duplicate sessions.
+    private suspend fun finishLogin(result: JSONObject) {
+        val account = result.str("id")
+        if (account.isBlank() || !api.signedIn()) {
+            reset()
+            throw ApiError(0, "Could not save a secure session. Please sign in again.")
         }
+        challenge = null
+        expectedUserId = account
+        starting = true
+        restore()
     }
 
     fun retry() = run { restore() }
 
-    private suspend fun restore() {
-        val user = api.request("/auth/me")
+    private suspend fun restore() = acceptSession(api.request("/auth/me"))
+
+    private suspend fun acceptSession(user: JSONObject) {
+        val account = user.optJSONObject("user")?.str("id")
+        if (account.isNullOrBlank() || (expectedUserId != null && account != expectedUserId)) {
+            reset()
+            throw ApiError(0, "The session did not match your account. Please sign in again.")
+        }
+        expectedUserId = null
         me = user
         val memberships = user.rows("memberships")
         val active = user.str("active_workspace_id")
@@ -217,16 +235,26 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         }
     }
 
-    fun switch(id: String) = run {
-        api.request("/auth/session/active-workspace", "POST", json("workspace_id" to id))
+    fun switch(id: String) = run { activate(id) }
+
+    private suspend fun activate(id: String) {
+        val session = api.request("/auth/session/active-workspace", "POST", json("workspace_id" to id))
+        expectedUserId = me.optJSONObject("user")?.str("id")
         clearCoinsState(resetWallet = true)
-        restore()
+        selected = JSONObject()
+        data = JSONObject()
+        workspace = ""
+        starting = true
+        if (session.str("active_workspace_id") != id ||
+            session.rows("memberships").none { it.str("workspace_id") == id }) {
+            throw ApiError(0, "Workspace access changed. Reconnect to refresh your memberships.")
+        }
+        acceptSession(session)
     }
 
     fun setup(payload: JSONObject) = run {
         val created = api.request("/workspaces", "POST", payload)
-        api.request("/auth/session/active-workspace", "POST", json("workspace_id" to created.getString("id")))
-        restore()
+        activate(created.getString("id"))
     }
 
     private fun show(target: Page, model: JSONObject = JSONObject()) {

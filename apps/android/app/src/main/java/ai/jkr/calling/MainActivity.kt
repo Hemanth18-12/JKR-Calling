@@ -154,6 +154,7 @@ fun App(m: Workspace) {
                         m.starting -> {
                             Brand()
                             if (!m.busy) {
+                                Note("Reconnect to load your account and workspace without submitting your sign-in again.")
                                 Action("Reconnect") { m.retry() }
                                 TextButton(onClick = { m.logout() }) { Text("Sign out") }
                             }
@@ -291,6 +292,10 @@ fun select(label: String, choices: Map<String, String>, initial: String): String
 fun Login(m: Workspace) {
     Brand()
     val step = m.challenge
+    BackHandler(enabled = step != null && !m.busy) {
+        m.challenge = null
+        m.message = ""
+    }
     if (step != null) {
         Heading("Check your email")
         val email = step.str("email")
@@ -301,7 +306,7 @@ fun Login(m: Workspace) {
             m.login("verify-otp", request.put("code", code))
         }
         TextButton(enabled = !m.busy, onClick = { m.login("resend-otp", request) }) { Text("Resend code") }
-        TextButton(enabled = !m.busy, onClick = { m.challenge = null }) { Text("Change email") }
+        TextButton(enabled = !m.busy, onClick = { m.challenge = null; m.message = "" }) { Text("Change email") }
         return
     }
     var register by remember { mutableStateOf(false) }
@@ -319,6 +324,12 @@ fun Login(m: Workspace) {
         ) {
             Text("Continue with Google")
         }
+    }
+    if (!register && googleState != GoogleSignInState.READY) {
+        Note(if (googleState == GoogleSignInState.SIGNATURE_MISMATCH)
+            "This app signature is not registered for Google sign-in."
+        else "Google sign-in is unavailable in this build.")
+        Note("Used Google on the website? Enter the same email and request a code to open your existing workspace.")
     }
     key(register) {
         val name = if (register) field("Full name", limit = 200) else ""
@@ -346,15 +357,7 @@ fun Login(m: Workspace) {
             ) {
                 Text("Email me a sign-in code")
             }
-            Note("Used Google on the website? Enter the same email and request a code.")
         }
-    }
-    when (googleState) {
-        GoogleSignInState.NOT_CONFIGURED ->
-            Note("Google sign-in isn't enabled in this build yet. Use email and password or a 6-digit email code.")
-        GoogleSignInState.SIGNATURE_MISMATCH ->
-            Note("Google sign-in isn't registered for this app signature. Use email and password or a 6-digit email code.")
-        GoogleSignInState.READY -> Unit
     }
     TextButton(enabled = !m.busy, onClick = { register = !register; m.message = "" }) {
         Text(if (register) "I already have an account" else "Create an account")

@@ -177,6 +177,52 @@ class NativeTest {
         compose.runOnIdle { assertEquals(0, fake.requests) }
     }
 
+    @Test fun googleSessionResumesWithoutReplayingToken() {
+        val backend = object : Backend by Fake() {
+            private val data = Fake()
+            var exchanges = 0
+            var reads = 0
+            override suspend fun request(path: String, method: String, body: JSONObject?, workspace: String): JSONObject {
+                if (path == "/auth/google") {
+                    assertEquals("POST", method)
+                    assertEquals("firebase-fixture", body?.str("id_token"))
+                    exchanges++
+                    return json("id" to "u1")
+                }
+                if (path == "/auth/me" && ++reads == 1) throw ApiError(503, "Offline")
+                return data.request(path, method, body, workspace)
+            }
+        }
+        val m = Workspace(compose.activity.application, backend)
+        compose.setContent { MaterialTheme { App(m) } }
+        compose.runOnIdle { m.google { "firebase-fixture" } }
+        compose.onNodeWithText("Reconnect").performScrollTo().performClick()
+        compose.waitUntil(5000) { !m.busy && m.page == Page.Home }
+        compose.runOnIdle {
+            assertEquals("w", m.workspace)
+            assertEquals(1, backend.exchanges)
+            assertEquals(2, backend.reads)
+        }
+    }
+
+    @Test fun wrongGoogleSessionNeverOpensAnotherWorkspace() {
+        val backend = object : Backend by Fake() {
+            var cleared = false
+            override suspend fun clear() { cleared = true }
+            override suspend fun request(path: String, method: String, body: JSONObject?, workspace: String) =
+                if (path == "/auth/google") json("id" to "different-account")
+                else Fake().request(path, method, body, workspace)
+        }
+        val m = Workspace(compose.activity.application, backend)
+        compose.runOnIdle { m.google { "firebase-fixture" } }
+        compose.waitUntil(5000) { !m.busy }
+        compose.runOnIdle {
+            assertTrue(backend.cleared)
+            assertEquals(Page.Login, m.page)
+            assertTrue(m.workspace.isEmpty())
+        }
+    }
+
     @Test fun googleCancelMakesNoRequests() {
         val fake = Fake()
         val m = Workspace(compose.activity.application, fake)

@@ -206,7 +206,7 @@ async def _connect_streaming_tts(
     alongside TTSStreamingSession, never on its own (spec §92-94: every
     streaming response goes through the coordinator, so a call without a
     live TTS connection has nothing for the coordinator to orchestrate)."""
-    from app.live_providers._speech_common import ordered_tts_providers, tts_key_present
+    from app.live_providers._speech_common import ordered_tts_providers, select_tts_provider, tts_key_present
     from app.live_providers.streaming_tts import StreamingTTSConfig, TTSCallContext
     from app.live_providers.tts_recovery import get_tts_circuit, record_tts_failure
     from app.modules.live_call.transport.coordinator import RealtimePipelineCoordinator
@@ -219,14 +219,13 @@ async def _connect_streaming_tts(
         and tts_key_present(settings, name)
         and get_tts_circuit(f"{name}_tts").available()
     ]
-    if not candidates:
-        candidates = [
-            name
-            for name in ordered_tts_providers(settings)
-            if name in ("sarvam", "cartesia", "inworld") and tts_key_present(settings, name)
-        ]
-
+    # Never retry a provider still cooling down, even if all streaming routes failed.
+    primary = select_tts_provider(settings)
+    connect_deadline = time.monotonic() + STREAMING_TTS_CONNECT_TIMEOUT_SECONDS
     for chosen in candidates:
+        remaining = connect_deadline - time.monotonic()
+        if remaining <= 0:
+            break
         t0 = time.perf_counter()
         tts_session = None
         route_label = chosen
@@ -241,7 +240,7 @@ async def _connect_streaming_tts(
                 provider_factory = lambda k=api_key, m=model: CartesiaStreamingTTS(api_key=k, model=m)
                 route_label = f"cartesia {model}"
                 cfg_model = model
-                voice_id = getattr(settings, "cartesia_voice_id", None) if tts_speaker is None else tts_speaker
+                voice_id = (tts_speaker if primary == chosen else None) or getattr(settings, "cartesia_voice_id", None)
             elif chosen == "inworld":
                 from app.live_providers.inworld_streaming_tts import InworldStreamingTTS
 
@@ -264,7 +263,7 @@ async def _connect_streaming_tts(
                 provider_factory = lambda k=api_key: SarvamStreamingTTS(api_key=k)  # P7 §82 — fresh instance per reconnect attempt
                 route_label = f"sarvam {model}"
                 cfg_model = model
-                voice_id = tts_speaker
+                voice_id = tts_speaker if primary == chosen else None
 
             tts_session = TTSStreamingSession(
                 provider=provider, media_session=session,
@@ -275,7 +274,7 @@ async def _connect_streaming_tts(
                     model=cfg_model, target_language_code=language_code, voice_id=voice_id, pace=tts_pace
                 ),
                 context=TTSCallContext(call_session_id=str(session.call_session_id), workspace_id=str(session.workspace_id)),
-            ), timeout=STREAMING_TTS_CONNECT_TIMEOUT_SECONDS)
+            ), timeout=remaining)
         except Exception as exc:  # noqa: BLE001 — see docstring; never raised past this boundary
             tts_name = f"{chosen}_tts"
             err = record_tts_failure(tts_name, exc)
@@ -355,7 +354,7 @@ async def _processing_loop(
 
     cached = None
     key = redis_state.get("greeting_cache_key")
-    if greeting and key and settings.voice_greeting_cache_enabled:
+    if greeting and key:
         from .audio_codec import wav_bytes_to_pcm16
 
         try:
