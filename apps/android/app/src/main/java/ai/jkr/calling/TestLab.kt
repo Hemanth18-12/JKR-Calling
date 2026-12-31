@@ -37,6 +37,10 @@ private fun permission(label: String): Boolean {
     return checked
 }
 
+fun normalizePhone(input: String): String = input.trim()
+    .filterNot { it.isWhitespace() || it in "()-" }
+    .takeIf { it.matches(Regex("[+][1-9][0-9]{6,14}")) }.orEmpty()
+
 @Composable
 fun TestLab(m: Workspace) {
     val data = m.data
@@ -47,19 +51,30 @@ fun TestLab(m: Workspace) {
         Note("Test destinations unavailable. Refresh to reconnect.")
         return
     }
+    val remaining = data.optJSONObject("wallet")?.opt("available_seconds") as? Number
+    when {
+        remaining == null -> Note("Balance unavailable. The server checks credits before placing a call.")
+        remaining.toLong() <= 0L -> Note("No calling time left. Open Account → Wallet to check your balance.")
+        else -> Tile("Available calling time",seconds(remaining.toInt()),Icons.Rounded.Timer)
+    }
     val verified = data.rows("items").filter { it.str("state") == "verified" && data.optBoolean("enabled") }
     val options = verified.associate { it.str("id") to it.str("masked") } + ("" to "Administrator-approved number")
     val saved = select("Call destination",options,verified.firstOrNull()?.str("id").orEmpty())
     key(saved) {
-        val phone = if (saved.isBlank()) field("Phone with country code",type = KeyboardType.Phone,limit = 40).trim() else ""
+        val input = if (saved.isBlank()) field("Phone with country code",type = KeyboardType.Phone,limit = 40) else ""
+        val phone = normalizePhone(input)
+        if (saved.isBlank()) {
+            Note(if (input.isNotBlank() && phone.isEmpty()) "Enter one number starting with + and its country code."
+                else "Use an approved number. Spaces, brackets and hyphens are OK.")
+        }
         if (data.optBoolean("admin_list_invalid") && saved.isBlank()) Note("An administrator must correct the approved number list.")
         val name = field("Customer name (optional)",limit = 100)
         val label = if (saved.isBlank()) "ending in " + phone.takeLast(4) else options[saved].orEmpty()
         key(phone) {
             val consent = permission("I have permission to place this test call.")
             Confirm("Start phone call","Call the number $label using this agent? This uses real calling credits.",
-                !m.busy && consent && (saved.isNotBlank() ||
-                    (!data.optBoolean("admin_list_invalid") && phone.matches(Regex("[+][1-9][0-9]{6,14}"))))) {
+                !m.busy && (remaining == null || remaining.toLong() > 0) && consent && (saved.isNotBlank() ||
+                    (!data.optBoolean("admin_list_invalid") && phone.isNotBlank()))) {
                 val payload = callPayload(agent.getString("id"),saved,phone)
                 if (name.isNotBlank()) payload.put("customer_name",name.trim())
                 m.save("/live-call",payload,Page.Detail)
@@ -94,11 +109,11 @@ fun TestLab(m: Workspace) {
     }
     if (canSend) {
         Heading("Add test number")
-        val number = field("Mobile number with + prefix",type = KeyboardType.Phone,limit = 40).trim()
+        val number = normalizePhone(field("Mobile number with + prefix",type = KeyboardType.Phone,limit = 40))
         key(number) {
             val ok = permission("I have permission to send a verification SMS to this number.")
             Confirm("Send verification code","Send one SMS to the number ending in " + number.takeLast(4) +
-                "? SMS fees may apply.",!m.busy && ok && number.matches(Regex("[+][1-9][0-9]{6,14}"))) {
+                "? SMS fees may apply.",!m.busy && ok && number.isNotBlank()) {
                 m.destination("",json("phone" to number,"consent" to true))
             }
         }

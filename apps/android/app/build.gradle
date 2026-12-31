@@ -7,6 +7,26 @@ plugins {
 def origin = providers.gradleProperty('jkrApiOrigin').getOrElse('https://jkr-api.onrender.com')
 if (!(origin ==~ /https:\/\/[a-z0-9.-]+/)) throw new GradleException('Use a bare HTTPS API origin')
 def signingPath = System.getenv('JKR_ANDROID_KEYSTORE')
+// Read only Android client metadata. Never use a service account or a web client secret.
+def configureIdentity = { variant, packageId ->
+    def config = file("src/${variant.name}/google-services.json")
+    if (!config.exists()) config = file('google-services.json')
+    def doc = config.exists() ? new groovy.json.JsonSlurper().parse(config) : null
+    def client = doc?.client?.find { it.client_info?.android_client_info?.package_name == packageId }
+    def web = client?.oauth_client?.find { it.client_type == 3 }?.client_id
+    def hashes = client?.oauth_client?.findAll {
+        it.client_type == 1 && it.android_info?.package_name == packageId
+    }?.collect { it.android_info?.certificate_hash }?.findAll { it ==~ /[0-9A-Fa-f]{40}/ }
+    def values = [GOOGLE_CLIENT: web, FIREBASE_PROJECT: doc?.project_info?.project_id,
+        FIREBASE_APP: client?.client_info?.mobilesdk_app_id,
+        FIREBASE_KEY: client?.api_key?.find { it.current_key }?.current_key,
+        ANDROID_CERTS: hashes?.join(',')]
+    def ready = values.values().every { it } && web.endsWith('.apps.googleusercontent.com')
+    if (client && !ready) throw new GradleException("Missing OAuth client or signing certificate for $packageId")
+    values.each { k, v ->
+        variant.buildConfigField 'String', k, groovy.json.JsonOutput.toJson(ready ? v : '')
+    }
+}
 android {
     namespace 'ai.jkr.calling'
     compileSdk 36
@@ -14,8 +34,8 @@ android {
         applicationId 'ai.jkr.calling'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '1.2.0'
+        versionCode 4
+        versionName '1.3.0'
         buildConfigField 'String', 'API_ORIGIN', '"' + origin + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
@@ -38,9 +58,11 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix '.debug'
+            configureIdentity(delegate, 'ai.jkr.calling.debug')
             resValue 'string', 'package_name', 'ai.jkr.calling.debug'
         }
         release {
+            configureIdentity(delegate, 'ai.jkr.calling')
             resValue 'string', 'package_name', 'ai.jkr.calling'
             if (signingPath) signingConfig signingConfigs.release
         }
@@ -55,6 +77,11 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.credentials:credentials:1.5.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.5.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+    implementation 'com.google.firebase:firebase-auth:23.2.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     androidTestImplementation platform('androidx.compose:compose-bom:2025.05.01')

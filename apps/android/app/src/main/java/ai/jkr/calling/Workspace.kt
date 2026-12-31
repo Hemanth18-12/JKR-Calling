@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 
 enum class Page(val title: String) {
@@ -15,7 +17,7 @@ enum class Page(val title: String) {
     Calls("Calls"), Bookings("Appointments"), More("Account"), Contacts("Contacts"),
     Wallet("Wallet"), Agent("Agent settings"), Create("New agent"), Lab("Test Lab"),
     Detail("Call details"), AddContact("New contact"), NewBooking("New appointment"),
-    Move("Reschedule"), Business("Business details")
+    FollowUps("Follow-ups"), Handoffs("Staff handoffs"), Move("Reschedule"), Business("Business details")
 }
 
 fun shortcut(action: String?) = when (action) {
@@ -49,6 +51,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
     var revision by mutableStateOf(0)
     val name get() = me.rows("memberships").find { it.str("workspace_id") == workspace }
         ?.str("workspace_name") ?: "JKR Calling"
+    private var detailParent = Page.Calls
     private var initial = Page.Home
     private var started = false
 
@@ -87,7 +90,17 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         show(Page.Login)
     }
     fun logout() = run {
-        try { api.request("/auth/logout","POST") } finally { reset() }
+        try { api.request("/auth/logout","POST") } finally {
+            reset()
+            clearGoogle(getApplication<Application>())
+        }
+    }
+    fun google(getToken: suspend () -> String?) = run {
+        val token = getToken() ?: return@run
+        require(token.isNotBlank())
+        api.request("/auth/google","POST",json("id_token" to token))
+        challenge = null
+        restore()
     }
     fun login(endpoint: String, payload: JSONObject) = run {
         val result = api.request("/auth/$endpoint","POST",payload)
@@ -132,15 +145,21 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         when (page) {
             Page.Lab, Page.Business -> go(Page.Agent, selected)
             Page.Create, Page.Agent -> go(Page.Agents)
-            Page.Detail -> go(Page.Calls)
+            Page.Detail -> go(detailParent)
             Page.AddContact -> go(Page.Contacts)
             Page.NewBooking, Page.Move -> go(Page.Bookings)
-            Page.Contacts, Page.Wallet -> go(Page.More)
+            Page.Contacts, Page.Wallet, Page.FollowUps, Page.Handoffs -> go(Page.More)
             else -> go(Page.Home)
         }
     }
     private suspend fun get(path: String) = api.request(path, workspace = workspace)
     private suspend fun open(target: Page, item: JSONObject = JSONObject()) {
+        if (target == Page.Detail && page != Page.Detail) {
+            detailParent = when (page) {
+                Page.FollowUps, Page.Handoffs -> page
+                else -> Page.Calls
+            }
+        }
         selected = item
         show(target)
         val id = item.str("id")
@@ -151,9 +170,19 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             Page.Bookings -> get("/appointments")
             Page.Contacts -> get("/contacts")
             Page.Wallet -> get("/coins/wallet")
+            Page.FollowUps -> get("/follow-ups")
+            Page.Handoffs -> get("/handoffs")
             Page.Agent -> get("/agents/$id")
             Page.Business -> get("/agents/$id/versions/" + item.getString("draft"))
-            Page.Lab -> get("/live-call/destinations")
+            Page.Lab -> coroutineScope {
+                val wallet = async {
+                    try { get("/coins/wallet") }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: ApiError) { if (e.status == 401) throw e else null }
+                    catch (_: Exception) { null }
+                }
+                get("/live-call/destinations").put("wallet",wallet.await())
+            }
             else -> JSONObject()
         }
     }

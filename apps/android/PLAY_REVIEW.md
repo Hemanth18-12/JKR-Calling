@@ -35,3 +35,5 @@ For each group, verify collection and sharing, optionality, purpose, encryption 
 ## V3 release evidence still needed
 
 Capture real screenshots of agent setup, the branch editor, consent history, appointments and wallet using fictional data. Exercise the Back button, onscreen keyboard, airplane mode, reauthentication, logout and account deletion on a physical device or emulator. Confirm the Play signing fingerprint and test installation over the previous release. Include uploaded customer CSVs, branch addresses and opt-in message delivery records in the data inventory. Map sharing uses owner-supplied links. The launcher does not need phone, microphone, contacts or location access.
+
+For builds with Google enabled, include Firebase Authentication and Google Identity in the data safety review. Verify the Play signing fingerprint, cancellation, failed authentication, sign-out and email fallback before distribution. Check the merged manifest for any library permissions.
