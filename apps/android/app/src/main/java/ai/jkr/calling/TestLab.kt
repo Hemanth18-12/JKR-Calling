@@ -14,7 +14,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
-import org.json.JSONArray
+import java.time.Instant
+import java.time.OffsetDateTime
+import kotlinx.coroutines.delay
 
 @Composable
 fun Confirm(label: String, detail: String, enabled: Boolean, click: () -> Unit) {
@@ -48,7 +50,11 @@ fun TestLab(m: Workspace) {
     Heading(agent.str("name"))
     OutlinedButton(onClick = { m.simulate() }, enabled = !m.busy) { Text("Try a text simulation") }
     if (!data.has("items")) {
-        Note("Test destinations unavailable. Refresh to reconnect.")
+        if (m.busy) Note("Loading test destinations…")
+        else {
+            Note("Test destinations unavailable. Check your connection.")
+            OutlinedButton(onClick = { m.refresh() }) { Text("Retry") }
+        }
         return
     }
     val remaining = data.optJSONObject("wallet")?.opt("available_seconds") as? Number
@@ -67,6 +73,29 @@ fun TestLab(m: Workspace) {
             }
         }
         else -> Tile("Available calling time", seconds(remaining.toInt()), Icons.Rounded.Timer)
+    }
+    val canSend = data.optBoolean("can_send")
+    var adding by remember { mutableStateOf(false) }
+    OutlinedButton(enabled = !m.busy && canSend, onClick = { adding = !adding },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Icon(Icons.Rounded.Add, null)
+        Spacer(Modifier.width(8.dp))
+        Text(if (adding) "Cancel verification" else "Add Test Number")
+    }
+    if (!canSend) Note("SMS verification is off. Use a saved or administrator-approved destination if available.")
+    if (adding) {
+        val input = field("International mobile number", "+91 ", KeyboardType.Phone, limit = 40)
+        val number = normalizePhone(input)
+        Note("Replace +91 with your country code. Verified numbers are shared with this workspace’s testers.")
+        if (input.trim() != "+91" && number.isEmpty()) Note("Use one international number with a + prefix.")
+        key(input) {
+            val permitted = permission("I have permission to send a verification SMS and make test calls.")
+            Confirm("Send verification code", "Send one SMS to the number ending in " + number.takeLast(4) +
+                "? SMS fees may apply.", !m.busy && permitted && number.isNotBlank()) {
+                m.destination("", json("phone" to number, "consent" to true))
+            }
+        }
+        HorizontalDivider()
     }
     val verified = data.rows("items").filter { it.str("state") == "verified" && data.optBoolean("enabled") }
     val options = verified.associate { it.str("id") to it.str("masked") } + ("" to "Administrator-approved number")
@@ -94,38 +123,47 @@ fun TestLab(m: Workspace) {
     }
     HorizontalDivider()
     Heading("Test numbers")
-    val canSend = data.optBoolean("can_send")
-    if (!canSend) Note("SMS verification is off. You can still use administrator-approved numbers.")
+    if (data.rows("items").isEmpty()) Note("No saved numbers yet.")
     data.rows("items").forEach { row ->
         val id = row.getString("id")
         val label = row.str("masked")
         val status = row.str("state")
         key(id) {
-            Tile(label,status,if (status == "verified") Icons.Rounded.Verified else Icons.Rounded.Schedule)
+            val expiry = remember(row) {
+                runCatching { OffsetDateTime.parse(row.str("expires_at")).toInstant() }.getOrNull()
+            }
+            var now by remember { mutableStateOf(Instant.now()) }
+            LaunchedEffect(expiry) {
+                while (expiry != null && expiry.isAfter(now)) {
+                    delay(1000)
+                    now = Instant.now()
+                }
+            }
+            val left = expiry?.let { (it.epochSecond - now.epochSecond).coerceAtLeast(0) }
+            val active = status == "pending" && (left == null || left > 0)
+            val waiting = active && left != null && left > 240
+            val stateLabel = when {
+                status == "verified" -> "Verified"
+                active && left != null -> "Pending · expires in " + seconds(left.toInt())
+                active -> "Pending"
+                status == "pending" -> "Code expired · request another code"
+                else -> "Verification failed · request another code"
+            }
+            Tile(label, stateLabel, if (status == "verified") Icons.Rounded.Verified else Icons.Rounded.Schedule)
             if (canSend && status != "verified") {
-                if (status == "pending") {
+                if (active) {
                     val code = field("SMS code",type = KeyboardType.NumberPassword,limit = 6)
                     Action("Verify number",!m.busy && code.matches(Regex("[0-9]{6}"))) {
                         m.destination("/$id/verify",json("code" to code))
                     }
                 }
-                Confirm("Resend code","I have permission to send another SMS to $label. SMS fees may apply.",!m.busy) {
+                if (waiting) Note("You can resend in " + ((left ?: 240) - 240) + " seconds.")
+                Confirm("Resend code","I have permission to send another SMS to $label. SMS fees may apply.",!m.busy && !waiting) {
                     m.destination("",json("consent" to true,"destination_id" to id))
                 }
             }
             Confirm("Remove $label","Remove this number from the workspace? Independent administrator approvals still apply.",!m.busy) {
                 m.destination("/$id",JSONObject(),"DELETE")
-            }
-        }
-    }
-    if (canSend) {
-        Heading("Add test number")
-        val number = normalizePhone(field("Mobile number with + prefix",type = KeyboardType.Phone,limit = 40))
-        key(number) {
-            val ok = permission("I have permission to send a verification SMS to this number.")
-            Confirm("Send verification code","Send one SMS to the number ending in " + number.takeLast(4) +
-                "? SMS fees may apply.",!m.busy && ok && number.isNotBlank()) {
-                m.destination("",json("phone" to number,"consent" to true))
             }
         }
     }
