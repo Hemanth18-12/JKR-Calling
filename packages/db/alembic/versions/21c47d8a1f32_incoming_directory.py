@@ -38,10 +38,16 @@ def upgrade():
         CREATE OR REPLACE FUNCTION public.incoming_candidates(keys text[])
         RETURNS TABLE(workspace_id uuid, agent_id uuid, name text, aliases jsonb)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
-        SET app.current_workspace_id = '' AS $$
-        DECLARE item record; scanned int := 0;
+        AS $$
+        DECLARE
+            item record;
+            scanned int := 0;
+            caller_scope text := current_setting('app.current_workspace_id', true);
         BEGIN
             IF cardinality(keys) NOT BETWEEN 1 AND 600 THEN RETURN; END IF;
+            -- Managed owners cannot put custom settings in CREATE FUNCTION.
+            -- Use transaction-local scope and restore it on every normal exit.
+            PERFORM set_config('app.current_workspace_id', '', true);
             FOR item IN
                 SELECT ia.* FROM public.incoming_agents ia
                 WHERE ia.settings @> '{"enabled": true,"mode":"shared"}'
@@ -52,10 +58,10 @@ def upgrade():
                 IF scanned > 64 THEN
                     -- A partial result cannot safely establish uniqueness.
                     RETURN QUERY SELECT NULL::uuid, NULL::uuid, NULL::text, NULL::jsonb;
-                    RETURN;
+                    EXIT;
                 END IF;
                 -- Check lifecycle in the candidate's own scope, including for
-                -- migration owners subject to FORCE RLS. SET restores at exit.
+                -- migration owners subject to FORCE RLS.
                 PERFORM set_config('app.current_workspace_id', item.workspace_id::text, true);
                 IF EXISTS (
                     SELECT 1 FROM public.agents a
@@ -68,6 +74,7 @@ def upgrade():
                         item.settings->>'name', item.settings->'aliases';
                 END IF;
             END LOOP;
+            PERFORM set_config('app.current_workspace_id', coalesce(caller_scope, ''), true);
         END
         $$
     """)

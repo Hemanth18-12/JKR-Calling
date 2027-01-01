@@ -116,3 +116,25 @@ def test_already_stamped_database_repairs_missing_tables(migrated_db):
         conn.execute(text("UPDATE alembic_version SET version_num = 'f3b8901ad47e'"))
     alembic("upgrade", "head")
     _assert_schema(engine)
+
+
+def test_directory_upgrade_without_superuser(migrated_db):
+    """Managed PostgreSQL owners cannot SET a custom parameter in function DDL."""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    engine, alembic = migrated_db
+    alembic("upgrade", "7bc612ae9031")
+    scripts = ScriptDirectory(str(ROOT / "packages/db/alembic"))
+    owner = "directory_owner_" + uuid.uuid4().hex
+    with engine.connect() as conn:  # Roll back the role and DDL together.
+        conn.execute(text(f"CREATE ROLE {owner} NOSUPERUSER NOBYPASSRLS"))
+        conn.execute(text(f"GRANT CREATE ON SCHEMA public TO {owner}"))
+        conn.execute(text(f"GRANT REFERENCES ON workspaces, agents TO {owner}"))
+        conn.execute(text(f"SET LOCAL ROLE {owner}"))
+        with Operations.context(MigrationContext.configure(conn)):
+            scripts.get_revision("21c47d8a1f32").module.upgrade()
+        conn.execute(text("SET LOCAL ROLE jkr_app"))
+        assert not conn.execute(text("SELECT * FROM incoming_candidates(ARRAY['missing'])")).all()
+        assert not conn.scalar(text("SELECT current_setting('app.current_workspace_id', true)"))
