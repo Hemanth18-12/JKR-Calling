@@ -182,13 +182,13 @@ export function CoinsWallet({
                 key={tier.id}
                 className={`relative flex flex-col justify-between rounded-2xl border p-6 shadow-md transition-all duration-200 ${
                   isPopular
-                    ? "border-primary bg-gradient-to-b from-primary/10 via-surface to-surface shadow-primary/10 ring-1 ring-primary"
+                    ? "border-primary bg-primary/5 ring-1 ring-primary"
                     : "border-border/80 bg-surface hover:border-border"
                 }`}
               >
                 {/* Popular / Tag Badge */}
                 {tier.tag && (
-                  <div className="absolute -top-3 right-6 rounded-full bg-gradient-to-r from-amber-400 to-yellow-500 px-3 py-0.5 text-[10px] font-black uppercase tracking-wider text-black shadow-md">
+                  <div className="absolute -top-3 right-6 rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-foreground">
                     {tier.tag}
                   </div>
                 )}

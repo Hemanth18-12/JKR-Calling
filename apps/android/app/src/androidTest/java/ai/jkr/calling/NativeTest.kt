@@ -355,8 +355,44 @@ class LaunchTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun launchesNativeSignIn() {
+        compose.waitUntil(15000) {
+            compose.onAllNodes(hasText("Skip") or hasText("Welcome back")).fetchSemanticsNodes().isNotEmpty()
+        }
+        if (compose.onAllNodesWithText("Skip").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithText("Skip").performClick()
+        }
+        if (hasCompleteFirebaseBuildConfig()) {
+            compose.onNodeWithText("Continue with Google").assertExists()
+        }
         compose.waitUntil(15000) { compose.onAllNodesWithText("Welcome back").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Create an account").performScrollTo().performClick()
         compose.onNodeWithText("Full name").assertExists()
+    }
+}
+
+class TourTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun allFiveStepsAndBack() {
+        var finished = false
+        compose.setContent { PremiumTheme(forceNight = true) { WelcomeTour { finished = true } } }
+        for (i in 1..5) {
+            compose.onNodeWithText("Step $i of 5").assertExists()
+            if (i < 5) compose.onNodeWithText("Next").performClick()
+        }
+        compose.onNodeWithContentDescription("Previous step").performClick()
+        compose.onNodeWithText("Step 4 of 5").assertExists()
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText("Sign in or create an account").performClick()
+        compose.runOnIdle { assertTrue(finished) }
+    }
+
+    @Test fun skipMidTour() {
+        var finished = false
+        compose.setContent { PremiumTheme(forceNight = true) { WelcomeTour { finished = true } } }
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText("Step 2 of 5").assertExists()
+        compose.onNodeWithText("Skip").performClick()
+        compose.runOnIdle { assertTrue(finished) }
     }
 }

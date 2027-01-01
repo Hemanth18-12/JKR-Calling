@@ -1,10 +1,13 @@
 "use client";
 
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
+
 import { LoginRequest } from "@jkr/contracts";
 import { ApiClientError, authApi } from "@jkr/sdk";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, FieldError, Input, PasswordInput, Label } from "@jkr/ui";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowLeft, CheckCircle2, KeyRound, Loader2, RefreshCw, ShieldCheck, User, Zap, Clock, AlertCircle, Mail } from "lucide-react";
+import { ArrowLeft, CheckCircle2, KeyRound, Loader2, RefreshCw, ShieldCheck, User, Clock, AlertCircle, Mail } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -307,18 +310,17 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4">
+    <div className="auth-page relative flex min-h-[100dvh] items-center justify-center px-4 py-16">
       {/* Subtle background grid pattern */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(#ffffff08_1px,transparent_1px)] [background-size:24px_24px]" aria-hidden="true" />
 
-      <div className="relative w-full max-w-sm">
+      <ThemeToggle className="absolute right-4 top-4 !h-11 !w-11" />
+      <div className="relative w-full max-w-[416px]">
         {/* Logo Header */}
         <div className="mb-6 flex flex-col items-center gap-2.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-black font-bold shadow-sm">
-            <Zap className="h-5 w-5 fill-black" />
-          </div>
+          <Link href="/" aria-label="JKR Calling home"><BrandMark /></Link>
           <div className="text-center">
-            <h1 className="font-display text-xl font-bold tracking-tight text-foreground">JKR AI Calling</h1>
+            <h1 className="font-display text-[2rem] font-semibold tracking-tight text-foreground">JKR Calling</h1>
             <p className="text-xs text-muted-foreground mt-0.5">India-first AI voice platform</p>
           </div>
         </div>
@@ -344,15 +346,15 @@ export default function LoginPage() {
             </div>
           )}
 
-          {/* Two-Option Toggle: User Login vs Admin Login */}
+          {/* Two-Option Toggle: Log in vs Admin Login */}
           <div className="p-3 pb-0 relative z-10">
             <div className="grid grid-cols-2 p-1 bg-surface-raised border border-border/80 rounded-xl text-xs font-semibold">
               <button
                 type="button"
-                className="py-2 rounded-lg bg-primary text-black font-bold shadow-sm flex items-center justify-center gap-1.5 transition-all"
+                className="py-2 rounded-lg bg-primary text-primary-foreground font-bold shadow-sm flex items-center justify-center gap-1.5 transition-all"
               >
                 <User className="h-3.5 w-3.5" />
-                User Login
+                Log in
               </button>
               <button
                 type="button"
@@ -368,7 +370,7 @@ export default function LoginPage() {
           {step === "form" ? (
             <>
               <CardHeader className="pb-4 pt-3 relative z-10">
-                <CardTitle className="font-display text-lg font-semibold">User Login</CardTitle>
+                <CardTitle className="font-display text-xl font-semibold">Log in</CardTitle>
                 <CardDescription>Welcome back to your workspace.</CardDescription>
               </CardHeader>
               <CardContent className="relative z-10">
@@ -419,7 +421,7 @@ export default function LoginPage() {
                     type="button"
                     variant="default"
                     onClick={handleGoogleRedirectSignIn}
-                    className="w-full h-10 mb-3 text-xs font-semibold bg-primary text-black hover:bg-primary/90 flex items-center justify-center gap-2"
+                    className="w-full h-10 mb-3 text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2"
                   >
                     <ArrowLeft className="h-3.5 w-3.5 rotate-180" />
                     Open Google Sign-In with Redirect
@@ -574,7 +576,7 @@ export default function LoginPage() {
                 <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
                   <KeyRound className="h-5 w-5" />
                 </div>
-                <CardTitle className="font-display text-lg font-semibold">Two-Factor Authentication</CardTitle>
+                <CardTitle className="font-display text-xl font-semibold">Two-Factor Authentication</CardTitle>
                 <CardDescription className="text-xs leading-relaxed">
                   We sent a 6-digit login verification code to <strong className="text-foreground">{pendingEmail}</strong>.
                 </CardDescription>

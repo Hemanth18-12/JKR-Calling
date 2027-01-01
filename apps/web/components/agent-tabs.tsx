@@ -47,6 +47,16 @@ export function AgentTabs({
 }: AgentTabsProps) {
   const pathname = usePathname();
 
+  const navigation = React.useRef<HTMLElement>(null);
+  React.useEffect(() => {
+    const menu = navigation.current;
+    const active = menu?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (menu && active && menu.scrollWidth > menu.clientWidth) {
+      const offset = active.getBoundingClientRect().left - menu.getBoundingClientRect().left;
+      menu.scrollLeft += offset - (menu.clientWidth - active.clientWidth) / 2;
+    }
+  }, [pathname]);
+
   const base = `/app/agents/${agentId}`;
 
   // Ask AI modal state
@@ -91,7 +101,7 @@ export function AgentTabs({
           {/* Chat Test */}
           <Link
             href={`${base}/test#text-simulation` as never}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary hover:bg-surface-raised/80 hover:text-primary"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary hover:bg-surface-raised/80 hover:text-primary"
             title="Open Chat Simulation"
           >
             <MessageSquare className="h-3.5 w-3.5 text-primary" />
@@ -100,7 +110,7 @@ export function AgentTabs({
 
           <Link
             href={`${base}/test#live-phone-test` as never}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20"
             title="Open a real phone test"
           >
             <PhoneCall className="h-3.5 w-3.5" />
@@ -111,7 +121,7 @@ export function AgentTabs({
           <button
             type="button"
             onClick={() => setShowAiModal(true)}
-            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary/60 hover:text-primary"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-border/80 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:border-primary/60 hover:text-primary"
             title="Open setup tips"
           >
             <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -128,7 +138,7 @@ export function AgentTabs({
       )}
 
       {/* Navigation Tabs */}
-      <nav aria-label="Assistant settings" className="flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain">
+      <nav ref={navigation} aria-label="Assistant settings" className="flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain">
         {TABS.map((tab) => {
           const href = tab.segment ? `${base}/${tab.segment}` : base;
           const active = pathname === href;
@@ -152,10 +162,10 @@ export function AgentTabs({
       {/* Modal: Ask AI Copilot */}
       {showAiModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-amber-500/40 bg-surface-raised p-6 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-border bg-surface-raised p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/20 text-amber-400">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary">
                   <Sparkles className="h-5 w-5" />
                 </div>
                 <div>

@@ -1,16 +1,16 @@
-# JKR Calling for Android 1.4.0
+# JKR Calling for Android 2.0.0
 
-The Android launcher displays a 100% native Jetpack Compose activity (`versionCode 6`, `versionName 1.4.0`). It requires Android 8.0 (API 26) or newer and internet access. There is no browser wrapper, WebView, Trusted Web Activity, or app-link dependency. Static shortcuts open Agents, Calls, Appointments, and Wallet inside the app. No phone, contacts, microphone, SMS, or broad storage runtime permission is required.
+The Android launcher displays a 100% native Jetpack Compose activity (`versionCode 7`, `versionName 2.0.0`). It requires Android 8.0 (API 26) or newer and internet access. There is no browser wrapper, WebView, Trusted Web Activity, or app-link dependency. Static shortcuts open Agents, Calls, Appointments, and Wallet inside the app. No phone, contacts, microphone, SMS, or broad storage runtime permission is required.
 
 ## Updating an existing installation
 
-The visible version stays 1.4.0. Native changes require an Android update with the same package and signing certificate. Compare `apksigner verify --print-certs` on both APKs before installing over an older build. Preserve the previous keystore securely. A new GitHub runner normally generates a different debug certificate. An unsigned review AAB cannot update an installation. Server-side changes remain available to older compatible clients.
+New users can swipe through five offline illustrations or skip to sign-in and account creation. The app remembers completion on this installation. Native changes require an Android update with the same package and signing certificate. Compare `apksigner verify --print-certs` on both APKs before installing over an older build. Preserve the previous keystore securely. A new GitHub runner normally generates a different debug certificate. An unsigned review AAB cannot update an installation. Server-side changes remain available to older compatible clients.
 
 ## Sign in
 
 Use a JKR email/password or request a 6-digit email OTP code for an existing account (including accounts created via Google on the web). New users can sign up with email. The native Google account picker activates automatically on builds that include matching Firebase Android configuration and a registered signing certificate SHA-1. The Android Keystore protects the saved encrypted session cookie. Signing out clears local state and requests server-side session revocation.
 
-## Native workflows (v1.4.0)
+## Native workflows (v2.0.0)
 
 - **Top-bar Coins & Profile**: Every signed-in screen displays a compact live coin balance pill (showing exact coin balance or free trial hint when balance is 0, loading `...`, unavailable `--`, or role-restricted `—` without faking zero) and a circular initials Profile button beside Refresh. Designed to fit cleanly on `360dp` narrow phones.
 - **Profile (`Page.Profile`)**: Shows initials avatar, full name, email, phone (when returned by `/auth/me`), role badge, platform admin / verified badges (when present), active workspace switcher, wallet quick summary with **Buy coins** & **Open Wallet** actions, app version & privacy summary, typed-`DELETE` account deletion request dialog, and sign-out confirmation.

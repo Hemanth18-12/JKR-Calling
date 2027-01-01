@@ -54,7 +54,7 @@ fun Operations(m: Workspace) {
                     .clickable(enabled = !m.busy) { m.go(Page.Profile) }
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Box(
                     Modifier.size(48.dp).clip(CircleShape)
@@ -62,10 +62,10 @@ fun Operations(m: Workspace) {
                         .border(1.5.dp, Gold, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(initials, color = Gold, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(initials, color = Gold, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(fullName, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(fullName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Note(email.ifBlank { "View profile and account settings" })
                 }
                 Icon(Icons.Rounded.ChevronRight, null, tint = Gold)
@@ -81,6 +81,7 @@ fun Operations(m: Workspace) {
             Tile("Contacts", "Customer directory", Icons.Rounded.People) { m.go(Page.Contacts) }
             Tile("Follow-ups", "Review customer tasks", Icons.Rounded.Checklist) { m.go(Page.FollowUps) }
             Tile("Staff handoffs", "Requests for human help", Icons.Rounded.SupportAgent) { m.go(Page.Handoffs) }
+            FeatureLinks(m)
             Heading("Workspaces")
             m.me.rows("memberships").forEach { row ->
                 val id = row.str("workspace_id")
@@ -114,6 +115,8 @@ fun Operations(m: Workspace) {
             Heading(data.str("status") + "  ·  " + data.str("language", "Call"))
             Note(displayDate(data.str("started_at")) + "  " + data.str("end_reason"))
             data.optJSONObject("outcome")?.let { Tile(it.str("category"), it.str("notes"), Icons.Rounded.Flag) }
+            if (!data.isNull("duration_seconds")) Note("Duration · " + seconds(data.optInt("duration_seconds")))
+            CallRecording(m, data)
             Heading("Transcript")
             if (data.rows("turns").isEmpty()) Note("No saved turns. Refresh to check for updates.")
             data.rows("turns").forEach { turn ->
@@ -179,8 +182,8 @@ fun Operations(m: Workspace) {
         }
         Page.Contacts -> {
             Action("New contact") { m.go(Page.AddContact) }
-            val query = field("Find by name").trim()
-            val matches = items.filter { it.str("full_name").contains(query, true) }
+            val query = field("Find by name or last digits").trim()
+            val matches = items.filter { it.str("full_name").contains(query, true) || it.str("phone_masked").contains(query) }
             if (matches.isEmpty() && data.has("items")) {
                 Note(if (items.isEmpty()) "No contacts yet." else "No contacts match \"$query\".")
             }
@@ -190,22 +193,36 @@ fun Operations(m: Workspace) {
                     c.str("phone_masked") + "  ·  " +
                         (if (c.optBoolean("is_suppressed")) "Excluded" else c.str("consent_status")),
                     Icons.Rounded.Person
-                )
+                ) { m.go(Page.Contact, c) }
             }
         }
         Page.AddContact -> {
             val name = field("Full name", limit = 200)
             val phone = field("Phone with country code", type = KeyboardType.Phone, limit = 32)
+            val language = select("Preferred language", mapOf("" to "Unspecified") + languages, "")
+            val email = field("Email (optional)", type = KeyboardType.Email, limit = 254).trim()
+            val location = field("Location (optional)", limit = 200).trim()
+            val source = field("Lead source (optional)", limit = 100).trim()
             Note("Saving a contact does not grant calling consent.")
-            Action("Save contact", !m.busy && name.isNotBlank() && phone.startsWith("+")) {
-                m.save("/contacts", json("full_name" to name.trim(), "phone" to phone.trim()), Page.Contacts)
+            Action("Save contact", !m.busy && name.isNotBlank() && normalizePhone(phone).isNotBlank()) {
+                val body = json("full_name" to name.trim(), "phone" to normalizePhone(phone))
+                if (email.isNotEmpty()) body.put("email", email)
+                if (language.isNotEmpty()) body.put("preferred_language", language)
+                if (location.isNotEmpty()) body.put("location", location)
+                if (source.isNotEmpty()) body.put("lead_source", source)
+                m.save("/contacts", body, Page.Contacts)
             }
         }
         Page.Bookings -> {
             Action("New appointment") { m.go(Page.NewBooking) }
             Note("Times shown in " + ZoneId.systemDefault().id)
             if (items.isEmpty() && data.has("items")) Note("No appointments yet.")
-            items.forEach { booking ->
+            val filter = select("Show", mapOf("all" to "All appointments", "upcoming" to "Upcoming",
+                "cancelled" to "Cancelled", "rescheduled" to "Rescheduled"), "all")
+            val visible = items.filter { filter == "all" || filter == it.str("status") ||
+                (filter == "upcoming" && canChangeAppointment(it)) }
+            if (items.isNotEmpty() && visible.isEmpty()) Note("No appointments match this filter.")
+            visible.forEach { booking ->
                 key(booking.str("id")) {
                     val title = booking.str("contact_name", "Appointment")
                     val date = displayDate(booking.str("scheduled_for"))
@@ -216,7 +233,12 @@ fun Operations(m: Workspace) {
                         Icons.Rounded.Event
                     )
                     if (booking.str("whatsapp_status").isNotBlank()) Note("WhatsApp · " + booking.str("whatsapp_status"))
-                    if (booking.str("status") == "scheduled") {
+                    if (booking.str("call_session_id").isNotBlank()) {
+                        TextButton(onClick = { m.go(Page.Detail, json("call_id" to booking.str("call_session_id"))) }) {
+                            Text("Review call")
+                        }
+                    }
+                    if (canChangeAppointment(booking)) {
                         TextButton(onClick = { m.go(Page.Move, booking) }) { Text("Reschedule") }
                         Confirm("Cancel appointment", "Cancel $title on $date?", !m.busy) {
                             m.save("/appointments/" + booking.getString("id") + "/cancel", JSONObject(), Page.Bookings)
@@ -237,7 +259,11 @@ private fun Booking(m: Workspace) {
     val prev = m.selected.str("scheduled_for")
     val name = if (moving) m.selected.str("contact_name", "Appointment") else field("Customer name")
     val phone = if (moving) "" else field("Phone with country code", type = KeyboardType.Phone)
-    val location = if (moving) "" else field("Location (optional)")
+    val location = if (moving) "" else field("Location (optional)", limit = 300)
+    val minutes = if (moving) m.selected.optInt("duration_minutes", 30)
+        else field("Duration in minutes", "30", KeyboardType.Number, limit = 3).toIntOrNull() ?: 0
+    if (minutes !in 1..480) Note("Choose a duration between 1 and 480 minutes.")
+    if (!moving && phone.isNotBlank() && normalizePhone(phone).isBlank()) Note("Include + and the international country code.")
     var slot by remember {
         mutableStateOf(runCatching {
             OffsetDateTime.parse(prev).atZoneSameInstant(ZoneId.systemDefault())
@@ -263,7 +289,8 @@ private fun Booking(m: Workspace) {
     Confirm(
         if (moving) "Reschedule" else "Book appointment",
         name + " · " + slot.format(dateFormat) + " (" + slot.zone.id + "). Configured reminders may be sent.",
-        !m.busy && slot.isAfter(ZonedDateTime.now()) && name.isNotBlank() && (moving || phone.startsWith("+"))
+        !m.busy && slot.isAfter(ZonedDateTime.now()) && name.isNotBlank() && minutes in 1..480 &&
+            (moving || normalizePhone(phone).isNotBlank())
     ) {
         val body = json("scheduled_for" to slot.toOffsetDateTime().toString())
         if (moving) m.save(
@@ -273,8 +300,14 @@ private fun Booking(m: Workspace) {
         )
         else m.save(
             "/appointments",
-            body.put("customer_name", name.trim()).put("phone", phone.trim()).put("location", location.trim()),
+            body.put("customer_name", name.trim()).put("phone", normalizePhone(phone)).put("location", location.trim())
+                .put("duration_minutes", minutes),
             Page.Bookings
         )
     }
+}
+
+internal fun canChangeAppointment(booking: JSONObject, now: Instant = Instant.now()): Boolean {
+    val scheduled = runCatching { OffsetDateTime.parse(booking.str("scheduled_for")).toInstant() }.getOrNull()
+    return scheduled != null && scheduled > now && booking.str("status") in setOf("scheduled", "confirmed", "rescheduled")
 }

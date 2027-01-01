@@ -15,11 +15,18 @@ import org.json.JSONObject
 
 enum class Page(val title: String) {
     Login("Sign in"), Setup("Workspace"), Home("Overview"), Agents("Agents"),
-    Calls("Calls"), Bookings("Appointments"), More("Account"), Contacts("Contacts"),
+    Calls("Calls"), Bookings("Appointments"), More("Workspace"), Contacts("Contacts"),
     Wallet("Wallet"), BuyCoins("Buy coins"), Profile("Profile"),
     Agent("Agent settings"), Create("New agent"), Lab("Test Lab"),
     Detail("Call details"), AddContact("New contact"), NewBooking("New appointment"),
-    FollowUps("Follow-ups"), Handoffs("Staff handoffs"), Move("Reschedule"), Business("Business details")
+    FollowUps("Follow-ups"), Handoffs("Staff handoffs"), Move("Reschedule"), Business("Business details"),
+    Incoming("Incoming calls"), Voice("Voice settings"), Persona("Conversation"),
+    AgentTools("Agent tools"), AgentKnowledge("Agent knowledge"),
+    Analytics("Analytics"), Usage("Usage"), Campaigns("Campaigns"), Campaign("Campaign"),
+    NewCampaign("New campaign"), Integrations("Integrations"), Team("Team"),
+    Compliance("Compliance"), Widget("Website widget"), Knowledge("Knowledge"),
+    Documents("Documents"), Document("Document"), LiveCalls("Live calls"),
+    Contact("Contact"), Settings("Settings")
 }
 
 fun shortcut(action: String?) = when (action) {
@@ -40,9 +47,15 @@ fun callPayload(agent: String, destination: String, number: String): JSONObject 
     }
 }
 
+internal val featurePages = setOf(
+    Page.Analytics, Page.Usage, Page.Campaigns, Page.Campaign, Page.NewCampaign,
+    Page.Integrations, Page.Team, Page.Compliance, Page.Widget, Page.Knowledge, Page.Documents,
+    Page.Document, Page.LiveCalls, Page.Contact, Page.Settings
+)
+
 private val mainTabPages = setOf(Page.Home, Page.Agents, Page.Calls, Page.Bookings, Page.More)
 
-class Workspace(app: Application, private val api: Backend) : AndroidViewModel(app) {
+class Workspace(app: Application, internal val api: Backend) : AndroidViewModel(app) {
     constructor(app: Application) : this(app, Api(app))
     var page by mutableStateOf(Page.Login)
         private set
@@ -81,8 +94,10 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
 
     private val topupLock = AtomicBoolean(false)
     private var detailParent = Page.Calls
+    private var labParent = Page.Agents
     private var profileParent = Page.More
     private var walletParent = Page.More
+    private var walletParentItem = JSONObject()
     private var initial = Page.Home
     private var started = false
     private var expectedUserId: String? = null
@@ -109,7 +124,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         }
     }
 
-    private fun run(block: suspend () -> Unit) {
+    internal fun run(block: suspend () -> Unit) {
         if (busy) return
         busy = true
         message = ""
@@ -160,8 +175,17 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         super.onCleared()
     }
 
+    private fun clearNavigation() {
+        walletParentItem = JSONObject()
+        walletParent = Page.More
+        profileParent = Page.More
+        detailParent = Page.Calls
+        labParent = Page.Agents
+    }
+
     private suspend fun reset() {
         api.clear()
+        clearNavigation()
         expectedUserId = null
         me = JSONObject()
         workspace = ""
@@ -174,15 +198,24 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         show(Page.Login)
     }
 
-    fun logout() = run {
+    private suspend fun signOut() {
         try { api.request("/auth/logout", "POST") } finally {
             reset()
             clearGoogle(getApplication<Application>())
         }
     }
 
-    fun google(getToken: suspend () -> String?) = run {
-        val token = getToken() ?: return@run
+    fun logout() = run { signOut() }
+
+    fun switchGoogle(getToken: suspend () -> String?) = run {
+        signOut()
+        exchangeGoogle(getToken)
+    }
+
+    fun google(getToken: suspend () -> String?) = run { exchangeGoogle(getToken) }
+
+    private suspend fun exchangeGoogle(getToken: suspend () -> String?) {
+        val token = getToken() ?: return
         if (token.isBlank()) throw ApiError(0, "Google returned no token. Choose your account again.")
         finishLogin(api.request("/auth/google", "POST", json("id_token" to token)))
     }
@@ -244,6 +277,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         selected = JSONObject()
         data = JSONObject()
         workspace = ""
+        clearNavigation()
         starting = true
         if (session.str("active_workspace_id") != id ||
             session.rows("memberships").none { it.str("workspace_id") == id }) {
@@ -283,20 +317,27 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
     fun back() {
         if (busy) return
         when (page) {
-            Page.Lab, Page.Business -> go(Page.Agent, selected)
+            Page.Lab -> if (labParent == Page.Agent) go(Page.Agent, selected) else go(labParent)
+            Page.Business, Page.Incoming, Page.Voice, Page.Persona,
+            Page.AgentTools, Page.AgentKnowledge -> go(Page.Agent, selected)
             Page.Create, Page.Agent -> go(Page.Agents)
             Page.Detail -> go(detailParent)
             Page.AddContact -> go(Page.Contacts)
             Page.NewBooking, Page.Move -> go(Page.Bookings)
             Page.BuyCoins -> go(Page.Wallet)
-            Page.Wallet -> go(walletParent)
+            Page.Wallet -> go(walletParent, walletParentItem)
             Page.Profile -> go(profileParent)
             Page.Contacts, Page.FollowUps, Page.Handoffs -> go(Page.More)
+            Page.Campaign, Page.NewCampaign -> go(Page.Campaigns)
+            Page.Contact -> go(Page.Contacts)
+            Page.Documents -> go(Page.Knowledge)
+            Page.Document -> go(Page.Documents)
+            in featurePages -> go(Page.More)
             else -> go(Page.Home)
         }
     }
 
-    private suspend fun get(path: String) = api.request(path, workspace = workspace)
+    internal suspend fun get(path: String): JSONObject = api.request(path, workspace = workspace)
 
     private suspend fun refreshWalletQuietly(): JSONObject? {
         if (workspace.isBlank()) return null
@@ -380,11 +421,14 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         }
     }
 
-    private suspend fun open(target: Page, item: JSONObject = JSONObject()) {
+    internal suspend fun open(target: Page, item: JSONObject = JSONObject()) {
         val previous = page
+        if (target == Page.Lab && previous in setOf(Page.Home, Page.Agents, Page.Agent)) {
+            labParent = previous
+        }
         if (target == Page.Detail && previous != Page.Detail) {
             detailParent = when (previous) {
-                Page.FollowUps, Page.Handoffs -> previous
+                Page.FollowUps, Page.Handoffs, Page.Bookings, Page.LiveCalls -> previous
                 else -> Page.Calls
             }
         }
@@ -394,6 +438,7 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
         if (target == Page.Wallet && previous != Page.Wallet && previous != Page.BuyCoins &&
             previous != Page.Login && previous != Page.Setup
         ) {
+            walletParentItem = if (previous == Page.Lab) selected else JSONObject()
             walletParent = if (previous in mainTabPages || previous == Page.Profile || previous == Page.Lab) {
                 previous
             } else Page.More
@@ -439,7 +484,15 @@ class Workspace(app: Application, private val api: Backend) : AndroidViewModel(a
             Page.FollowUps -> get("/follow-ups")
             Page.Handoffs -> get("/handoffs")
             Page.Agent -> get("/agents/$id")
-            Page.Business -> get("/agents/$id/versions/" + item.getString("draft"))
+            Page.Business, Page.Voice, Page.Persona -> get("/agents/$id/versions/" + item.getString("draft"))
+            Page.Incoming -> get("/live-call/incoming/$id")
+            Page.AgentKnowledge -> get("/knowledge/documents")
+            Page.AgentTools -> coroutineScope {
+                val definitions = async { get("/tools") }
+                val tools = get("/tools/agent-versions/" + item.getString("draft"))
+                tools.put("definitions", definitions.await().getJSONArray("items"))
+            }
+            in featurePages -> loadFeature(target, item)
             Page.Lab -> coroutineScope {
                 val walletJob = async { refreshWalletQuietly() }
                 val destinations = get("/live-call/destinations")

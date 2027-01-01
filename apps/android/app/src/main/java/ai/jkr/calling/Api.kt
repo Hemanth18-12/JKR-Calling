@@ -93,6 +93,30 @@ class Api(context: Context) : Backend {
     override suspend fun signedIn() = withContext(Dispatchers.IO) { session.read() != null }
     override suspend fun clear() = withContext(Dispatchers.IO) { session.clear() }
 
+    suspend fun recording(callId: String, workspace: String): ByteArray = withContext(Dispatchers.IO) {
+        val id = java.util.UUID.fromString(callId)
+        require(id.toString().equals(callId, ignoreCase = true) && workspace.isNotBlank())
+        val cookie = session.read() ?: throw ApiError(401, "Session expired. Sign in again.")
+        val url = okhttp3.HttpUrl.Builder().scheme("https")
+            .host(BuildConfig.API_ORIGIN.removePrefix("https://"))
+            .addPathSegments("api/v1/calls/$id/recording")
+            .addQueryParameter("workspace_id", workspace)
+            .build()
+        val request = Request.Builder().url(url).header("Cookie", "jkr_session=$cookie")
+            .header("Accept", "audio/wav").build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw ApiError(response.code, "Recording unavailable.")
+            val body = response.body ?: throw IOException("Missing audio")
+            if (body.contentType()?.type != "audio") throw IOException("Expected audio")
+            val limit = 25L * 1024 * 1024
+            val source = body.source()
+            if (body.contentLength() > limit || source.request(limit + 1)) {
+                throw ApiError(413, "Recording exceeds the 25 MB playback limit.")
+            }
+            source.readByteArray().also { if (it.isEmpty()) throw IOException("Missing audio") }
+        }
+    }
+
     override suspend fun request(path: String, method: String, body: JSONObject?,
                         workspace: String): JSONObject = withContext(Dispatchers.IO) {
         val url = BuildConfig.API_ORIGIN + "/api/v1" + path
@@ -100,7 +124,7 @@ class Api(context: Context) : Backend {
         if (workspace.isNotBlank()) builder.url(builder.build().url.newBuilder()
             .addQueryParameter("workspace_id", workspace).build())
         session.read()?.let { builder.header("Cookie", "jkr_session=$it") }
-        val payload = if (method in setOf("POST","PATCH")) (body ?: JSONObject())
+        val payload = if (method in setOf("POST", "PATCH", "PUT") || (method == "DELETE" && body != null)) (body ?: JSONObject())
             .toString().toRequestBody("application/json".toMediaType()) else null
         val req = builder.method(method, payload).header("Accept", "application/json").build()
         client.newCall(req).execute().use { response ->

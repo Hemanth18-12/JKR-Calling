@@ -198,7 +198,7 @@ export function FaqChatbox() {
     }
   }, []);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
     // On phones the panel is docked above the tab bar. Do not capture touch
     // gestures or drag a control that is deliberately fixed to the safe area.
     if (window.matchMedia("(max-width: 767px)").matches) {
@@ -218,7 +218,7 @@ export function FaqChatbox() {
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     if (!isDragging) return;
     const deltaX = dragRef.current.startX - e.clientX;
     const deltaY = dragRef.current.startY - e.clientY;
@@ -236,7 +236,7 @@ export function FaqChatbox() {
     setPosition({ x: newX, y: newY });
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
     if (!isDragging) return;
     setIsDragging(false);
     try {
@@ -280,40 +280,25 @@ export function FaqChatbox() {
     >
       {!isOpen ? (
         /* Collapsed Floating Launcher Button */
-        <div
+        <button
+          type="button"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onClick={() => {
-            if (!dragRef.current.hasDragged) {
-              setIsOpen(true);
-            }
+          onClick={event => {
+            if (event.detail === 0 || !dragRef.current.hasDragged) setIsOpen(true);
           }}
-          className="group relative flex cursor-grab items-center gap-2 rounded-full border border-primary/40 bg-surface/90 px-4 py-3 shadow-2xl backdrop-blur-xl transition-all duration-200 hover:scale-105 hover:border-primary hover:shadow-primary/25 active:cursor-grabbing"
-          title="Click to open FAQ assistant (Drag to move)"
+          className="flex h-12 w-12 cursor-grab items-center justify-center gap-2 rounded-full border border-primary/40 bg-surface text-primary shadow-lg hover:border-primary active:cursor-grabbing sm:w-auto sm:px-4"
+          aria-label="Open help"
+          title="Open help or drag to move"
         >
-          {/* Ambient pulse glow */}
-          <div className="absolute -inset-0.5 rounded-full bg-gradient-to-r from-primary to-[#FFA000] opacity-40 blur transition-all duration-300 group-hover:opacity-75" />
-
-          <div className="relative flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-primary to-[#FFA000] text-black shadow-md shadow-primary/30">
-            <MessageSquare className="h-4 w-4 fill-black" />
-          </div>
-
-          <div className="relative hidden sm:block">
-            <p className="text-xs font-semibold text-foreground">JKR AI Help</p>
-            <p className="text-[10px] text-muted-foreground">FAQ & Quick Answers</p>
-          </div>
-
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-secondary opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-secondary" />
-          </span>
-        </div>
+          <MessageSquare className="h-5 w-5" />
+          <span className="hidden text-sm font-semibold sm:block">Help</span>
+        </button>
       ) : (
         /* Expanded Draggable Chatbox Window */
         <div
           className="flex jkr-faq-panel h-[520px] w-[380px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-border/80 bg-surface/95 shadow-2xl backdrop-blur-2xl transition-all duration-200"
-          style={{ boxShadow: "0 20px 50px rgba(0, 0, 0, 0.7), 0 0 24px rgba(255, 212, 0, 0.15)" }}
         >
           {/* Drag Handle & Header */}
           <div
@@ -324,14 +309,14 @@ export function FaqChatbox() {
           >
             <div className="flex items-center gap-2.5">
               <GripVertical className="h-4 w-4 text-muted-foreground/60" />
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-[#FFA000] text-black shadow-sm shadow-primary/20">
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm shadow-primary/20">
                 <Bot className="h-4 w-4" />
               </div>
               <div>
                 <h3 className="text-xs font-bold text-foreground">JKR AI Voice Assistant</h3>
                 <div className="flex items-center gap-1.5">
                   <span className="h-1.5 w-1.5 rounded-full bg-secondary" />
-                  <span className="text-[10px] text-muted-foreground">Instant Q&A • Always online</span>
+                  <span className="text-[10px] text-muted-foreground">Frequently asked questions</span>
                 </div>
               </div>
             </div>
