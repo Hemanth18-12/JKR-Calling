@@ -248,6 +248,7 @@ class Settings(BaseSettings):
     # transport=record it's silently ignored — see effective_stt_mode.
     # Batch fallback endpointing: a staging deployment may tune this without changing code.
     twilio_inbound_routes: str = "[]"
+    shared_reception_enabled: bool = False
     voice_greeting_cache_enabled: bool = False
     voice_short_turns_enabled: bool = False
     sarvam_realtime_v4_enabled: bool = False

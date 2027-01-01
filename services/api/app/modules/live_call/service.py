@@ -1076,6 +1076,10 @@ async def _finalize_call(
         else:
             call_session.duration_seconds = 0
 
+    limit = (call_session.state or {}).get("inbound_limit_seconds")
+    if limit:
+        call_session.duration_seconds = min(call_session.duration_seconds, limit)
+
     existing_transcript = (await db.execute(select(CallTranscript).where(CallTranscript.call_session_id == call_session_id))).scalar_one_or_none()
     if existing_transcript is None:
         db.add(CallTranscript(workspace_id=workspace_id, call_session_id=call_session_id, full_text=full_text, language=language_code, is_final=True))

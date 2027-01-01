@@ -1,5 +1,7 @@
 # Inbound calls and public widget isolation
 
+See [shared receptionist setup](SHARED_RECEPTION.md) for separately opted-in shared numbers.
+
 ## Dedicated inbound numbers
 
 Inbound calls are disabled by default. They require a separately authorized, voice-capable Twilio number controlled by the business. A shared outbound caller ID does not select a tenant. No number was purchased and no provider endpoint was called during development.
