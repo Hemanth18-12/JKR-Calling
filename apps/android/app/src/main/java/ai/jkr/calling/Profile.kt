@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,7 +59,7 @@ fun ProfileAvatarButton(
     val initials = remember(fullName, email) { userInitials(fullName, email) }
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(if (selected) Gold else Gold.copy(alpha = 0.16f))
             .border(1.5.dp, if (selected) Gold else Gold.copy(alpha = 0.55f), CircleShape)
@@ -88,7 +87,7 @@ fun DeletionConfirmDialogButton(
     OutlinedButton(
         enabled = enabled,
         onClick = { typed = ""; open = true },
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, Coral.copy(alpha = 0.55f)),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Coral),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -102,7 +101,7 @@ fun DeletionConfirmDialogButton(
             onDismissRequest = { open = false },
             title = { Text("Request account deletion") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "This queues your account for manual deletion review. Shared business records, call logs, and billing records may be retained where required.",
                         color = Muted,
@@ -133,6 +132,7 @@ fun DeletionConfirmDialogButton(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(m: Workspace) {
     val user = m.me.optJSONObject("user")
@@ -152,9 +152,9 @@ fun ProfileScreen(m: Workspace) {
     Column(
         Modifier.fillMaxWidth().background(Panel, Shape)
             .border(1.dp, Gold.copy(alpha = 0.25f), Shape)
-            .padding(20.dp),
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             Modifier.size(68.dp).clip(CircleShape)
@@ -162,9 +162,9 @@ fun ProfileScreen(m: Workspace) {
                 .border(2.dp, Gold, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Text(initials, color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(initials, color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        Text(fullName, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(fullName, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (email.isNotBlank()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Rounded.Email, null, tint = Muted, modifier = Modifier.size(16.dp))
@@ -177,16 +177,16 @@ fun ProfileScreen(m: Workspace) {
                 Text(phone, color = Muted, fontSize = 14.sp)
             }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Gold.copy(alpha = 0.15f),
                 border = BorderStroke(1.dp, Gold.copy(alpha = 0.45f))
             ) {
-                Text(roleLabel, color = Gold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
+                Text(roleLabel, color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
             }
             if (isSuperAdmin) {
                 Surface(
@@ -194,7 +194,7 @@ fun ProfileScreen(m: Workspace) {
                     color = Mint.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, Mint.copy(alpha = 0.45f))
                 ) {
-                    Text("Platform Admin", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
+                    Text("Platform Admin", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
                 }
             }
             if (emailVerified == true) {
@@ -203,7 +203,7 @@ fun ProfileScreen(m: Workspace) {
                     color = Mint.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, Mint.copy(alpha = 0.45f))
                 ) {
-                    Text("Verified", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
+                    Text("Verified", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
                 }
             }
         }
@@ -219,16 +219,16 @@ fun ProfileScreen(m: Workspace) {
     Heading("Coins & wallet")
     Column(
         Modifier.fillMaxWidth().background(Panel, Shape)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), Shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, Shape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         when (val ws = m.walletState) {
             is WalletState.Ready -> {
                 val w = ws.wallet
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -244,7 +244,7 @@ fun ProfileScreen(m: Workspace) {
                             color = Mint.copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, Mint.copy(alpha = 0.4f))
                         ) {
-                            Text("${w.trialSecondsRemaining}s trial", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
+                            Text("${w.trialSecondsRemaining}s trial", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(10.dp, 4.dp))
                         }
                     }
                 }
@@ -253,7 +253,7 @@ fun ProfileScreen(m: Workspace) {
             WalletState.Unavailable -> Note("Coin balance unavailable right now. Open Wallet to retry.")
             WalletState.Forbidden -> Note("Billing access requires Workspace Owner or Admin role.")
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = { m.openBuyCoins() },
                 enabled = !m.busy,
@@ -298,12 +298,20 @@ fun ProfileScreen(m: Workspace) {
     ) {
         SummaryRow("App version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         SummaryRow("Platform", "Native Android (Kotlin + Compose)")
-        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Note("JKR Calling stores only an encrypted session cookie in Android Keystore. No phone, contacts, microphone, SMS, or broad storage permissions are required.")
     }
 
     // Account actions
     Heading("Account actions")
+    val activity = androidx.activity.compose.LocalActivity.current
+    if (activity != null && remember(activity) { canUseGoogle(activity) }) {
+        Confirm(
+            "Switch Google account",
+            "Sign out of this account and open the Google account picker? Cancelling will leave you signed out.",
+            !m.busy
+        ) { m.switchGoogle { googleLogin(activity) } }
+    }
     DeletionConfirmDialogButton(enabled = !m.busy) { m.requestDeletion() }
     Confirm(
         label = "Sign out",

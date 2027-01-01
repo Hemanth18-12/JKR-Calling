@@ -58,9 +58,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-val Amber = Color(0xFFFFB547)
-val Coral = Color(0xFFFF6B7A)
-val PanelRaised = Color(0xFF202634)
 
 const val MAX_SCREENSHOT_BYTES = 1_500_000
 private const val TARGET_PNG_BYTES = 900_000
@@ -382,7 +379,7 @@ fun CoinsTopBarChip(
         color = if (selected) Gold.copy(alpha = 0.22f) else Panel,
         border = BorderStroke(1.dp, if (selected) Gold else accent.copy(alpha = 0.45f)),
         modifier = Modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50))
             .semantics { contentDescription = accessibility }
             .clickable(role = Role.Button, onClick = onClick)
@@ -400,7 +397,7 @@ fun CoinsTopBarChip(
             )
             Text(
                 text = labelText,
-                color = if (walletState is WalletState.Ready) Color.White else Muted,
+                color = if (walletState is WalletState.Ready) MaterialTheme.colorScheme.onSurface else Muted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -420,7 +417,7 @@ private fun StatusPill(label: String, tint: Color) {
         Text(
             text = label,
             color = tint,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
@@ -429,28 +426,29 @@ private fun StatusPill(label: String, tint: Color) {
 }
 
 @Composable
-private fun MetricBox(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = Color.White) {
+private fun MetricBox(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = MaterialTheme.colorScheme.onSurface) {
     Column(
         modifier = modifier
-            .background(PanelRaised, RoundedCornerShape(14.dp))
+            .background(PanelRaised, RoundedCornerShape(16.dp))
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(label, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, color = valueColor, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = Muted, fontSize = 12.sp)
+        Text(value, color = valueColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WalletScreen(m: Workspace) {
     val wState = m.walletState
     when (wState) {
         WalletState.Forbidden -> {
             Column(
-                Modifier.fillMaxWidth().background(Panel, Shape).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                Modifier.fillMaxWidth().background(Panel, Shape).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Lock, null, tint = Gold)
                     Heading("Billing access restricted")
                 }
@@ -460,10 +458,10 @@ fun WalletScreen(m: Workspace) {
         }
         WalletState.Unavailable -> {
             Column(
-                Modifier.fillMaxWidth().background(Panel, Shape).padding(20.dp),
+                Modifier.fillMaxWidth().background(Panel, Shape).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.ErrorOutline, null, tint = Amber)
                     Heading("Balance unavailable")
                 }
@@ -475,7 +473,7 @@ fun WalletScreen(m: Workspace) {
             Column(
                 Modifier.fillMaxWidth().background(Panel, Shape).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CircularProgressIndicator(color = Gold, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                 Note("Loading wallet balance...")
@@ -486,15 +484,15 @@ fun WalletScreen(m: Workspace) {
             Column(
                 Modifier.fillMaxWidth().background(Panel, Shape)
                     .border(1.dp, Gold.copy(alpha = 0.35f), Shape)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Coin balance", color = Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -503,8 +501,8 @@ fun WalletScreen(m: Workspace) {
                             Icon(Icons.Rounded.MonetizationOn, null, tint = Gold, modifier = Modifier.size(28.dp))
                             Text(
                                 "${formatCoins(w.balanceCoins)} coins",
-                                color = Color.White,
-                                fontSize = 28.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 32.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -536,9 +534,9 @@ fun WalletScreen(m: Workspace) {
     if (pending.isNotEmpty()) {
         Row(
             Modifier.fillMaxWidth().background(Amber.copy(alpha = 0.12f), Shape)
-                .border(1.dp, Amber.copy(alpha = 0.4f), Shape).padding(14.dp),
+                .border(1.dp, Amber.copy(alpha = 0.4f), Shape).padding(16.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(Icons.Rounded.HourglassTop, null, tint = Amber, modifier = Modifier.size(20.dp))
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -576,7 +574,7 @@ fun WalletScreen(m: Workspace) {
                     .background(Panel, Shape)
                     .border(
                         width = if (popular) 1.5.dp else 1.dp,
-                        color = if (popular) Gold else Color.White.copy(alpha = 0.08f),
+                        color = if (popular) Gold else MaterialTheme.colorScheme.outlineVariant,
                         shape = Shape
                     )
                     .clickable(enabled = !m.busy) { m.openBuyCoins(tier.id) }
@@ -585,8 +583,8 @@ fun WalletScreen(m: Workspace) {
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
-                        Text(tier.label.ifBlank { "Coin Pack" }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (popular) Gold else Color.White)
-                        Text(formatInr(tier.priceInr), fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(tier.label.ifBlank { "Coin Pack" }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = if (popular) Gold else MaterialTheme.colorScheme.onSurface)
+                        Text(formatInr(tier.priceInr), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (tier.tag.isNotBlank()) StatusPill(tier.tag, Mint)
@@ -612,7 +610,7 @@ fun WalletScreen(m: Workspace) {
     if (wState !is WalletState.Forbidden) {
         if (m.topupHistoryError.isNotBlank()) {
             Column(
-                Modifier.fillMaxWidth().background(Panel, Shape).padding(14.dp),
+                Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("History unavailable", fontWeight = FontWeight.SemiBold, color = Amber, fontSize = 14.sp)
@@ -642,14 +640,14 @@ fun WalletScreen(m: Workspace) {
                 }
                 key(req.str("id")) {
                     Column(
-                        Modifier.fillMaxWidth().background(Panel, Shape).padding(14.dp),
+                        Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
                                 "${formatInr(req.optInt("price_inr"))} · ${formatCoins(req.optInt("total_coins"))} coins",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
+                                fontSize = 14.sp
                             )
                             StatusPill(badgeLabel, badgeTint)
                         }
@@ -661,7 +659,7 @@ fun WalletScreen(m: Workspace) {
                         ).joinToString(" · ")
                         if (meta.isNotBlank()) Text(meta, color = Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         val created = req.str("created_at")
-                        if (created.isNotBlank()) Text(displayDate(created), color = Muted, fontSize = 11.sp)
+                        if (created.isNotBlank()) Text(displayDate(created), color = Muted, fontSize = 12.sp)
                         val notes = req.str("admin_notes")
                         if (notes.isNotBlank()) Text("Reviewer note: $notes", color = Amber, fontSize = 12.sp)
                     }
@@ -689,7 +687,7 @@ fun WalletScreen(m: Workspace) {
                 }
                 key(tx.str("id")) {
                     Column(
-                        Modifier.fillMaxWidth().background(Panel, Shape).padding(14.dp),
+                        Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -699,15 +697,15 @@ fun WalletScreen(m: Workspace) {
                                 if (desc.isNotBlank()) Note(desc)
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(deltaLabel, color = deltaColor, fontWeight = FontWeight.Bold, fontSize = 15.sp, fontFamily = FontFamily.Monospace)
-                                Text("Bal ${formatCoins(tx.optInt("balance_after"))}", color = Muted, fontSize = 11.sp)
+                                Text(deltaLabel, color = deltaColor, fontWeight = FontWeight.Bold, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                                Text("Bal ${formatCoins(tx.optInt("balance_after"))}", color = Muted, fontSize = 12.sp)
                             }
                         }
                         val meta = listOfNotNull(
                             tx.str("created_at").takeIf { it.isNotBlank() }?.let { displayDate(it) },
                             (tx.opt("billable_seconds") as? Number)?.toInt()?.takeIf { txType == "call_deduction" }?.let { "${it}s billed" }
                         ).joinToString(" · ")
-                        if (meta.isNotBlank()) Text(meta, color = Muted, fontSize = 11.sp)
+                        if (meta.isNotBlank()) Text(meta, color = Muted, fontSize = 12.sp)
                     }
                 }
             }
@@ -755,7 +753,7 @@ fun BuyCoinsScreen(m: Workspace) {
                 .border(1.dp, Mint.copy(alpha = 0.5f), Shape)
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Box(
                 Modifier.size(64.dp).background(Mint.copy(alpha = 0.16f), CircleShape)
@@ -764,10 +762,10 @@ fun BuyCoinsScreen(m: Workspace) {
             ) {
                 Icon(Icons.Rounded.CheckCircle, null, tint = Mint, modifier = Modifier.size(34.dp))
             }
-            Text("Payment proof submitted", fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text("Payment proof submitted", fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Note("Your request is pending admin verification. Coins will be credited right after approval.")
             Column(
-                Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(14.dp)).padding(14.dp),
+                Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(16.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SummaryRow("Request code", reqCode, valueColor = Gold, monospace = true)
@@ -784,7 +782,7 @@ fun BuyCoinsScreen(m: Workspace) {
             }
             OutlinedButton(
                 onClick = { m.resetBuyCoinsForm() },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) { Text("Submit another top-up") }
         }
@@ -814,12 +812,12 @@ fun BuyCoinsScreen(m: Workspace) {
     if (!m.canManageBilling) {
         Row(
             Modifier.fillMaxWidth().background(Amber.copy(alpha = 0.12f), Shape)
-                .border(1.dp, Amber.copy(alpha = 0.45f), Shape).padding(14.dp),
+                .border(1.dp, Amber.copy(alpha = 0.45f), Shape).padding(16.dp),
             verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(Icons.Rounded.Warning, null, tint = Amber, modifier = Modifier.size(20.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Owner permission required", color = Amber, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Note("Only the Workspace Owner can submit coin top-up requests. Your role is ${formatRoleKey(m.activeRoleKey)}. Do not send a payment from this account.")
             }
@@ -829,9 +827,9 @@ fun BuyCoinsScreen(m: Workspace) {
     Heading("Choose a package")
     if (tiers.isEmpty()) {
         Column(
-            Modifier.fillMaxWidth().background(Panel, Shape).padding(20.dp),
+            Modifier.fillMaxWidth().background(Panel, Shape).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (m.tiersError.isNotBlank()) {
                 Icon(Icons.Rounded.ErrorOutline, null, tint = Amber)
@@ -845,15 +843,15 @@ fun BuyCoinsScreen(m: Workspace) {
         return
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         tiers.forEach { tier ->
             val isSelected = selectedTier?.id == tier.id
             Row(
                 Modifier.fillMaxWidth()
                     .background(if (isSelected) Gold.copy(alpha = 0.12f) else Panel, Shape)
-                    .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) Gold else Color.White.copy(alpha = 0.08f), Shape)
+                    .border(if (isSelected) 1.5.dp else 1.dp, if (isSelected) Gold else MaterialTheme.colorScheme.outlineVariant, Shape)
                     .clickable(enabled = !m.submittingTopup) { m.selectedTierId = tier.id }
-                    .padding(14.dp),
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -875,8 +873,8 @@ fun BuyCoinsScreen(m: Workspace) {
                     Text(detail, color = Muted, fontSize = 12.sp)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(formatInr(tier.priceInr), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (isSelected) Gold else Color.White)
-                    Text("${formatCoins(tier.totalCoins)}c", fontSize = 11.sp, color = Mint)
+                    Text(formatInr(tier.priceInr), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = if (isSelected) Gold else MaterialTheme.colorScheme.onSurface)
+                    Text("${formatCoins(tier.totalCoins)}c", fontSize = 12.sp, color = Mint)
                 }
             }
         }
@@ -887,15 +885,15 @@ fun BuyCoinsScreen(m: Workspace) {
     // Step 1: Verified UPI Payment
     Column(
         Modifier.fillMaxWidth().background(Panel, Shape)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), Shape)
-            .padding(18.dp),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, Shape)
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         StatusPill(CoinMerchant.BADGE, Mint)
-        Text("Step 1 · Pay via UPI", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        Text("Step 1 · Pay via UPI", fontWeight = FontWeight.Bold, fontSize = 20.sp)
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(CoinMerchant.NAME, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text(CoinMerchant.NAME, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             Text(
                 "${CoinMerchant.PHONE} · ${CoinMerchant.UPI_ID}",
                 color = Muted,
@@ -905,9 +903,9 @@ fun BuyCoinsScreen(m: Workspace) {
         }
         Box(
             Modifier.size(230.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFF06080D))
-                .border(1.5.dp, Gold.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                .border(1.5.dp, Gold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                 .padding(8.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -921,14 +919,14 @@ fun BuyCoinsScreen(m: Workspace) {
         Text(
             "Pay exactly ${formatInr(selectedTier.priceInr)}",
             color = Mint,
-            fontSize = 16.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Bold
         )
         Text(
             "Scan with PhonePe, Google Pay, Paytm, or BHIM.",
             color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -940,7 +938,7 @@ fun BuyCoinsScreen(m: Workspace) {
             ) {
                 Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Copy UPI", maxLines = 1, fontSize = 13.sp)
+                Text("Copy UPI", maxLines = 1, fontSize = 14.sp)
             }
             Button(
                 onClick = {
@@ -960,7 +958,7 @@ fun BuyCoinsScreen(m: Workspace) {
             ) {
                 Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Open UPI", maxLines = 1, fontSize = 13.sp)
+                Text("Open UPI", maxLines = 1, fontSize = 14.sp)
             }
         }
         if (upiFeedback.isNotBlank()) {
@@ -970,15 +968,15 @@ fun BuyCoinsScreen(m: Workspace) {
 
     // Step 2: Upload Payment Screenshot
     Column(
-        Modifier.fillMaxWidth().background(Panel, Shape).padding(18.dp),
+        Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Step 2 · Upload payment screenshot", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Step 2 · Upload payment screenshot", fontWeight = FontWeight.Bold, fontSize = 20.sp)
         Note("Choose the completed UPI confirmation screenshot showing amount and UTR. No storage permission is needed.")
         val shot = m.topupScreenshot
         if (shot != null) {
             Row(
-                Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(14.dp)).padding(12.dp),
+                Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(16.dp)).padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1007,8 +1005,8 @@ fun BuyCoinsScreen(m: Workspace) {
             if (zoomOpen) {
                 Dialog(onDismissRequest = { zoomOpen = false }) {
                     Column(
-                        Modifier.fillMaxWidth().background(Panel, Shape).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Payment screenshot", fontWeight = FontWeight.Bold)
@@ -1029,7 +1027,7 @@ fun BuyCoinsScreen(m: Workspace) {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
             enabled = !processingImage && !m.submittingTopup,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
         ) {
             if (processingImage) {
@@ -1049,10 +1047,10 @@ fun BuyCoinsScreen(m: Workspace) {
 
     // Step 3: UTR / Reference
     Column(
-        Modifier.fillMaxWidth().background(Panel, Shape).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        Modifier.fillMaxWidth().background(Panel, Shape).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("Step 3 · Enter UTR / Transaction ID", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Step 3 · Enter UTR / Transaction ID", fontWeight = FontWeight.Bold, fontSize = 20.sp)
         val utr = m.topupUtr
         val trimmedLen = utr.trim().length
         OutlinedTextField(
@@ -1065,7 +1063,7 @@ fun BuyCoinsScreen(m: Workspace) {
             enabled = !m.submittingTopup,
             isError = utr.isNotEmpty() && trimmedLen < 4,
             supportingText = { Text("4–64 characters from your payment receipt ($trimmedLen/64)") },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Ascii,
                 capitalization = KeyboardCapitalization.Characters
@@ -1080,27 +1078,27 @@ fun BuyCoinsScreen(m: Workspace) {
     Button(
         onClick = { m.submitTopup(selectedTier.id) },
         enabled = canSubmit,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)
     ) {
         if (m.submittingTopup) {
             CircularProgressIndicator(color = Ink, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
-            Text("Submitting payment proof...", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text("Submitting payment proof...", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         } else {
             Icon(Icons.Rounded.Upload, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
                 "I've Paid ${formatInr(selectedTier.priceInr)} · Submit",
                 fontWeight = FontWeight.Bold,
-                fontSize = 15.sp
+                fontSize = 14.sp
             )
         }
     }
     Row(
-        Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(14.dp)).padding(14.dp),
+        Modifier.fillMaxWidth().background(PanelRaised, RoundedCornerShape(16.dp)).padding(16.dp),
         verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Icon(Icons.Rounded.Info, null, tint = Gold, modifier = Modifier.size(18.dp))
         Note("Manual verification keeps billing safe. Once confirmed, ${formatCoins(selectedTier.totalCoins)} coins will be credited to ${m.name}.")
@@ -1108,7 +1106,7 @@ fun BuyCoinsScreen(m: Workspace) {
 }
 
 @Composable
-internal fun SummaryRow(label: String, value: String, valueColor: Color = Color.White, monospace: Boolean = false) {
+internal fun SummaryRow(label: String, value: String, valueColor: Color = MaterialTheme.colorScheme.onSurface, monospace: Boolean = false) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1118,7 +1116,7 @@ internal fun SummaryRow(label: String, value: String, valueColor: Color = Color.
         Text(
             value,
             color = valueColor,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
             textAlign = TextAlign.End,
