@@ -7,11 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings, get_settings
 from app.deps import AuthContext, require_permission, workspace_db_for
 from app.modules.coins.router import require_super_admin
-from app.modules.live_call import destinations, record_turns, service
+from app.modules.live_call import destinations, directory, record_turns, service
 from app.modules.live_call.schemas import LiveTestCallCreate, LiveTestCallStarted
 
 router = APIRouter(prefix="/live-call", tags=["live-call"])
 router.include_router(destinations.router)
+router.include_router(directory.router)
 
 
 @router.get("/admin/provider-diagnostics")
@@ -147,3 +148,12 @@ async def twilio_inbound_status(request: Request, settings: Settings = Depends(g
     form = {k: str(v) for k, v in (await request.form()).items()}
     await settle(settings=settings, form=form, signature=request.headers.get("X-Twilio-Signature"))
     return Response(status_code=204)
+
+@router.post("/webhooks/twilio/inbound/select/{nonce}")
+async def twilio_select(nonce: str, request: Request, settings: Settings = Depends(get_settings)) -> Response:
+    from .reception import select_business
+
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    xml = await select_business(settings=settings, form=form, redis=get_redis(), nonce=nonce,
+                                signature=request.headers.get("X-Twilio-Signature"))
+    return Response(content=xml, media_type="application/xml")

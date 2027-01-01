@@ -607,6 +607,9 @@ async def reconcile_stuck_calls(
 
     now = datetime.now(UTC)
     for cs in stuck_calls:
+        limit = (cs.state or {}).get("inbound_limit_seconds")
+        if limit and cs.answered_at and now < cs.answered_at + timedelta(seconds=limit):
+            continue  # A longer permitted inbound conversation may still be active.
         if cs.answered_at is None:
             # Customer never answered — zero charge
             cs.status = "no_answer"
@@ -621,6 +624,15 @@ async def reconcile_stuck_calls(
             # Cap at 5 minutes (300s) default max session if hung
             elapsed = int((now - cs.answered_at).total_seconds())
             cs.duration_seconds = min(300, max(0, elapsed))
+            if limit:
+                # A lost disconnect callback must not bill the reception stage,
+                # time spent waiting for reconciliation, or a greeting-only call.
+                from jkr_db.models.calls import CallTurn
+                last = await db.scalar(select(func.max(CallTurn.ended_at)).where(
+                    CallTurn.workspace_id == cs.workspace_id, CallTurn.call_session_id == cs.id,
+                    CallTurn.speaker == "customer", func.trim(CallTurn.text) != "",
+                ))
+                cs.duration_seconds = min(limit, max(0, int((last - cs.answered_at).total_seconds()))) if last else 0
 
         # Zero-duration calls also need to release reservations.
         await deduct_call_coins(

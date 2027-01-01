@@ -1,8 +1,9 @@
-"""Opt-in dedicated-number ingress. Never select a tenant from caller identity."""
+"""Opt-in shared and dedicated ingress. Never select a tenant from caller identity."""
 from __future__ import annotations
 
 import json
 from contextlib import suppress
+from typing import Literal
 import re
 import uuid
 from dataclasses import asdict, fields
@@ -44,9 +45,15 @@ class InboundRoute(BaseModel):
     hours: dict[int, list[str]]
 
 
-def resolve_route(raw: str, number: str) -> InboundRoute | None:
+class SharedRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    number: str = Field(pattern=E164)
+    mode: Literal["shared"]
+
+
+def resolve_route(raw: str, number: str) -> InboundRoute | SharedRoute | None:
     try:
-        routes = TypeAdapter(list[InboundRoute]).validate_json(raw)
+        routes = TypeAdapter(list[InboundRoute | SharedRoute]).validate_json(raw)
     except ValidationError:
         return None
     matches = [r for r in routes if r.number == number]
@@ -73,7 +80,7 @@ def is_open(route: InboundRoute, now: datetime, timezone: str) -> bool:
     return open_now
 
 
-def _authenticate(settings, form, signature, *, status=False):
+def _authenticate(settings, form, signature, *, suffix=""):
     base = settings.effective_public_webhook_base_url.rstrip("/")
     if not (
         settings.twilio_auth_token and signature and settings.twilio_account_sid
@@ -82,19 +89,26 @@ def _authenticate(settings, form, signature, *, status=False):
         and re.fullmatch("CA[0-9a-fA-F]{32}", form.get("CallSid", ""))
         and validate_twilio_signature(
             auth_token=settings.twilio_auth_token, signature=signature, params=form,
-            url=base + PATH + ("/status" if status else ""),
+            url=base + PATH + suffix,
         )
     ):
         raise HTTPException(403, "Invalid inbound webhook")
     return resolve_route(settings.twilio_inbound_routes, form.get("To", ""))
 
 
+def ready(settings):
+    return (settings.enable_live_calls and settings.twilio_voice_transport == "media_stream"
+            and settings.effective_media_stream_ws_base_url.startswith("wss://")
+            and len(settings.session_secret) >= 32 and settings.session_secret != "change_me_dev_only_session_secret")
+
+
 async def answer(*, settings, form, signature, redis):
     route = _authenticate(settings, form, signature)
-    if (route is None or not settings.enable_live_calls or settings.twilio_voice_transport != "media_stream"
-            or not settings.effective_media_stream_ws_base_url.startswith("wss://")
-            or len(settings.session_secret) < 32 or settings.session_secret == "change_me_dev_only_session_secret"):
+    if route is None or not ready(settings):
         return REJECT
+    if isinstance(route, SharedRoute):
+        from .reception import begin
+        return await begin(settings, form, redis)
     token = uuid.uuid4().hex
     staged = False
     committed = False
@@ -103,6 +117,8 @@ async def answer(*, settings, form, signature, redis):
             admitted = await _admit(db, route, settings, form, token)
             if admitted is None:
                 return REJECT
+            if isinstance(admitted, str):
+                return admitted
             xml, media_state = admitted
             staged = True
             await redis.set(service._redis_key(token), json.dumps(media_state), ex=service.REDIS_TTL_SECONDS)
@@ -123,28 +139,34 @@ async def answer(*, settings, form, signature, redis):
                 await redis.delete(service._redis_key(token))
 
 
-async def _admit(db, route, settings, form, token):
+async def _admit(db, route, settings, form, token, *, shared=None, language=None):
+    from . import directory, reception
     from app.modules.live_call.transport.twilio_media_stream import build_media_stream_twiml
 
     ws, now = route.workspace_id, datetime.now(UTC)
     timezone = await db.scalar(select(Workspace.timezone).where(Workspace.id == ws))
-    if not is_open(route, now, timezone):
+    config = shared or await directory.load(db, ws, route.agent_id)
+    if config and (not config.enabled or config.mode != ("shared" if shared else "dedicated")):
         return None
-    row = (await db.execute(
-        select(Agent, AgentVersion, PhoneNumber)
-        .join(PhoneNumber, PhoneNumber.id == Agent.active_phone_number_id)
-        .join(AgentVersion, AgentVersion.id == Agent.published_version_id)
-        .where(
+    if not is_open(route, now, timezone) or (config and not is_open(config, now, timezone)):
+        if config and config.outside_hours == "message":
+            return reception.message("This business is currently closed. Please call again during business hours.")
+        return None
+    query = (select(Agent, AgentVersion)
+             .join(AgentVersion, AgentVersion.id == Agent.published_version_id)
+             .where(Agent.workspace_id == ws, Agent.id == route.agent_id, Agent.status == "active",
+                    AgentVersion.agent_id == Agent.id, AgentVersion.workspace_id == ws,
+                    AgentVersion.status == "published"))
+    if not shared:
+        query = query.join(PhoneNumber, PhoneNumber.id == Agent.active_phone_number_id).where(
             PhoneNumber.workspace_id == ws, PhoneNumber.number_e164 == route.number,
             PhoneNumber.is_active.is_(True), PhoneNumber.capabilities.contains(["voice"]),
-            Agent.workspace_id == ws, Agent.id == route.agent_id, Agent.status == "active",
-            AgentVersion.agent_id == Agent.id, AgentVersion.workspace_id == ws, AgentVersion.status == "published",
-        ).with_for_update(read=True)
-    )).one_or_none()
+        )
+    row = (await db.execute(query.with_for_update(read=True))).one_or_none()
     if row is None:
         return None
-    agent, version, number = row
-    profile = get_language_profile(agent.primary_language).code
+    agent, version = row
+    profile = get_language_profile(language or agent.primary_language).code
     language = service._sarvam_language_code(profile)
     if assess_voice_readiness(settings, language).speech_blockers:
         return None
@@ -159,8 +181,8 @@ async def _admit(db, route, settings, form, token):
     voice = await db.scalar(select(VoicePersona).where(
         VoicePersona.workspace_id == ws, VoicePersona.agent_version_id == version.id,
     ))
-    business = agent.business_identity.strip()
-    if not business or policy.max_call_duration_seconds <= 0:
+    business = config.name if config else agent.business_identity.strip()
+    if not business or not agent.business_identity.strip() or policy.max_call_duration_seconds <= 0:
         return None
     state = new_conversation_state(objective=version.primary_objective, language=profile)
     state.update(live_real_call=True, inbound_call=True, business_identity=business, timezone=timezone,
@@ -169,15 +191,19 @@ async def _admit(db, route, settings, form, token):
     business_profile = (version.escalation_policy or {}).get("business_profile")
     if isinstance(business_profile, dict):
         state["business_profile"] = business_profile
+    if config:
+        state.update(callback_allowed=config.callback_allowed and bool(re.fullmatch(E164, form.get("From", ""))), shared_reception=bool(shared))
     call = CallSession(
         workspace_id=ws, direction="inbound", status="queued", agent_id=agent.id, agent_version_id=version.id,
-        idempotency_key=f"inbound-{sid}", phone_number_id=number.id, language=profile, state=state,
+        idempotency_key=f"inbound-{sid}", phone_number_id=None if shared else agent.active_phone_number_id, language=profile, state=state,
         started_at=now, is_mock=False, disclosure_confirmed=False,
     )
     db.add(call)
     await db.flush()
     reserved = await reserve_call(db, workspace_id=ws, call_id=call.id)
-    limit = min(reserved, policy.max_call_duration_seconds, 3600)
+    limit = min(reserved, policy.max_call_duration_seconds, config.max_seconds if config else 3600)
+    if config:
+        state["inbound_limit_seconds"] = limit
     # Caller ID is a routing hint only. Never read prior name, appointments,
     # conversations, credentials or payment details into the conversation.
     caller = form.get("From", "")
@@ -190,6 +216,17 @@ async def _admit(db, route, settings, form, token):
                      payload={"inbound": True, "branch": route.branch}))
     await db.flush()
     greeting = support_opening(business, profile)
+    if shared and isinstance(business_profile, dict):
+        catalog = (business_profile.get("services") or "").strip().rstrip(".")
+        if catalog and len(catalog) <= 150:
+            intro = {
+                "en-IN": f"Welcome to {business}. I'm the AI assistant. We offer {catalog}. How can I help?",
+                "te-IN": f"{business}కి స్వాగతం. నేను కృత్రిమ మేధ సహాయకుడిని. మా సేవలు {catalog}. ఎలా సహాయపడగలను?",
+                "te-en-IN": f"{business}కి welcome అండి. నేను AI assistant ని. మా services {catalog}. ఎలా help చేయగలను?",
+                "hi-IN": f"{business} में स्वागत है। मैं एआई सहायक हूँ। हमारी सेवाएँ हैं {catalog}। कैसे मदद करूँ?",
+                "hi-en-IN": f"{business} में welcome है। मैं AI assistant हूँ। हमारी services हैं {catalog}। कैसे help करूँ?",
+            }
+            greeting = intro[profile]
     media_state = {
         "workspace_id": str(ws), "call_session_id": str(call.id),
         "language_profile": profile, "language_code": language, "business_identity": business,
@@ -211,35 +248,42 @@ async def _admit(db, route, settings, form, token):
 
 
 async def settle(*, settings, form, signature):
-    route = _authenticate(settings, form, signature, status=True)
+    route = _authenticate(settings, form, signature, suffix="/status")
     result = form.get("CallStatus")
     if not route or result not in {"completed", "busy", "failed", "no-answer", "canceled"}:
         return
-    ws = route.workspace_id
-    async with workspace_scoped_session(ws) as db:
-        call = await db.scalar(select(CallSession).where(
-            CallSession.workspace_id == ws, CallSession.direction == "inbound",
-            CallSession.idempotency_key == "inbound-" + form["CallSid"],
-            CallSession.agent_id == route.agent_id,
-        ).with_for_update())
-        if call is None or not (call.state or {}).get("inbound_call"):
-            return
-        status_and_reason = {
-            "completed": ("completed", "customer_hangup"),
-            "no-answer": ("no_answer", "timeout"),
-            "busy": ("busy", "error"),
-            "failed": ("failed", "error"),
-            "canceled": ("failed", "error"),
-        }.get(result, ("failed", "error"))
-        provider_dur_raw = form.get("CallDuration")
-        provider_duration = (
-            int(provider_dur_raw)
-            if result == "completed" and provider_dur_raw and provider_dur_raw.isdigit()
-            else None
-        )
-        await service._finalize_call(
-            db, workspace_id=ws, call_session_id=call.id,
-            call_status=status_and_reason[0], end_reason=status_and_reason[1],
-            had_exchange=False, language_code=call.language, settings=settings,
-            provider_duration=provider_duration,
-        )
+    if isinstance(route, SharedRoute):
+        from .reception import terminal
+        return await terminal(settings, form)
+    async with workspace_scoped_session(route.workspace_id) as db:
+        await finalize(db, settings, form, route.workspace_id, route.agent_id)
+
+
+async def finalize(db, settings, form, ws, agent_id, *, shared=False):
+    result = form["CallStatus"]
+    call = await db.scalar(select(CallSession).where(
+        CallSession.workspace_id == ws, CallSession.direction == "inbound",
+        CallSession.idempotency_key == "inbound-" + form["CallSid"],
+        CallSession.agent_id == agent_id,
+    ).with_for_update())
+    if call is None or not (call.state or {}).get("inbound_call"):
+        return
+    status_and_reason = {
+        "completed": ("completed", "customer_hangup"),
+        "no-answer": ("no_answer", "timeout"),
+        "busy": ("busy", "error"),
+        "failed": ("failed", "error"),
+        "canceled": ("failed", "error"),
+    }.get(result, ("failed", "error"))
+    provider_dur_raw = form.get("CallDuration")
+    provider_duration = (
+        int(provider_dur_raw)
+        if result == "completed" and provider_dur_raw and provider_dur_raw.isdigit()
+        else None
+    )
+    await service._finalize_call(
+        db, workspace_id=ws, call_session_id=call.id,
+        call_status=status_and_reason[0], end_reason=status_and_reason[1],
+        had_exchange=False, language_code=call.language, settings=settings,
+        provider_duration=None if shared else provider_duration,
+    )

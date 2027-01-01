@@ -9,7 +9,7 @@ depends_on = None
 
 def upgrade():
     op.execute("""
-        CREATE TABLE public.incoming_agents (
+        CREATE TABLE IF NOT EXISTS public.incoming_agents (
             workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
             agent_id uuid NOT NULL REFERENCES public.agents(id) ON DELETE CASCADE,
             settings jsonb NOT NULL,
@@ -17,9 +17,10 @@ def upgrade():
             PRIMARY KEY (workspace_id, agent_id)
         )
     """)
-    op.execute("CREATE INDEX incoming_search ON public.incoming_agents USING gin (search_keys)")
+    op.execute("CREATE INDEX IF NOT EXISTS incoming_search ON public.incoming_agents USING gin (search_keys)")
     op.execute("ALTER TABLE public.incoming_agents ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE public.incoming_agents FORCE ROW LEVEL SECURITY")
+    op.execute("DROP POLICY IF EXISTS incoming_tenant ON public.incoming_agents")
     op.execute("""
         CREATE POLICY incoming_tenant ON public.incoming_agents
         USING (workspace_id = NULLIF(current_setting('app.current_workspace_id', true), '')::uuid)
@@ -28,12 +29,13 @@ def upgrade():
     op.execute("REVOKE ALL ON public.incoming_agents FROM PUBLIC, jkr_app")
     op.execute("GRANT SELECT, INSERT, UPDATE ON public.incoming_agents TO jkr_app")
     # Only the migration owner can read public directory candidates across workspaces.
+    op.execute("DROP POLICY IF EXISTS incoming_lookup ON public.incoming_agents")
     op.execute("""
         CREATE POLICY incoming_lookup ON public.incoming_agents FOR SELECT TO CURRENT_USER
         USING (settings @> '{"enabled": true,"mode":"shared"}')
     """)
     op.execute("""
-        CREATE FUNCTION public.incoming_candidates(keys text[])
+        CREATE OR REPLACE FUNCTION public.incoming_candidates(keys text[])
         RETURNS TABLE(workspace_id uuid, agent_id uuid, name text, aliases jsonb)
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
         SET app.current_workspace_id = '' AS $$

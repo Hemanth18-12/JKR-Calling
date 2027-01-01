@@ -173,6 +173,8 @@ async def _dedicated_route(db, agent, raw):
 
 
 async def _report(db, agent: Agent, data: Incoming, settings: Settings):
+    from jkr_db.models.coins import CoinWallet
+    from app.live_providers.readiness import assess_voice_readiness
     from .inbound import SharedRoute, resolve_route
 
     ws = agent.workspace_id
@@ -188,6 +190,15 @@ async def _report(db, agent: Agent, data: Incoming, settings: Settings):
     ))
     if agent.status != "active" or not published or not agent.business_identity.strip():
         problems.append("Activate the agent and publish its business identity and version.")
+    wallet = await db.scalar(select(CoinWallet).where(CoinWallet.workspace_id == ws))
+    if not wallet or wallet.balance_coins + wallet.trial_seconds_remaining <= 0:
+        problems.append("No calling time available. Check the workspace wallet.")
+    elif wallet.reserved_call_id:
+        problems.append("Another call is currently using this workspace wallet.")
+    if len(settings.session_secret) < 32 or settings.session_secret == "change_me_dev_only_session_secret":
+        problems.append("The operator must configure a secure media signing secret.")
+    if assess_voice_readiness(settings, agent.primary_language.split("-")[0] + "-IN").speech_blockers:
+        problems.append("The operator must configure compatible speech services for this agent.")
     if not any(data.hours.values()):
         problems.append("Add opening hours.")
     if not settings.enable_live_calls or settings.twilio_voice_transport != "media_stream":
