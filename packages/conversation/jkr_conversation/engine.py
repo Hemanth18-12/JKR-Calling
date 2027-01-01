@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from jkr_conversation import (
     business_answers,
+    business_scope,
     domain_vocabulary,
     extractor,
     fast_router,
@@ -334,10 +335,30 @@ async def process_turn(
     safety = live and (policy.detect_do_not_call(answer) or policy.detect_wrong_number(answer)
                        or policy.detect_human_handoff(answer))
     callback = (live or new_state.get("is_mock")) and not safety and policy.requests_callback(customer_utterance)
-    business_answer = None
+    inbound = bool(live and new_state.get("inbound_call"))
+    callback_allowed = not inbound or new_state.get("callback_allowed", True) is True
+    can_offer = callback_allowed and conversation_policy.human_transfer_enabled
+    staff_request = new_state.pop("staff_change_offer", None)
+    if inbound and staff_request and not safety:
+        if answer in {"yes", "yes please", "sure", "అవును", "అవునండి", "సరే", "हाँ", "हां", "हाँ जी"}:
+            callback = True
+            booking_request = False
+        elif answer in NO:
+            goodbye = True
+    boundary = None
+    if (live or new_state.get("is_mock")) and not (
+        safety or callback or finish or goodbye or no_more or slot_response or sales_response
+    ):
+        boundary = business_scope.boundary(
+            new_state, answer, business=business_identity,
+            allow_callback=can_offer and conversation_policy.max_response_sentences >= 2,
+        )
+    if boundary:
+        booking_request = False
+    business_answer = boundary
     if preview_opening and permission_given and (intro := business_answers.overview(new_state, now)):
         business_answer = business_answers.BusinessAnswer("services", intro, "overview")
-    elif not (callback or safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
+    elif not (boundary or callback or safety or booking_request or no_more or finish or goodbye or slot_response or sales_response):
         business_answer = business_answers.answer_question(new_state, customer_utterance, now)
     if business_answer:
         extraction = ExtractionResult(turn_intent="question", detected_question=True, is_mock=bool(new_state.get("is_mock")), turn_path="fast_path")
@@ -377,6 +398,16 @@ async def process_turn(
 
     assert extraction is not None  # guaranteed by the if/else above; narrows for mypy
     extraction = policy.apply_backstop(extraction, raw_text=customer_utterance)
+    if (live and extraction.question_type == "unrelated" and not boundary
+            and not (extraction.do_not_call or extraction.wrong_number or extraction.wants_human)):
+        # Same extraction call, no extra provider round trip. Don't apply a stray date,
+        # consent or field correction from an unrelated question.
+        business_answer = boundary = business_scope.redirect(new_state, business_identity)
+        extraction = ExtractionResult(turn_intent="question", detected_question=True, question_type="unrelated",
+                                      is_mock=extraction.is_mock, turn_path=extraction.turn_path)
+    if boundary:
+        # An interrupted confirmation cannot be inferred from a request about another subject.
+        extraction = replace(extraction, appointment_confirmed=False)
     if booking_request and not (extraction.do_not_call or extraction.wrong_number or extraction.wants_human):
         if new_state.get("objective") != "book_appointment" or new_state.get("sales_stage") in {"permission", "interest", "offer"}:
             from jkr_conversation.state import new_conversation_state
@@ -593,7 +624,18 @@ async def process_turn(
         previous = (new_state.get("last_turn_debug") or {}).get("planner_reason")
         if previous != "clarify_appointment_detail":
             decision = replace(decision, reason="clarify_appointment_detail")
-    if decision.reason == "sales_interest" and (intro := business_answers.overview(new_state, now)):
+    if decision.action == "HUMAN_HANDOFF" and inbound and not can_offer:
+        business_answer = boundary = business_scope.no_callback(new_state)
+        new_state.pop("callback_requested", None)
+        new_state.pop("customer_requested_human", None)
+        decision = PlannerDecision(action="DEFER_QUESTION", reason="callback_disabled", answer_question_first=True)
+    if boundary and decision.answer_question_first:
+        if boundary.topic == "staff_change" and can_offer and conversation_policy.max_response_sentences >= 2:
+            new_state["staff_change_offer"] = customer_utterance[:300]
+        new_state.pop("pending_slot_iso", None)
+        new_state.pop("pending_appointment_slot", None)
+        decision = PlannerDecision(action="DEFER_QUESTION", reason=boundary.topic, answer_question_first=True)
+    elif decision.reason == "sales_interest" and (intro := business_answers.overview(new_state, now)):
         business_answer = business_answers.BusinessAnswer("services", intro, "overview")
     elif business_answer and decision.answer_question_first:
         # A branch answer or fee enquiry cannot authorize the pending appointment.
@@ -678,7 +720,8 @@ async def process_turn(
         if new_state.get("appointment_readiness") in ("DISCOVERY", "VALUE_ESTABLISHED"):
             new_state["appointment_readiness"] = "APPOINTMENT_PENDING"
     elif decision.action == "DEFER_QUESTION":
-        new_state["awaiting_field"] = None
+        if decision.reason != "business_redirect":
+            new_state["awaiting_field"] = None
         new_state["next_best_action"] = "defer_question"
     elif decision.action == "COMPLETE_OBJECTIVE":
         new_state["awaiting_field"] = None
@@ -768,15 +811,17 @@ async def process_turn(
     tool_calls: list[ToolCallRequest] = []
     if decision.action == "HUMAN_HANDOFF" and live:
         new_state["handoff_attempted"] = True
-    if decision.action == "HUMAN_HANDOFF" and conversation_policy.human_transfer_enabled:
+    if decision.action == "HUMAN_HANDOFF" and can_offer:
         # Avoid emitting duplicate handoff requests once a callback receipt already succeeded.
         existing_handoff = (new_state.get("tool_results") or {}).get("create_human_callback")
-        if not existing_handoff or callback:
+        if not existing_handoff or (callback and not inbound):
             # The handoff is a pending staff request. The requested window is
             # preserved verbatim, never parsed as an appointment or a target phone.
             packet = {"known_fields": known_fields, "last_customer_utterance": customer_utterance}
             if callback:
                 packet = {"callback_request": customer_utterance, "timezone": new_state.get("timezone")}
+                if inbound and staff_request:
+                    packet["requires_staff_verification"] = staff_request
             tool_calls.append(
                 ToolCallRequest(
                     tool_name="create_human_callback",

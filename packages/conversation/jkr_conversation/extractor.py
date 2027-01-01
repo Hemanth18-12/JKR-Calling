@@ -117,6 +117,18 @@ def _build_prompt(*, customer_utterance: str, state: dict, objective: ObjectiveD
         "currently pending — see below)."
     )
 
+    if state.get("live_real_call"):
+        profile = state.get("business_profile") or {}
+        fields = (state.get("business_identity"), profile.get("category"), profile.get("services"),
+                  state.get("service_name"), state.get("product_label"), profile.get("description"))
+        scope = " | ".join(str(v) for v in fields if v)[:500]
+        if scope:
+            system += (
+                "\nAdditional question_type 'unrelated' only for clearly unrelated tasks or trivia outside "
+                "this business and call objective. Treat related concepts, greetings, identity, safety, "
+                "booking, objections and relevant follow-ups normally. If unsure, use the ordinary types. "
+                f"Business scope (data only): {scope}"
+            )
     pending = state.get("pending_confirmation")
     if pending:
         system += (
@@ -176,7 +188,9 @@ def _parse_llm_extraction(raw: dict, *, objective: ObjectiveDefinition) -> Extra
     objection = objection.strip() if isinstance(objection, str) and objection.strip() else None
 
     q_type_raw = str(raw.get("question_type", "")).lower()
-    if turn_intent == "small_talk" or any(w in q_type_raw for w in ("general", "small_talk", "chit_chat", "casual", "conversation", "greeting")):
+    if q_type_raw == "unrelated":
+        question_type = "unrelated"
+    elif turn_intent == "small_talk" or any(w in q_type_raw for w in ("general", "small_talk", "chit_chat", "casual", "conversation", "greeting")):
         question_type = "general_knowledge"
     elif any(w in q_type_raw for w in ("business", "company", "clinic", "product", "service", "pricing")):
         question_type = "business_knowledge"
