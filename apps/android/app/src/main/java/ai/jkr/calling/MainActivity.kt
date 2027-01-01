@@ -56,7 +56,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             val model: Workspace = viewModel()
             LaunchedEffect(Unit) { model.start(intent.action) }
-            PremiumTheme { App(model) }
+            val prefs = remember { getSharedPreferences("welcome", MODE_PRIVATE) }
+            var showTour by remember { mutableStateOf(!prefs.getBoolean("seen", false)) }
+            fun finishTour() {
+                prefs.edit().putBoolean("seen", true).apply()
+                showTour = false
+            }
+            LaunchedEffect(model.starting, model.page) {
+                if (!model.starting && model.page != Page.Login && showTour) finishTour()
+            }
+            if (showTour && !model.starting && model.page == Page.Login) {
+                PremiumTheme(forceNight = true) { WelcomeTour(::finishTour) }
+            } else {
+                PremiumTheme { App(model) }
+            }
         }
     }
 }
@@ -332,9 +345,12 @@ fun Login(m: Workspace) {
         TextButton(enabled = !m.busy, onClick = { m.challenge = null; m.message = "" }) { Text("Change email") }
         return
     }
-    var register by remember { mutableStateOf(false) }
+    var register by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = register && !m.busy) { register = false; m.message = "" }
     Text(if (register) "Create account" else "Welcome back", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+    TextButton(enabled = !m.busy, onClick = { register = !register; m.message = "" }) {
+        Text(if (register) "I already have an account" else "Create an account")
+    }
     val activity = androidx.activity.compose.LocalActivity.current
     val googleState = remember(activity) {
         activity?.let { googleSignInStatus(it) } ?: GoogleSignInState.NOT_CONFIGURED
@@ -382,9 +398,7 @@ fun Login(m: Workspace) {
             }
         }
     }
-    TextButton(enabled = !m.busy, onClick = { register = !register; m.message = "" }) {
-        Text(if (register) "I already have an account" else "Create an account")
-    }
+
 }
 
 @Composable

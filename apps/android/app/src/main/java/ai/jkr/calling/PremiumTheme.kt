@@ -30,23 +30,23 @@ val Coral: Color @Composable get() = MaterialTheme.colorScheme.error
 val PanelRaised: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
 
 private val night = darkColorScheme(
-    primary = Color(0xFF55E3EC), onPrimary = Color(0xFF002F36),
+    primary = Color(0xFFFFD60A), onPrimary = Color(0xFF09090B),
     secondary = Color(0xFFFFC978), tertiary = Color(0xFF76E0B7),
-    background = Color(0xFF08101D), onBackground = Color(0xFFF3F6FC),
-    surface = Color(0xFF121E2D), onSurface = Color(0xFFF3F6FC),
-    surfaceVariant = Color(0xFF1B2D40), onSurfaceVariant = Color(0xFFB2C3D7),
-    secondaryContainer = Color(0xFF164450), onSecondaryContainer = Color(0xFF8DF5FA),
-    outline = Color(0xFF6D829B), outlineVariant = Color(0xFF304258),
+    background = Color(0xFF09090B), onBackground = Color(0xFFF5F5F5),
+    surface = Color(0xFF18181B), onSurface = Color(0xFFF5F5F5),
+    surfaceVariant = Color(0xFF27272A), onSurfaceVariant = Color(0xFFC4C4CB),
+    secondaryContainer = Color(0xFF433907), onSecondaryContainer = Color(0xFFFFD60A),
+    outline = Color(0xFF85858D), outlineVariant = Color(0xFF38383C),
     error = Color(0xFFFFA1AB)
 )
 private val day = lightColorScheme(
-    primary = Color(0xFF006B77), onPrimary = Color.White,
+    primary = Color(0xFF795B00), onPrimary = Color.White,
     secondary = Color(0xFF925209), tertiary = Color(0xFF006844),
-    background = Color(0xFFF1F5FA), onBackground = Color(0xFF111C2D),
-    surface = Color.White, onSurface = Color(0xFF111C2D),
-    surfaceVariant = Color(0xFFE4EDF3), onSurfaceVariant = Color(0xFF465970),
-    secondaryContainer = Color(0xFFC1EFF1), onSecondaryContainer = Color(0xFF004B56),
-    outline = Color(0xFF708299), outlineVariant = Color(0xFFC8D5E0),
+    background = Color(0xFFF5F5F5), onBackground = Color(0xFF09090B),
+    surface = Color.White, onSurface = Color(0xFF09090B),
+    surfaceVariant = Color(0xFFEDEDEB), onSurfaceVariant = Color(0xFF525256),
+    secondaryContainer = Color(0xFFFFED92), onSecondaryContainer = Color(0xFF392B00),
+    outline = Color(0xFF76767A), outlineVariant = Color(0xFFD5D5D7),
     error = Color(0xFFB32440)
 )
 private val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
@@ -62,8 +62,8 @@ private val typeScale = Typography(
 )
 
 @Composable
-fun PremiumTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) night else day, typography = typeScale, content = content)
+fun PremiumTheme(forceNight: Boolean = false, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (forceNight || isSystemInDarkTheme()) night else day, typography = typeScale, content = content)
 }
 
 /** Decorative phase curves. No microphone access or fabricated audio samples. */
@@ -81,7 +81,7 @@ fun VoiceRibbon(modifier: Modifier, accent: Color) {
         val radius = width * .33f
         drawCircle(Brush.radialGradient(listOf(accent.copy(.2f), Color.Transparent), light, radius), radius, light)
         val brush = Brush.horizontalGradient(
-            listOf(Color.Transparent, accent, Color(0xFF8D94F8), Color.Transparent)
+            listOf(Color.Transparent, accent, Color(0xFFFCAA16), Color.Transparent)
         )
         val path = Path()
         for (strand in 0..12) {
