@@ -35,7 +35,7 @@ async def test_delivery_webhook_requires_signature_bound_to_task(monkeypatch):
 
 @pytest.mark.parametrize("provider_status,expected", [("delivered", "delivered"), ("undelivered", "failed")])
 async def test_terminal_delivery_cannot_regress(monkeypatch, provider_status, expected):
-    task = SimpleNamespace(payload={"delivery_status": "submitted"}, contact_id=uuid4())
+    task = SimpleNamespace(payload={"delivery_status": "submitted", "provider_message_id": "SMfixture"}, contact_id=uuid4())
     message = SimpleNamespace(status="submitted", sent_at=None)
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[task, message, task, task]))
 
@@ -51,3 +51,17 @@ async def test_terminal_delivery_cannot_regress(monkeypatch, provider_status, ex
     assert task.payload["delivery_status"] == message.status == expected
     assert task.status == ("sent" if expected == "delivered" else "failed")
     assert db.scalar.await_count == 4
+
+
+async def test_signed_status_for_different_provider_message_is_ignored(monkeypatch):
+    task = SimpleNamespace(payload={"delivery_status": "submitted", "provider_message_id": "SMexpected"})
+    db = SimpleNamespace(scalar=AsyncMock(return_value=task))
+
+    @asynccontextmanager
+    async def scoped(workspace_id):
+        yield db
+
+    monkeypatch.setattr(whatsapp, "workspace_scoped_session", scoped)
+    await whatsapp.update_delivery(uuid4(), uuid4(), "SMdifferent", "delivered")
+    assert task.payload["delivery_status"] == "submitted"
+    assert db.scalar.await_count == 1

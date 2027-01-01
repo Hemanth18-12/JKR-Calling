@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -68,7 +68,7 @@ def test_template_sees_workspace_local_date_and_time(monkeypatch, appointment, w
     assert msg["content_sid"] == _SID
     assert msg["content_variables"] == {
         "1": "Example Practice", "2": "04-01-2027", "3": "02:00 AM IST",
-        "4": "Clinic Reception", "5": str(appointment.id), "6": "Customer",
+        "4": "—", "5": str(appointment.id), "6": "Customer",
         "7": "Reply to this message to reschedule.",
     }
     assert "04-01-2027" in msg["body"] and "02:00 AM IST" in msg["body"]
@@ -309,3 +309,81 @@ def test_changes_never_reuse_booking_template(action, appointment, workspace, tw
     telugu = notifications.build_appointment_confirmation(appointment, workspace, action=action, language="te-IN")
     assert telugu["template_language"] == "te" and telugu["content_sid"] == _SID
     assert not twilio.called
+
+
+@pytest.mark.parametrize("lang,word", [("en", "Hello"), ("hi", "नमस्ते"), ("te", "నమస్కారం")])
+def test_approved_site_only(monkeypatch, appointment, workspace, lang, word):
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", notifications.SANDBOX)
+    appointment.notes = "private medical notes"
+    link = "https://maps.app.goo.gl/example"
+    east = {"name": "East", "address": "Example Road", "maps_url": link}
+    west = {"name": "West", "address": "Other Road"}
+    state = {"business_profile": {"branches": [west, east]}}
+    assert not notifications.appointment_site(state, None)
+    state["selected_branch"] = "East"
+    assert not notifications.appointment_site(state, "West")
+    site = notifications.appointment_site(state, None)
+    result = notifications.build_appointment_confirmation(
+        appointment, workspace, site=site, customer_name="Example", language=lang,
+    )
+    assert word in result["body"] and "02:00 AM IST" in result["body"]
+    assert "Other Road" not in result["body"] and "private" not in result["body"]
+    assert result["content_variables"]["4"] == f"East · Example Road · {link}"
+    assert result["body"].count(link) == 1
+    for url in ("", "https://maps.google.com.evil.test/maps/a", "https://user@google.com/maps/a"):
+        east["maps_url"] = url
+        assert not notifications.appointment_site(state, None).get("maps_url")
+    appointment.location = "https://evil.test"
+    msg = notifications.build_appointment_confirmation(appointment, workspace, language=lang)
+    assert "https" not in msg["body"] and "Google Maps" not in msg["body"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("age,action,expected", [
+    (-1, "booked", None), (1, "booked", "Body"), (24, "booked", "ContentSid"),
+    (48, "cancelled", None), (73, "booked", None),
+])
+async def test_sandbox_window(twilio, monkeypatch, age, action, expected):
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "whatsapp:" + notifications.SANDBOX)
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+919876543210")
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", (datetime.now(UTC) - timedelta(hours=age)).isoformat())
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_REMINDER_CONTENT_SID", _SID)
+    twilio.return_value = _response(201, sid="SMmock", status="queued")
+    args = dict(channel="whatsapp", body="Test", require_template=True, appointment_action=action,
+                content_variables={i: i for i in "1234567"})
+    assert (await tools_engine._dispatch_twilio_message(to_e164="+15005550006", **args))[0] == "failed"
+    twilio.assert_not_awaited()
+    result = await tools_engine._dispatch_twilio_message(to_e164="+919876543210", **args)
+    if expected is None:
+        assert result[0] == "failed"
+        twilio.assert_not_awaited()
+    else:
+        data = twilio.await_args.kwargs["data"]
+        assert result[0] == "submitted" and expected in data
+        if expected == "ContentSid":
+            assert json.loads(data["ContentVariables"]) == {"1": "2", "2": "3"}
+            assert "Body" not in data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender,sid,recipient", [
+    ("", _SID, "+919876543210"), ("bad", _SID, "+919876543210"),
+    ("+15005550006", "HXwrong", "+919876543210"), ("+15005550006", _SID, ""),
+])
+async def test_bad_configuration_no_request(twilio, monkeypatch, sender, sid, recipient):
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", sender)
+    status, _, _ = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", body="Test", to_e164=recipient, content_sid=sid, require_template=True,
+    )
+    assert status == "failed"
+    twilio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_production_rejects_wrong_appointment_variable_count(twilio):
+    status, _, error = await tools_engine._dispatch_twilio_message(
+        channel="whatsapp", to_e164="+919876543210", body="Test", content_sid=_SID,
+        content_variables={"1": "Old four-variable template"}, require_template=True, appointment_action="booked",
+    )
+    assert status == "failed" and "variables" in error
+    twilio.assert_not_awaited()

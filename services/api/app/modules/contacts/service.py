@@ -81,6 +81,20 @@ async def record_consent(
     db.add(event)
     contact.consent_status = "granted"
     await db.flush()
+    if source == "whatsapp_opt_in":
+        from jkr_db.appointment_notifications import APPOINTMENT_PURPOSES
+        from jkr_db.models.tools import FollowUpTask
+
+        if purpose in APPOINTMENT_PURPOSES and (expires_at is None or expires_at > datetime.now(expires_at.tzinfo)):
+            held = await db.scalars(select(FollowUpTask).where(
+                FollowUpTask.workspace_id == workspace_id, FollowUpTask.contact_id == contact.id,
+                FollowUpTask.channel == "whatsapp", FollowUpTask.status == "failed",
+                FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+                FollowUpTask.payload["delivery_status"].as_string() == "awaiting_consent",
+            ).with_for_update())
+            for task in held:
+                task.status = "pending"
+                task.payload = {**task.payload, "delivery_status": "queued", "error": None}
     return event
 
 

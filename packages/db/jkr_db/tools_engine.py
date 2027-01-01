@@ -160,6 +160,9 @@ async def execute_tool(
         idempotency_key = f"appointment-confirmation:{workspace_id}:{appointment.id}"
         tool_input = dict(tool_input)
         tool_input.pop("verified_action", None)
+        tool_input.pop("verified_site", None)
+        tool_input.pop("call_business", None)
+        tool_input.pop("call_language", None)
         if notification := tool_input.get("notification_id"):
             from jkr_db.appointment_notifications import utc_slot
             task = await db.scalar(select(FollowUpTask).where(
@@ -171,10 +174,12 @@ async def execute_tool(
                     or task.payload.get("slot") != utc_slot(appointment.scheduled_for).isoformat()):
                 raise ToolInputError("Stale appointment notification")
             action = task.payload["outcome_category"].removeprefix("appointment_")
-            if action not in {"reminder", "cancelled", "rescheduled"}:
+            if action not in {"booked", "reminder", "cancelled", "rescheduled"}:
                 raise ToolInputError("Invalid notification action")
             tool_input["verified_action"] = action
-            idempotency_key = f"appointment-{action}:{workspace_id}:{task.id}"
+            tool_input["verified_site"] = task.payload.get("site") or {}
+            if action != "booked":
+                idempotency_key = f"appointment-{action}:{workspace_id}:{task.id}"
     existing = await db.execute(
         select(ToolExecution).where(ToolExecution.workspace_id == workspace_id, ToolExecution.idempotency_key == idempotency_key)
     )
@@ -265,6 +270,9 @@ async def _dispatch(
             ))).scalar_one_or_none()
             if session is None or session.contact_id != contact_id:
                 raise ToolInputError("Message contact must match the current workspace call")
+            if tool_input.get("appointment_id"):
+                tool_input = {**tool_input, "call_business": (session.state or {}).get("business_identity"),
+                              "call_language": session.language}
             if tool_input.get("map_task"):
                 if session.is_mock:
                     raise ToolInputError("Cannot send a real location from a simulation")
@@ -430,7 +438,9 @@ async def _run_book_appointment(
     whatsapp_info = None
     if not mock_call:
         from jkr_db.appointment_notifications import queue_appointment_confirmation
-        whatsapp_info = await queue_appointment_confirmation(db, appointment=appointment)
+        whatsapp_info = await queue_appointment_confirmation(
+            db, appointment=appointment, call_state=getattr(call, "state", None) if call_session_id else None,
+        )
 
     res = {
         "appointment_id": str(appointment.id),
@@ -509,13 +519,14 @@ async def _run_create_human_callback(db: AsyncSession, *, workspace_id: uuid.UUI
 async def _dispatch_twilio_message(
     *, channel: str, to_e164: str, body: str, media_url: str | None = None,
     content_sid: str | None = None, content_variables: dict | None = None,
+    appointment_action: str | None = None,
     require_template: bool = False, simulate: bool = False, callback_url: str | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Submit to Twilio; queued/accepted is not evidence of delivery."""
     account_sid = os.getenv("TWILIO_ACCOUNT_SID", "")
     auth_token = os.getenv("TWILIO_AUTH_TOKEN", "")
     from_number = os.getenv("TWILIO_FROM_NUMBER", "")
-    whatsapp_from = os.getenv("TWILIO_WHATSAPP_FROM", "")
+    whatsapp_from = os.getenv("TWILIO_WHATSAPP_FROM", "").strip()
 
     if simulate:
         return ("mock_sent", f"mock-{uuid.uuid4()}", None)
@@ -523,6 +534,8 @@ async def _dispatch_twilio_message(
         return ("failed", None, "Twilio credentials are not configured")
 
     from jkr_db.phone import InvalidPhoneNumberError, normalize_e164
+    if not to_e164:
+        return ("failed", None, "Missing recipient")
     try:
         clean_to = normalize_e164(to_e164)
     except InvalidPhoneNumberError:
@@ -532,8 +545,35 @@ async def _dispatch_twilio_message(
     if channel == "whatsapp":
         if not whatsapp_from:
             return ("failed", None, "TWILIO_WHATSAPP_FROM is not configured")
-        from_param = whatsapp_from if whatsapp_from.startswith("whatsapp:") else f"whatsapp:{whatsapp_from}"
+        from jkr_db.appointment_notifications import SANDBOX, sandbox_age
+
+        sender = whatsapp_from.removeprefix("whatsapp:")
+        try:
+            if normalize_e164(sender) != sender:
+                raise InvalidPhoneNumberError
+        except InvalidPhoneNumberError:
+            return ("failed", None, "Invalid TWILIO_WHATSAPP_FROM")
+        from_param = f"whatsapp:{sender}"
         to_param = f"whatsapp:{clean_to}"
+        if appointment_action:
+            if not content_variables or set(content_variables) != set("1234567") or not all(
+                isinstance(v, str) and v.strip() and not re.search(r"[\r\n\t]", v) for v in content_variables.values()
+            ):
+                return ("failed", None, "Invalid appointment template variables")
+        if sender == SANDBOX:
+            age = sandbox_age(clean_to, datetime.now(UTC))
+            if age is None:
+                return ("failed", None, "Sandbox recipient or join time missing, invalid or expired")
+            if age < timedelta(hours=24):
+                content_sid = None
+                require_template = False
+                media_url = None
+            elif appointment_action in {"booked", "reminder"} and content_variables:
+                content_sid = os.getenv("TWILIO_WHATSAPP_SANDBOX_REMINDER_CONTENT_SID", "").strip()
+                content_variables = {"1": content_variables["2"], "2": content_variables["3"]}
+                require_template = True
+            else:
+                return ("failed", None, "No supported Sandbox template for this message outside the session")
         if require_template and not content_sid:
             return ("failed", None, "Configure an approved WhatsApp appointment template Content SID")
         if content_sid and not re.fullmatch(r"HX[0-9a-fA-F]{32}", content_sid):
@@ -613,7 +653,8 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
     body = tool_input.get("body", "")
     appointment_id = tool_input.get("appointment_id") if channel == "whatsapp" else None
     if channel == "whatsapp":
-        purposes = ("appointment_reminder", "transactional", "service") if appointment_id else ("marketing",)
+        from jkr_db.appointment_notifications import APPOINTMENT_PURPOSES
+        purposes = APPOINTMENT_PURPOSES if appointment_id else ("marketing",)
         if tool_input.get("map_task"):
             purposes = ("service",)
         consent = await db.execute(select(ConsentEvent.id).where(
@@ -638,8 +679,9 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         try:
             workspace = await get_appointment_workspace(db, workspace_id)
             confirmation = build_appointment_confirmation(
-                appointment, workspace, language=contact.preferred_language, customer_name=contact.full_name,
-                action=tool_input.get("verified_action", "booked"),
+                appointment, workspace, language=contact.preferred_language or tool_input.get("call_language"),
+                customer_name=contact.full_name, business_name=tool_input.get("call_business"),
+                action=tool_input.get("verified_action", "booked"), site=tool_input.get("verified_site"),
             )
         except (ValueError, KeyError) as exc:
             raise ToolInputError("Confirmed appointment and valid workspace timezone required") from exc
@@ -656,12 +698,15 @@ async def _run_send_message(db: AsyncSession, *, channel: str, workspace_id: uui
         content_variables = {str(i): " ".join(site[key].split()) for i, key in enumerate(("name", "address", "maps_url"), 1)}
         body = " · ".join(content_variables.values())
     templated = bool(appointment_id or tool_input.get("map_task"))
+    if templated and not tool_input.get("simulate") and os.getenv("WHATSAPP_PROVIDER", "twilio").strip().lower() != "twilio":
+        return {"status": "failed", "error": "Appointment messaging requires the Twilio provider"}
     if templated and not tool_input.get("simulate") and not tool_input.get("callback_url"):
         return {"status": "failed", "error": "Appointment confirmation requires a delivery callback"}
     msg_status, provider_msg_id, error_detail = await _dispatch_twilio_message(
         channel=channel, to_e164=contact.phone_e164, body=body,
         media_url=tool_input.get("media_url"),
         content_sid=content_sid, content_variables=content_variables,
+        appointment_action=tool_input.get("verified_action", "booked") if appointment_id else None,
         require_template=templated, simulate=tool_input.get("simulate") is True,
         callback_url=tool_input.get("callback_url") if templated else None,
     )

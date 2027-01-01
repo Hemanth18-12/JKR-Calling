@@ -17,7 +17,7 @@ import json
 import os
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -93,7 +93,10 @@ def _template_status(env_name: str) -> dict[str, Any]:
 def _whatsapp_config(settings: Settings) -> dict[str, Any]:
     wa_from = (settings.twilio_whatsapp_from or "").strip()
     clean_from = wa_from.removeprefix("whatsapp:").strip()
-    is_sandbox = clean_from == "+14155238886"
+    from jkr_db.appointment_notifications import SANDBOX, sandbox_age
+    from jkr_db.phone import normalize_e164
+
+    is_sandbox = clean_from == SANDBOX
     appt_templates = {
         "en": _template_status("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN"),
         "te": _template_status("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE"),
@@ -108,11 +111,26 @@ def _whatsapp_config(settings: Settings) -> dict[str, Any]:
     blockers: list[str] = []
     if not settings.appointment_whatsapp_enabled:
         blockers.append("APPOINTMENT_WHATSAPP_ENABLED is false")
-    if settings.whatsapp_provider == "twilio":
-        if not wa_from:
-            blockers.append("TWILIO_WHATSAPP_FROM is empty")
-        if not any(t["valid_hx_format"] for t in appt_templates.values()):
-            blockers.append("No valid TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_{EN,TE,HI} configured")
+    if settings.whatsapp_provider != "twilio":
+        blockers.append("Appointment messaging requires WHATSAPP_PROVIDER=twilio")
+    if not settings.twilio_account_sid or not settings.twilio_auth_token:
+        blockers.append("Missing Twilio credentials")
+    try:
+        if normalize_e164(clean_from) != clean_from:
+            raise ValueError
+    except ValueError:
+        blockers.append("TWILIO_WHATSAPP_FROM must be an E.164 WhatsApp sender")
+    if is_sandbox:
+        recipient = _env_var("TWILIO_WHATSAPP_SANDBOX_RECIPIENT")
+        age = sandbox_age(recipient, datetime.now(UTC))
+        if age is None:
+            blockers.append("Missing or expired Sandbox enrollment")
+        elif age >= timedelta(hours=24) and not _template_status(
+            "TWILIO_WHATSAPP_SANDBOX_REMINDER_CONTENT_SID"
+        )["valid_hx_format"]:
+            blockers.append("Sandbox session closed and no pre-approved reminder configured")
+    elif not any(t["valid_hx_format"] for t in appt_templates.values()):
+        blockers.append("No valid TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_{EN,TE,HI} configured")
     if callback_info.get("scheme") != "https":
         blockers.append("PUBLIC_WEBHOOK_BASE_URL must be HTTPS for signed status callbacks")
     return {

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -22,8 +24,62 @@ def _single_line(value: str) -> str:
     return " ".join(value.split())
 
 
+APPOINTMENT_PURPOSES = ("appointment_reminder", "transactional", "service")
+SANDBOX = "+14155238886"
+
+
+def sandbox_age(recipient: str, now: datetime) -> timedelta | None:
+    """Operator attests a single successful Sandbox join. Never infer it from a call."""
+    if not recipient or recipient != os.getenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "").strip():
+        return None
+    try:
+        joined = datetime.fromisoformat(os.getenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", "").strip())
+    except ValueError:
+        return None
+    if joined.tzinfo is None:
+        return None
+    age = now - joined
+    return age if timedelta(0) <= age < timedelta(days=3) else None
+
+
+def appointment_site(state: dict, location: str | None) -> dict:
+    """Only the call's published branch directory may supply an address or pin."""
+    profile = state.get("business_profile") or {}
+    branches = profile.get("branches") if isinstance(profile, dict) else None
+    if not isinstance(branches, list) or not branches:
+        return {}
+    selected = state.get("selected_branch")
+    if not selected and not location and len(branches) != 1:
+        return {}
+    matches = [b for b in branches if isinstance(b, dict)
+               and (not selected or b.get("name") == selected)
+               and (not location or location in (b.get("name"), b.get("address")))]
+    if len(matches) != 1:
+        return {}
+    branch = matches[0]
+    name, address, link = (branch.get(k, "") for k in ("name", "address", "maps_url"))
+    if not all(isinstance(t, str) and t.strip() and not re.search(r"https?://|www\.", t, re.I)
+               for t in (name, address)):
+        return {}
+    site = {"name": _single_line(name), "address": _single_line(address)}
+    if not isinstance(link, str) or not link or len(link) > 500 or re.search(r"[\s\\\x00-\x1f]", link):
+        return site
+    try:
+        url = urlsplit(link)
+    except ValueError:
+        return site
+    if url.scheme == "https" and (
+        (url.netloc == "maps.app.goo.gl" and re.fullmatch(r"/[A-Za-z0-9_-]+/?", url.path))
+        or (url.netloc in {"www.google.com", "google.com"} and url.path.startswith("/maps/") and len(url.path) > 6)
+        or (url.netloc == "maps.google.com" and url.path in ("", "/", "/maps") and url.query)
+    ):
+        site["maps_url"] = link
+    return site
+
+
 def build_appointment_confirmation(
     appointment: Appointment, workspace: Workspace, *, action: str = "booked", language: str | None = None, customer_name: str | None = None,
+    site: dict | None = None, business_name: str | None = None,
 ) -> dict:
     allowed = {"booked": {"scheduled", "confirmed"}, "rescheduled": {"rescheduled"},
                "cancelled": {"cancelled"}, "reminder": {"scheduled", "confirmed", "rescheduled"}}
@@ -41,24 +97,32 @@ def build_appointment_confirmation(
     if action != "booked":
         prefix += "_" + action.upper()
     sid = os.getenv(f"{prefix}_CONTENT_SID_{template_language.upper()}", "").strip()
-    if not sid:
+    sandbox = os.getenv("TWILIO_WHATSAPP_FROM", "").strip().removeprefix("whatsapp:") == SANDBOX
+    if sandbox:
+        sid = ""
+    elif not sid:
         template_language = "en"
         sid = (os.getenv(f"{prefix}_CONTENT_SID_EN") or
                os.getenv(f"{prefix}_CONTENT_SID") or "").strip()
-    name = _single_line(workspace.name)
+    name = _single_line(business_name or workspace.name)
     date = local_time.strftime("%d-%m-%Y")
     time = local_time.strftime("%I:%M %p %Z")
-    location = _single_line(appointment.location or {
-        "en": "Please confirm with our team",
-        "te": "దయచేసి మా బృందంతో నిర్ధారించుకోండి",
-        "hi": "कृपया हमारी टीम से पुष्टि करें",
-    }[template_language])
-    body = {
-        "te": f"{name} నుండి మీ అపాయింట్‌మెంట్ నిర్ధారించబడింది. తేదీ: {date}. సమయం: {time}. స్థలం: {location}. ధన్యవాదాలు.",
-        "hi": f"{name} की ओर से आपकी अपॉइंटमेंट की पुष्टि हो गई है। तारीख: {date}। समय: {time}। स्थान: {location}। धन्यवाद।",
-        "en": f"Your appointment with {name} is confirmed. Date: {date}. Time: {time}. Location: {location}. Thank you.",
-    }[template_language]
+    site = site or {}
+    address = " · ".join(filter(None, (site.get("name"), site.get("address"))))
+    link = site.get("maps_url", "")
+    location = " · ".join(filter(None, (address, link))) or "—"
     customer = _single_line(customer_name or {"en": "Customer", "te": "కస్టమర్", "hi": "ग्राहक"}[template_language])
+    title, hello, confirmed, day, hour, place, thanks = {
+        "en": ("Appointment Confirmed", "Hello", f"Your appointment at {name} is confirmed.", "Date", "Time", "Address", "Thank you for choosing us!"),
+        "te": ("అపాయింట్‌మెంట్ ఖరారైంది", "నమస్కారం", f"{name}లో మీ అపాయింట్‌మెంట్ ఖరారైంది.", "తేదీ", "సమయం", "చిరునామా", "ధన్యవాదాలు!"),
+        "hi": ("अपॉइंटमेंट की पुष्टि", "नमस्ते", f"{name} में आपकी अपॉइंटमेंट पक्की हो गई है।", "तारीख", "समय", "पता", "धन्यवाद!"),
+    }[template_language]
+    lines = [title, "", f"{hello} {customer}!", confirmed, f"{day}: {date}", f"{hour}: {time}"]
+    if address:
+        lines.append(f"{place}: {address}")
+    if link:
+        lines.append(f"Google Maps: {link}")
+    body = "\n".join([*lines, "", thanks])
     reference = str(appointment.id)
     instructions = {
         "en": "Reply to this message to reschedule.",
@@ -74,7 +138,7 @@ def build_appointment_confirmation(
         body = f"{name} — {label}. {date}, {time}. {location}."
         instructions = label
     return {
-        "body": f"{customer}, {body} {reference}. {instructions}",
+        "body": body,
         "content_sid": sid,
         "content_variables": {"1": name, "2": date, "3": time, "4": location, "5": reference, "6": customer, "7": instructions},
         "template_language": template_language,
@@ -127,20 +191,32 @@ async def send_appointment_confirmation(
     )
 
 
-async def queue_appointment_confirmation(db: AsyncSession, *, appointment: Appointment) -> dict:
+async def queue_appointment_confirmation(db: AsyncSession, *, appointment: Appointment, call_state: dict | None = None) -> dict:
     """Commit the notification intent with its booking. Only the worker sends."""
-    return await queue_change(db, appointment=appointment, action="booked")
+    return await queue_change(db, appointment=appointment, action="booked", site=appointment_site(call_state or {}, appointment.location))
 
 
-async def queue_change(db: AsyncSession, *, appointment: Appointment, action: str) -> dict:
+async def queue_change(db: AsyncSession, *, appointment: Appointment, action: str, site: dict | None = None) -> dict:
     workspace = await get_appointment_workspace(db, appointment.workspace_id)
     scheduled = utc_slot(appointment.scheduled_for)
+    if action == "rescheduled" and appointment.call_session_id:
+        original = await db.scalar(select(FollowUpTask).where(
+            FollowUpTask.workspace_id == appointment.workspace_id,
+            FollowUpTask.contact_id == appointment.contact_id,
+            FollowUpTask.call_session_id == appointment.call_session_id,
+            FollowUpTask.channel == "whatsapp",
+            FollowUpTask.payload["appointment_id"].as_string() == str(appointment.id),
+            FollowUpTask.payload["outcome_category"].as_string() == "appointment_booked",
+        ).limit(1))
+        prior = original.payload.get("site") if original else None
+        if prior and (not appointment.location or appointment.location in (prior["name"], prior["address"])):
+            site = prior
     if action != "booked":
         # The worker takes task locks first. Skip claims already in flight.
         pending = await db.scalars(select(FollowUpTask).where(
             FollowUpTask.workspace_id == appointment.workspace_id, FollowUpTask.channel == "whatsapp",
             FollowUpTask.payload["appointment_id"].as_string() == str(appointment.id),
-            FollowUpTask.payload["delivery_status"].as_string() == "queued",
+            FollowUpTask.payload["delivery_status"].as_string().in_(["queued", "awaiting_consent"]),
         ).with_for_update(skip_locked=True))
         for previous in pending:
             previous.status = "completed"
@@ -149,7 +225,7 @@ async def queue_change(db: AsyncSession, *, appointment: Appointment, action: st
         workspace_id=appointment.workspace_id, contact_id=appointment.contact_id,
         call_session_id=appointment.call_session_id, channel="whatsapp", status="pending",
         payload={"outcome_category": "appointment_" + action, "appointment_id": str(appointment.id),
-                 "slot": scheduled.isoformat(),
+                 "slot": scheduled.isoformat(), "site": site or {},
                  "delivery_status": "queued", **({} if action == "cancelled" else appointment_calendar_links(appointment, workspace))},
     )
     db.add(task)

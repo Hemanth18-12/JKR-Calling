@@ -648,3 +648,70 @@ async def test_live_interest_to_exact_booking_receipt(enabled):
             assert "appointment is confirmed" in runtime["recent_turns"][-3]["text"].lower()
     finally:
         await _cleanup(ws)
+
+
+@pytest.mark.asyncio
+async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_once(monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+    from app.config import Settings
+    from app.modules.contacts.service import record_consent
+    from app.modules.operations import whatsapp
+    from jkr_db.models.agents import ToolDefinition
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.tools import FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+    from jkr_db.tools_engine import execute_tool
+
+    seeded = await _seed_workspace_agent_and_call()
+    ws = seeded["workspace_id"]
+    send = AsyncMock(return_value=("submitted", "SMlocal", None))
+    monkeypatch.setattr("jkr_db.tools_engine._dispatch_twilio_message", send)
+    monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", "HX" + "2" * 32)
+    monkeypatch.setenv("DEFER_CALL_CALENDAR_SYNC", "true")
+    settings = Settings(_env_file=None, public_webhook_base_url="https://example.invalid")
+    site = {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"}
+    try:
+        async with workspace_scoped_session(ws) as db:
+            call = await db.get(CallSession, seeded["call_session"].id)
+            call.state = {"business_identity": "Example Clinic", "selected_branch": "East", "business_profile": {"branches": [
+                site, {"name": "West", "address": "Other Road"},
+            ]}}
+            db.add(ToolDefinition(workspace_id=ws, name="send_whatsapp", description="WhatsApp",
+                                  required_permission="contacts:edit", is_enabled=True))
+            await db.flush()
+            slot = (datetime.now(UTC) + timedelta(days=3)).replace(hour=6, minute=0, second=0, microsecond=0)
+            result = await execute_tool(
+                db, workspace_id=ws, tool_name="book_appointment", call_session_id=call.id,
+                contact_id=call.contact_id, tool_input={"scheduled_for": slot.isoformat()},
+                idempotency_key="test-booking",
+            )
+            assert result.status == "succeeded", result.error
+            call.state = {**call.state, "selected_branch": "West"}
+            send.assert_not_awaited()
+        monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
+        monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", (datetime.now(UTC) - timedelta(minutes=2)).isoformat())
+        monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+15005550006")
+        assert await whatsapp.claim(ws) is None
+        monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+919876500000")
+        task_id = await whatsapp.claim(ws)
+        assert task_id
+        await whatsapp.submit(settings, ws, task_id)
+        send.assert_not_awaited()
+        async with workspace_scoped_session(ws) as db:
+            task = await db.get(FollowUpTask, task_id)
+            assert task.payload["delivery_status"] == "awaiting_consent"
+            await record_consent(db, workspace_id=ws, contact_id=task.contact_id, source="whatsapp_opt_in",
+                                 purpose="service", campaign_category=None, evidence_url=None, expires_at=None)
+        assert await whatsapp.claim(ws) == task_id
+        await whatsapp.submit(settings, uuid.uuid4(), task_id)
+        send.assert_not_awaited()
+        for _ in range(2):
+            await whatsapp.submit(settings, ws, task_id)
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["content_variables"]["4"].endswith(site["maps_url"])
+        assert send.await_args.kwargs["content_variables"]["1"] == "Example Clinic"
+        assert "West" not in send.await_args.kwargs["body"]
+        assert await whatsapp.claim(ws) is None
+    finally:
+        await _cleanup(ws)

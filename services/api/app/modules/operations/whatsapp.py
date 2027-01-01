@@ -1,6 +1,7 @@
 """Process committed appointment notifications under tenant RLS."""
 import asyncio
 import logging
+import os
 import uuid
 from datetime import UTC, datetime
 
@@ -8,8 +9,12 @@ from sqlalchemy import or_, select
 from jkr_db.tools_engine import ToolNotDefinedError, ToolNotEnabledError, ToolInputError
 
 from app.config import Settings
-from jkr_db.appointment_notifications import send_appointment_confirmation, utc_slot
+from jkr_db.appointment_notifications import (
+    APPOINTMENT_PURPOSES, SANDBOX, sandbox_age, send_appointment_confirmation, utc_slot,
+)
 from jkr_db.models.calls import CallSession
+from jkr_db.models.agents import ToolDefinition
+from jkr_db.models.contacts import ConsentEvent, Contact
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask, Message
 from jkr_db.session import get_session, workspace_scoped_session
@@ -54,8 +59,23 @@ async def queue_map(db, call: CallSession, branch: str) -> None:
 async def claim(workspace_id: uuid.UUID) -> uuid.UUID | None:
     # Persist the claim before external I/O. An interrupted send requires
     # reconciliation, since the provider may already have accepted it.
+    scope = []
+    if os.getenv("TWILIO_WHATSAPP_FROM", "").strip().removeprefix("whatsapp:") == SANDBOX:
+        recipient = os.getenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "").strip()
+        now = datetime.now(UTC)
+        age = sandbox_age(recipient, now)
+        if age is None:
+            return None
+        # A Sandbox test must leave other contacts and pre-join jobs untouched.
+        scope = [
+            FollowUpTask.created_at >= now - age,
+            FollowUpTask.contact_id.in_(select(Contact.id).where(
+                Contact.workspace_id == workspace_id, Contact.phone_e164 == recipient,
+            )),
+        ]
     async with workspace_scoped_session(workspace_id) as db:
         task = await db.scalar(select(FollowUpTask).where(
+            *scope,
             FollowUpTask.workspace_id == workspace_id,
             FollowUpTask.channel == "whatsapp",
             FollowUpTask.status == "pending",
@@ -98,6 +118,30 @@ async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID
                 task.status = "failed"
                 task.payload = {**task.payload, "delivery_status": "failed", "error": "No active appointment"}
                 return
+            # Hold before consuming the booking idempotency key. The tool also
+            # checks fresh consent and suppression at submission time.
+            if action == "booked":
+                now = datetime.now(UTC)
+                contact = await db.scalar(select(Contact).where(
+                    Contact.workspace_id == workspace_id, Contact.id == task.contact_id,
+                ).with_for_update())
+                if not contact or not contact.phone_e164:
+                    task.status = "failed"
+                    task.payload = {**task.payload, "delivery_status": "failed", "error": "Missing recipient"}
+                    return
+                opted_in = await db.scalar(select(ConsentEvent.id).where(
+                    ConsentEvent.workspace_id == workspace_id, ConsentEvent.contact_id == task.contact_id,
+                    ConsentEvent.source == "whatsapp_opt_in", ConsentEvent.purpose.in_(APPOINTMENT_PURPOSES),
+                    ConsentEvent.granted_at <= now, ConsentEvent.revoked_at.is_(None),
+                    or_(ConsentEvent.expires_at.is_(None), ConsentEvent.expires_at > now),
+                ).limit(1))
+                if not opted_in and await db.scalar(select(ToolDefinition.is_enabled).where(
+                    ToolDefinition.workspace_id == workspace_id, ToolDefinition.name == "send_whatsapp",
+                )):
+                    task.status = "failed"
+                    task.payload = {**task.payload, "delivery_status": "awaiting_consent",
+                                    "error": "Record an explicit WhatsApp appointment opt-in in Contacts"}
+                    return
         agent = None
         if task.call_session_id:
             call = await db.scalar(select(CallSession).where(
@@ -122,7 +166,7 @@ async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID
             else:
                 execution = await send_appointment_confirmation(
                     db, appointment=appointment, agent_version_id=agent, callback_url=url,
-                    **({"task_id": task.id} if action != "booked" else {}),
+                    task_id=task.id,
                 )
             output = execution.output or {}
             delivery = output.get("status", "failed")
@@ -143,6 +187,9 @@ async def submit(settings: Settings, workspace_id: uuid.UUID, task_id: uuid.UUID
 
 
 async def run(settings: Settings) -> None:
+    if settings.whatsapp_provider != "twilio":
+        logger.warning("Appointment worker requires WHATSAPP_PROVIDER=twilio")
+        return
     while True:
         try:
             async with get_session() as db:
@@ -165,9 +212,13 @@ async def update_delivery(workspace_id: uuid.UUID, task_id: uuid.UUID, sid: str,
     async with workspace_scoped_session(workspace_id) as db:
         task = await db.scalar(select(FollowUpTask).where(
             FollowUpTask.workspace_id == workspace_id, FollowUpTask.id == task_id,
-            FollowUpTask.channel == "whatsapp", FollowUpTask.payload["provider_message_id"].as_string() == sid,
+            # Lock before checking SID. A fast webhook can arrive while submit
+            # still holds this row with the new provider ID uncommitted.
+            FollowUpTask.channel == "whatsapp",
         ).with_for_update())
-        if not task or task.payload.get("delivery_status") in {"delivered", "failed"}:
+        if not task or task.payload.get("provider_message_id") != sid:
+            return
+        if task.payload.get("delivery_status") in {"delivered", "failed"}:
             return
         if mapped == "submitted" and task.payload.get("delivery_status") == "sent":
             return

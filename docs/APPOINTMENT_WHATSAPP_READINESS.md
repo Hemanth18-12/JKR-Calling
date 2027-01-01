@@ -1,91 +1,38 @@
-# Appointment and WhatsApp confirmation
+# Appointment confirmations on WhatsApp
 
-JKR records the booking first. A call-linked appointment confirmation is handled
-by post-call intelligence after the voice interaction, not synchronously while
-the caller is waiting. A manual appointment creates a follow-up record itself.
-Both paths require the same enabled WhatsApp tool, workspace/contact ownership,
-and recorded WhatsApp opt-in with an appropriate, unexpired consent purpose.
-Creating a contact or accepting a phone call does not silently grant opt-in.
+A successful booking saves one notification task in the same transaction. The API worker can only claim committed work. The voice conversation never waits for Twilio. No database migration is required.
 
-## Render configuration
+## Before enabling delivery
 
-Set these on the API service (and intelligence worker, if one is deployed).
+- Enable the workspace send_whatsapp tool and allow it on the booking agent. Keep simulation enabled for offline tests.
+- Obtain explicit permission to send transactional WhatsApp messages. An operator records it in Contacts through POST /api/v1/contacts/{contact_id}/consent with source `whatsapp_opt_in` and purpose `appointment_reminder`, `service` or `transactional`. Record real evidence and expiry where applicable. A phone call or Sandbox join alone does not grant consent. A blocked booking with delivery state `awaiting_consent` can resume when this opt-in is recorded. Suppression, expiry, current slot and ownership are checked again before submission.
+- Publish the correct public branch name, address and Google Maps share URL in the agent business profile. Verify the pin yourself. The app checks the URL and snapshots a unique branch at booking. Ambiguous or conflicting branches, unverified free-text locations and appointments without a published branch omit the link. A template uses a dash for absent location data. Appointment notes and medical reasons are never template variables.
+- Configure the API on Render. Keep existing TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN from the sender project. Use WHATSAPP_PROVIDER=twilio and PUBLIC_WEBHOOK_BASE_URL=https://jkr-api.onrender.com for this deployment. Preserve WHATSAPP_WEBHOOK_SECRET for the separate webhook integration. Twilio appointment status callbacks use the auth token and X-Twilio-Signature over the exact public URL and form.
+- Leave APPOINTMENT_WHATSAPP_ENABLED=false until review. Reconcile pending work before enabling. Setting it to true starts the asynchronous worker and may incur charges. Roll back by disabling the flag and reconciling sending or submitted tasks against Twilio before any retry.
 
-| Variable | Required value |
+## Sandbox in isolated staging
+
+1. Follow the [Twilio Sandbox instructions](https://www.twilio.com/docs/whatsapp/sandbox). Check that the authorized number is listed under Sandbox Participants. Use the exact join code for this account.
+2. Set TWILIO_WHATSAPP_FROM=whatsapp:+14155238886, TWILIO_WHATSAPP_SANDBOX_RECIPIENT to that single E.164 recipient without a prefix, and TWILIO_WHATSAPP_SANDBOX_JOINED_AT to the actual received timestamp in ISO 8601 with offset. Never advance it without a new successful join. Clear these settings immediately if the user leaves. Membership is operator-attested, not polled.
+3. The worker skips other recipients and pre-join jobs. Within 24 hours of the join it uses localized free-form text. After that, until the three-day enrollment expires, only booking/reminder jobs can use TWILIO_WHATSAPP_SANDBOX_REMINDER_CONTENT_SID. Copy the pre-approved appointment reminder HX identifier from Twilio if available. Its two variables are date and time. It cannot include a custom link. Leave unset to fail closed. Never submit a custom Sandbox template.
+4. Keep the worker off until a billable test is authorized. Use an isolated database and a single authorized future booking. Check one submission and its signed delivery update. A submitted or sent message has no delivery guarantee.
+
+## Registered production sender
+
+Follow [Twilio sender registration](https://www.twilio.com/docs/whatsapp/self-sign-up) for your own business or [ISV onboarding](https://www.twilio.com/docs/whatsapp/isv/register-senders) when registering customers. This worker has one configured sender per environment. Do not use it across unrelated businesses without appropriate registration and sender routing. Replace TWILIO_WHATSAPP_FROM with whatsapp:+ followed by the registered international number. Remove all Sandbox-only settings.
+
+Open Messaging → Content Template Builder → Create new → Text. Create one utility template per language. Supply non-sensitive sample values, submit for WhatsApp approval and check the approved language, sender account and variable order in Console. Set each approved Content SID (HX followed by 32 hex characters) on Render. Syntactic checks cannot establish remote approval. Follow [Twilio variable rules](https://www.twilio.com/docs/content/using-variables-with-content-api).
+
+| Render key | Suggested template text |
 | --- | --- |
-| `TWILIO_ACCOUNT_SID` | Your own Twilio Account SID |
-| `TWILIO_AUTH_TOKEN` | Your account's auth token (secret) |
-| `TWILIO_WHATSAPP_FROM` | Your approved WhatsApp sender in E.164 format, or your joined Twilio sandbox sender when testing |
-| `TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN` | Approved English Content SID beginning with HX |
-| `TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE` | Optional approved Telugu Content SID |
-| `TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_HI` | Optional approved Hindi Content SID |
-| `API_BASE_URL`, `SESSION_SECRET` | Existing API origin and signing secret for optional signed calendar links |
+| TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN | Your appointment at {{1}} is confirmed for {{2}} at {{3}}. Location and directions — {{4}}. Booking reference — {{5}}. Thank you, {{6}}. {{7}} Please keep this confirmation. |
+| TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_TE | {{1}}లో మీ అపాయింట్‌మెంట్ {{2}} తేదీన {{3}}కు ఖరారైంది. చిరునామా, దారి — {{4}}. బుకింగ్ నంబర్ — {{5}}. ధన్యవాదాలు {{6}} గారు. {{7}} ఈ సందేశాన్ని భద్రపరచుకోండి. |
+| TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_HI | {{1}} में आपकी अपॉइंटमेंट {{2}} को {{3}} पर पक्की हो गई है। पता और रास्ता — {{4}}। बुकिंग नंबर — {{5}}। धन्यवाद, {{6}}। {{7}} यह संदेश संभाल कर रखें। |
 
-The English Content SID can also be set as
-`TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID`. Without an approved template,
-a real appointment confirmation fails safely and stays visible as a failed
-follow-up; it is not silently marked delivered. If a localized SID is absent,
-JKR uses the configured English template.
+Use line breaks after the location variable to keep punctuation outside the link. The seven variables are business, date, workspace-local time with zone, branch/address/Maps link, reference, customer and instructions. Route replies to staff before inviting reschedule requests. The approved English template is the fallback for missing localized templates. For other actions replace APPOINTMENT_CONTENT with APPOINTMENT_RESCHEDULED_CONTENT, APPOINTMENT_CANCELLED_CONTENT or APPOINTMENT_REMINDER_CONTENT. Use matching action wording and an action label in field seven. Never reuse a confirmation template for cancellation.
 
-### Create the content template in Twilio
+Separate requested directions use TWILIO_WHATSAPP_LOCATION_CONTENT_SID_EN, TWILIO_WHATSAPP_LOCATION_CONTENT_SID_TE and TWILIO_WHATSAPP_LOCATION_CONTENT_SID_HI with three fields in order — branch name, address and Maps link. No separate location message is required for a booking.
 
-In the Content Template Builder, choose WhatsApp text content and submit it
-for WhatsApp approval (utility category, subject to Meta's review and rules).
-Use the four variables in order. The same placeholders are used in each language.
+## Delivery verification
 
-English:
-
-> Your appointment with {{1}} is confirmed. Date: {{2}}. Time: {{3}}. Location: {{4}}. Thank you.
-
-Telugu:
-
-> {{1}} నుండి మీ అపాయింట్‌మెంట్ నిర్ధారించబడింది. తేదీ: {{2}}. సమయం: {{3}}. స్థలం: {{4}}. ధన్యవాదాలు.
-
-Hindi:
-
-> {{1}} की ओर से आपकी अपॉइंटमेंट की पुष्टि हो गई है। तारीख: {{2}}। समय: {{3}}। स्थान: {{4}}। धन्यवाद।
-
-Variables: workspace/business name, appointment date, workspace-local time
-(including timezone), and known location. No fictitious clinic is inserted.
-The approved template must be used with the actual sender/account. A voice call
-is not evidence of a WhatsApp customer-service session. See [Twilio's
-template delivery documentation](https://www.twilio.com/docs/content/send-templates-created-with-the-content-template-builder)
-and [error 63016](https://www.twilio.com/docs/api/errors/63016).
-
-### Manual acceptance check (using only your own test phone)
-
-1. Redeploy the API, verify /health and /health/db.
-2. Enable the send WhatsApp tool in the workspace and the relevant agent.
-3. Record the test recipient's genuine WhatsApp opt-in in Contacts/Consent,
-   with purpose appointment reminder, transactional, or service. Revoked,
-   expired, or suppressed contacts must not receive a message.
-4. In a live test call, confirm an exact future appointment date and time.
-   Verify that the appointment row exists, the call ends, and one follow-up
-   appears. A cancelled or unpersisted appointment cannot produce a
-   confirmation. A test/simulated call does not send real provider messages or
-   sync external calendar, sheets, CRM or n8n events.
-5. Inspect the follow-up status and Twilio Message SID in the provider console.
-   Confirm only one message arrived with the correct time and location.
-6. Verify the calendar links in the follow-up payload. A signed .ics link is
-   generated when API_BASE_URL and SESSION_SECRET are configured.
-
-### Meaning of the statuses
-
-- `submitted`: Twilio accepted the request; the follow-up remains pending.
-  This is not delivery confirmation.
-- `sent`: Twilio reported sent, delivered or read in its initial API response.
-  The exact handset delivery/read status must still be checked in Twilio.
-- `mock_sent`: explicit local simulation, no provider traffic.
-- `failed`: blocked or unsuccessful, with a diagnostic in the follow-up.
-  Do not automatically send a text through a different channel.
-
-General non-appointment WhatsApp sends require a separately recorded marketing
-opt-in, and free-form text is still subject to the provider's session window.
-Additional approved templates are necessary for out-of-session lead marketing.
-This change does not implement asynchronous Twilio delivery-status callbacks or
-a durable transactional outbox; provider-accepted requests and database writes
-cannot be atomic across a crash. The call-row lock, stable appointment tool key,
-and existing task check prevent ordinary concurrent/repeated post-call
-processing from submitting duplicates. Verify an uncertain provider outcome
-before manual retrying. No live recipient or provider was contacted by these
-automated tests.
+Check the signed POST to /api/v1/appointments/whatsapp/status/{workspace_id}/{task_id}. Match the stored provider message ID, workspace and task. A failed booking must produce no message. Confirm stale jobs are superseded on changes. Only explicit HTTP 429 rejections are retried, at most twice. Investigate timeouts and interrupted sends before manual intervention.
