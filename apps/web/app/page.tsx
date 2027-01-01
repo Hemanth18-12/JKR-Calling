@@ -37,7 +37,7 @@ export default function LandingPage() {
               <span className="h-px w-8 bg-current" /> AI phone agents for India
             </p>
             <h1 className="mt-6 font-display text-[clamp(2.5rem,6vw,5.25rem)] font-semibold leading-[1.04] tracking-[-.045em]">
-              Every call, <br />in their<br /><span className="text-primary">language.</span>
+              Every call, <br />in their <br /><span className="text-primary">language.</span>
             </h1>
             <p className="mt-6 max-w-md text-base leading-7 text-muted-foreground">
               Your AI receptionist answers questions and books appointments in Telugu, Hindi and English. Teach it your services, prices and opening hours.

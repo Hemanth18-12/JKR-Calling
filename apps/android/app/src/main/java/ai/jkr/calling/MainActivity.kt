@@ -5,6 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -65,10 +67,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(model.starting, model.page) {
                 if (!model.starting && model.page != Page.Login && showTour) finishTour()
             }
-            if (showTour && !model.starting && model.page == Page.Login) {
-                PremiumTheme(forceNight = true) { WelcomeTour(::finishTour) }
-            } else {
-                PremiumTheme { App(model) }
+            val entry = model.page == Page.Login || model.page == Page.Setup
+            val dark = entry || isSystemInDarkTheme()
+            SideEffect {
+                val bars = WindowCompat.getInsetsController(window, window.decorView)
+                bars.isAppearanceLightStatusBars = !dark
+                bars.isAppearanceLightNavigationBars = !dark
+            }
+            PremiumTheme(forceNight = entry) {
+                if (showTour && !model.starting && model.page == Page.Login) WelcomeTour(::finishTour)
+                else App(model)
             }
         }
     }
