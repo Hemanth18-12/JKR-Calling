@@ -1,6 +1,7 @@
 """Audit regression tests for WhatsApp delivery status lifecycle, Twilio error codes, and Inworld circuit tracking."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
 import types
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -21,6 +22,8 @@ async def test_twilio_whatsapp_accept_201_maps_to_submitted_not_delivered(monkey
     monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACtest")
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", "tok")
     monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", datetime.now(UTC).isoformat())
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+918019101606")
 
     req = httpx.Request("POST", "https://api.twilio.com/2010-04-01/Accounts/ACtest/Messages.json")
     resp = httpx.Response(201, json={"sid": "SM123", "status": "queued"}, request=req)
@@ -60,6 +63,8 @@ async def test_twilio_whatsapp_error_codes_surface_actionable_messages(monkeypat
     monkeypatch.setenv("TWILIO_ACCOUNT_SID", "ACtest")
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", "tok")
     monkeypatch.setenv("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", datetime.now(UTC).isoformat())
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+918019101606")
 
     req = httpx.Request("POST", "https://api.twilio.com/2010-04-01/Accounts/ACtest/Messages.json")
     resp = httpx.Response(400, json={"code": error_code, "message": "failed"}, request=req)

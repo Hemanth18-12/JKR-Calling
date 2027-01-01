@@ -180,3 +180,18 @@ async def test_admin_provider_diagnostics_endpoint_auth_matrix():
             _, kwargs = fake_diag.call_args
             assert kwargs["probe"] is True
             assert kwargs["probe_sarvam_tts"] is False
+
+
+def test_whatsapp_sandbox_diagnostics_require_current_enrollment(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from app.live_providers.provider_diagnostics import _whatsapp_config
+
+    settings = _settings()
+    monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_RECIPIENT", "+919876543210")
+    monkeypatch.delenv("TWILIO_WHATSAPP_SANDBOX_REMINDER_CONTENT_SID", raising=False)
+    for hours, ready in [(1, True), (25, False), (73, False)]:
+        joined = datetime.now(UTC) - timedelta(hours=hours)
+        monkeypatch.setenv("TWILIO_WHATSAPP_SANDBOX_JOINED_AT", joined.isoformat())
+        report = _whatsapp_config(settings)
+        assert report["ready"] is ready
+        assert "+919876543210" not in json.dumps(report)
