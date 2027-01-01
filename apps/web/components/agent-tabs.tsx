@@ -20,6 +20,7 @@ import { BackButton } from "./back-button";
 const TABS = [
   { label: "Overview", segment: "" },
   { label: "Business", segment: "business" },
+  { label: "Incoming Calls", segment: "incoming" },
   { label: "Persona", segment: "persona" },
   { label: "Voice", segment: "voice" },
   { label: "Versions", segment: "versions" },

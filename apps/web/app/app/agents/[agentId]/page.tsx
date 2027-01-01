@@ -2,7 +2,7 @@ import { agentsApi } from "@jkr/sdk";
 import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@jkr/ui";
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { Store, BookOpen, Mic, Settings2, MessageSquare, ArrowRight } from "lucide-react";
+import { Store, BookOpen, Mic, Settings2, MessageSquare, PhoneIncoming, ArrowRight } from "lucide-react";
 
 import { PublishButton } from "@/components/publish-button";
 import { AgentOverviewControls } from "@/components/agent-overview-controls";
@@ -27,6 +27,7 @@ export default async function AgentOverviewPage({ params }: { params: { agentId:
         <CardContent className="grid gap-3 sm:grid-cols-2">
           {[
             { segment: "business", title: "Business profile", note: "Set up services, verified offers and branches", icon: Store },
+            { segment: "incoming", title: "Incoming Calls", note: "Choose the number, public name and answering hours", icon: PhoneIncoming },
             { segment: "knowledge", title: "Business knowledge", note: "Products, prices, timings and policies", icon: BookOpen },
             { segment: "persona", title: "Conversation style", note: "Greeting, objective and language", icon: Settings2 },
             { segment: "voice", title: "Voice settings", note: "Review pronunciation and speaking speed", icon: Mic },
