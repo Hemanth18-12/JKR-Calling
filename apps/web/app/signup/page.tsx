@@ -1,10 +1,13 @@
 "use client";
 
+import { BrandMark } from "@/components/brand-mark";
+import { ThemeToggle } from "@/components/theme-toggle";
+
 import { SignupRequest } from "@jkr/contracts";
 import { ApiClientError, authApi } from "@jkr/sdk";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, FieldError, Input, PasswordInput, Label } from "@jkr/ui";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowLeft, CheckCircle2, Loader2, MailCheck, RefreshCw, ShieldCheck, Zap, Clock } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, MailCheck, RefreshCw, ShieldCheck, Clock } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as React from "react";
@@ -284,18 +287,17 @@ export default function SignupPage() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4">
+    <div className="auth-page relative flex min-h-[100dvh] items-center justify-center px-4 py-16">
       {/* Subtle background grid pattern */}
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(#ffffff08_1px,transparent_1px)] [background-size:24px_24px]" aria-hidden="true" />
 
-      <div className="relative w-full max-w-sm">
+      <ThemeToggle className="absolute right-4 top-4 !h-11 !w-11" />
+      <div className="relative w-full max-w-[416px]">
         {/* Logo */}
         <div className="mb-6 flex flex-col items-center gap-2.5">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-black font-bold shadow-sm">
-            <Zap className="h-5 w-5 fill-black" />
-          </div>
+          <Link href="/" aria-label="JKR Calling home"><BrandMark /></Link>
           <div className="text-center">
-            <h1 className="font-display text-xl font-bold tracking-tight text-foreground">JKR AI Calling</h1>
+            <h1 className="font-display text-[2rem] font-semibold tracking-tight text-foreground">JKR Calling</h1>
             <p className="text-xs text-muted-foreground mt-0.5">Create your workspace: it&apos;s free</p>
           </div>
         </div>
@@ -324,7 +326,7 @@ export default function SignupPage() {
           {step === "form" ? (
             <>
               <CardHeader className="pb-4 relative z-10">
-                <CardTitle className="font-display text-lg font-semibold">Create your account</CardTitle>
+                <CardTitle className="font-display text-xl font-semibold">Create your account</CardTitle>
                 <CardDescription className="flex items-center gap-1.5 text-xs">
                   <ShieldCheck className="h-3.5 w-3.5 text-secondary" />
                   We will send a 6-digit verification code to your email.
@@ -393,7 +395,7 @@ export default function SignupPage() {
                     type="button"
                     variant="default"
                     onClick={handleGoogleRedirectSignUp}
-                    className="w-full h-10 mb-3 text-xs font-semibold bg-primary text-black hover:bg-primary/90 flex items-center justify-center gap-2"
+                    className="w-full h-10 mb-3 text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2"
                   >
                     <ArrowLeft className="h-3.5 w-3.5 rotate-180" />
                     Open Google Sign-Up with Redirect
@@ -491,7 +493,7 @@ export default function SignupPage() {
                 <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20">
                   <MailCheck className="h-5 w-5" />
                 </div>
-                <CardTitle className="font-display text-lg font-semibold">Verify your email</CardTitle>
+                <CardTitle className="font-display text-xl font-semibold">Verify your email</CardTitle>
                 <CardDescription className="text-xs leading-relaxed">
                   We sent a 6-digit code to <strong className="text-foreground">{pendingEmail}</strong>.
                 </CardDescription>

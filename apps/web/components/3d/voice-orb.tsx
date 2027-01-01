@@ -1,64 +1,12 @@
-"use client";
-
-import dynamic from "next/dynamic";
-import * as React from "react";
-
-import { VoiceOrbFallback } from "./voice-orb-fallback";
-
-const DynamicScene = dynamic(() => import("./voice-orb-scene"), {
-  ssr: false,
-  loading: () => <VoiceOrbFallback />,
-});
-
-interface VoiceOrbProps {
-  isTyping?: boolean;
-  className?: string;
-}
-
-class OrbErrorBoundary extends React.Component<
-  { fallback: React.ReactNode; children: React.ReactNode },
-  { hasError: boolean }
-> {
-  constructor(props: any) {
-    super(props);
-    this.state = { hasError: false };
-  }
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-  componentDidCatch(error: any) {
-    // Gracefully catch any Three.js / WebGL / driver exceptions
-    console.warn("3D scene error, using CSS 3D orb fallback:", error);
-  }
-  render() {
-    if (this.state.hasError) {
-      return this.props.fallback;
-    }
-    return this.props.children;
-  }
-}
-
-export function VoiceOrb({ isTyping = false, className = "" }: VoiceOrbProps) {
-  const [reduceMotion, setReduceMotion] = React.useState(false);
-  const [mounted, setMounted] = React.useState(false);
-
-  React.useEffect(() => {
-    setMounted(true);
-    const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReduceMotion(mediaQuery.matches);
-
-    const handler = (e: MediaQueryListEvent) => setReduceMotion(e.matches);
-    mediaQuery.addEventListener("change", handler);
-    return () => mediaQuery.removeEventListener("change", handler);
-  }, []);
-
-  if (!mounted || reduceMotion) {
-    return <VoiceOrbFallback isTyping={isTyping} className={className} />;
-  }
-
+// Keep Three.js exclusive to the public hero. The editor uses the same waveform
+// silhouette with low-cost CSS motion only during actual audio playback.
+export function VoiceOrb({ isTyping = false, className = "" }: { isTyping?: boolean; className?: string }) {
   return (
-    <OrbErrorBoundary fallback={<VoiceOrbFallback isTyping={isTyping} className={className} />}>
-      <VoiceOrbFallback isTyping={isTyping} className={className} />
-    </OrbErrorBoundary>
+    <div aria-hidden="true" className={`relative flex h-full w-full items-center justify-center gap-1.5 overflow-hidden ${className}`}>
+      {[12, 26, 38, 21, 44, 64, 88, 58, 76, 48, 32, 40, 24, 12].map((height, i) => (
+        <span key={i} style={{ height, animationDelay: `${i * -70}ms` }}
+          className={`w-2 rounded-full border border-primary/50 bg-primary/25 ${isTyping ? "voice-preview-active" : ""}`} />
+      ))}
+    </div>
   );
 }

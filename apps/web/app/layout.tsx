@@ -10,14 +10,14 @@ import { PwaProvider } from "@/components/pwa-provider";
 const outfit = localFont({
   src: "../node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2",
   weight: "100 900",
-  variable: "--font-display",
+  variable: "--jkr-display",
   display: "swap",
 });
 
 const plusJakarta = localFont({
   src: "../node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2",
   weight: "200 800",
-  variable: "--font-sans",
+  variable: "--jkr-sans",
   display: "swap",
 });
 
@@ -38,7 +38,7 @@ const notoDevanagari = localFont({
 const jetBrainsMono = localFont({
   src: "../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2",
   weight: "100 800",
-  variable: "--font-mono",
+  variable: "--jkr-mono",
   display: "swap",
 });
 
@@ -59,7 +59,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#06080d",
+  themeColor: "#09090b",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -40,7 +40,7 @@ export default async function DashboardPage() {
   const recentCalls = calls?.slice(0, 6) ?? [];
   const metrics = [
     { label: "Total calls", value: number(overview?.total_calls), detail: overview ? `${number(overview.connected_calls)} connected` : "Data unavailable", icon: Phone },
-    { label: "Connection rate", value: overview && overview.total_calls > 0 ? `${Math.round(overview.connect_rate * 100)}%` : "—", detail: overview ? (overview.total_calls ? "Outcome-classified connections" : "No calls recorded") : "Data unavailable", icon: PhoneCall },
+    { label: "Connection rate", value: overview && overview.total_calls > 0 ? `${Math.round(overview.connect_rate * 100)}%` : "—", detail: overview ? (overview.total_calls ? "Connected calls" : "No calls recorded") : "Data unavailable", icon: PhoneCall },
     { label: "Appointments", value: number(overview?.appointments_booked), detail: overview ? "Bookings recorded" : "Data unavailable", icon: Calendar },
     { label: "Contacts reached", value: number(overview?.contacts_reached), detail: overview ? "Contacts on completed sessions" : "Data unavailable", icon: Users },
   ];
@@ -71,13 +71,13 @@ export default async function DashboardPage() {
           <h2 className="font-display text-lg font-semibold">Workspace metrics</h2>
           <p className="text-xs text-muted-foreground">All recorded activity, including test sessions</p>
         </div>
-        <div id="tour-kpi-cards" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div id="tour-kpi-cards" className="grid grid-cols-2 overflow-hidden rounded-2xl border border-border bg-surface lg:grid-cols-4">
         {metrics.map(({ label, value, detail, icon: Icon }) => (
-          <Card key={label} className="rounded-2xl border-border bg-surface shadow-none">
-            <CardContent className="p-4 sm:p-5">
+          <Card key={label} className="rounded-none border-0 border-border bg-transparent shadow-none odd:border-r max-lg:[&:nth-child(-n+2)]:border-b lg:[&:not(:last-child)]:border-r">
+            <CardContent className="p-4 sm:p-6">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold leading-snug text-muted-foreground sm:text-sm">{label}</p>
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><Icon className="h-4 w-4" /></span>
+                <span className="shrink-0 text-primary"><Icon className="h-4 w-4" /></span>
               </div>
               <p className="font-display text-2xl font-bold tabular-nums tracking-tight sm:text-3xl">{value}</p>
               <p className="mt-1.5 text-xs leading-snug text-muted-foreground">{detail}</p>
@@ -87,23 +87,25 @@ export default async function DashboardPage() {
         </div>
       </section>
 
+      {agents && docs && calls && campaigns && <SetupChecklist agentId={readyAgent?.id} hasAgents={agents.length > 0} hasKnowledge={docs.length > 0} hasCalls={calls.length > 0} hasCampaigns={campaigns.length > 0} />}
+
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-gradient-to-br from-surface via-surface to-primary/5 shadow-none">
-          <CardHeader className="p-5">
+        <Card className="min-w-0 overflow-hidden rounded-2xl border-border bg-surface shadow-none">
+          <CardHeader className="p-6">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-xl font-bold tracking-tight">Test your voice agent</CardTitle>
-                <CardDescription className="mt-1">Open Test Lab before calling customers.</CardDescription>
+                <CardDescription className="mt-1">Try a text simulation before making a phone call.</CardDescription>
               </div>
               <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-primary/10 text-primary"><PhoneCall className="h-5 w-5" /></span>
             </div>
           </CardHeader>
-          <CardContent className="space-y-3 px-5 pb-5 pt-0">
+          <CardContent className="space-y-3 px-6 pb-6 pt-0">
             <div className="flex items-center gap-3 rounded-xl border border-border bg-surface-raised/60 p-3">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface text-primary"><Bot className="h-5 w-5" /></span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-semibold">{readyAgent?.name ?? (agents === null ? "Agent list unavailable" : "Choose an agent")}</p>
-                <p className="text-xs leading-snug text-muted-foreground">{readyAgent ? "Published agent · choose a test mode" : "Create or publish an agent before a real phone test"}</p>
+                <p className="text-xs leading-snug text-muted-foreground">{readyAgent ? "Ready for Test Lab" : "Create or publish an agent before a real phone test"}</p>
               </div>
               {readyAgent && <Badge variant="success">Published</Badge>}
             </div>
@@ -116,11 +118,11 @@ export default async function DashboardPage() {
           </CardContent>
         </Card>
         <Card className="rounded-2xl border-border bg-surface shadow-none">
-          <CardHeader className="p-5 pb-2">
+          <CardHeader className="p-6 pb-2">
             <CardTitle className="text-lg font-semibold">Workspace activity</CardTitle>
             <CardDescription>Manage ongoing operations.</CardDescription>
           </CardHeader>
-          <CardContent id="tour-roi-ticker" className="grid grid-cols-2 gap-2 px-5 pb-5 pt-1">
+          <CardContent id="tour-roi-ticker" className="grid grid-cols-2 gap-2 px-6 pb-6 pt-1">
             {operations.map(({ label, value, href, icon: Icon }) => (
               <Link key={label} href={href as never} className="rounded-xl border border-border bg-surface-raised/50 p-3 transition-colors hover:border-primary/40">
                 <Icon className="mb-2 h-4 w-4 text-muted-foreground" />
@@ -132,11 +134,10 @@ export default async function DashboardPage() {
         </Card>
       </section>
 
-      {agents && docs && calls && campaigns && <SetupChecklist hasAgents={agents.length > 0} hasKnowledge={docs.length > 0} hasCalls={calls.length > 0} hasCampaigns={campaigns.length > 0} />}
       <DashboardLiveTicker />
 
       <Card id="tour-recent-calls" className="overflow-hidden rounded-2xl border-border bg-surface shadow-none">
-        <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-border p-5">
+        <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-border p-6">
           <div className="min-w-0">
             <CardTitle className="text-lg">Recent calls</CardTitle>
             <CardDescription className="mt-1">View call status, outcomes and available recordings.</CardDescription>
@@ -151,7 +152,7 @@ export default async function DashboardPage() {
           ) : (
             <div className="divide-y divide-border">
               {recentCalls.map((call) => (
-                <Link key={call.call_id} href={`/app/calls/${call.call_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 transition-colors hover:bg-surface-raised sm:flex-nowrap sm:px-5">
+                <Link key={call.call_id} href={`/app/calls/${call.call_id}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3.5 transition-colors hover:bg-surface-raised sm:flex-nowrap sm:px-6">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-raised text-muted-foreground">{call.campaign_id ? <Megaphone className="h-4 w-4" /> : <Phone className="h-4 w-4" />}</span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold">{call.contact_name ?? (call.is_mock ? "Text simulation" : "Phone call")}</p>

@@ -12,8 +12,8 @@ h1, h2, h3, .font-display {
 }
 
 ::selection {
-  background-color: rgba(255, 212, 0, 0.35);
-  color: #FFFFFF;
+  background: hsl(var(--primary) / .28);
+  color: inherit;
 }
 
 /* Scrollbar */
@@ -159,7 +159,7 @@ h1, h2, h3, .font-display {
 }
 
 /* Keep the application canvas quiet behind call records and forms. */
-html[data-theme] body {
+html[data-theme][lang] body {
   background-image: none;
 }
 
@@ -178,4 +178,113 @@ html[data-theme] body {
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
+}
+
+html[data-theme] {
+  --font-sans: var(--jkr-sans), var(--font-telugu), var(--font-devanagari), sans-serif;
+  --font-display: var(--jkr-display), var(--font-sans);
+  --font-mono: var(--jkr-mono), monospace;
+}
+
+/* V4 palette is applied at the web boundary, including shared UI components. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --background: 240 10% 3.92%;
+  --surface: 240 5.88% 10%;
+  --surface-raised: 240 4% 15%;
+  --border: 240 4% 22%;
+  --muted: 240 4% 18%;
+  --muted-foreground: 240 4% 74%;
+  --foreground: 0 0% 96.08%;
+  --primary: 49.96 100% 51.96%;
+  --primary-foreground: 240 10% 3.92%;
+  --ring: var(--primary);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --background: 0 0% 96.08%;
+  --surface: 0 0% 100%;
+  --surface-raised: 48 24% 94%;
+  --border: 240 4% 84%;
+  --muted: 45 14% 91%;
+  --muted-foreground: 240 4% 35%;
+  --foreground: 240 10% 4%;
+  --primary: 43 100% 26%;
+  --primary-foreground: 0 0% 100%;
+  --ring: var(--primary);
+  --success: 158 88% 23%;
+  --warning: 29 94% 31%;
+  --danger: 351 76% 42%;
+}
+
+:root { --step: .5rem; --caption: .75rem; --body: .875rem; --section: 1.25rem; --title: 2rem; }
+body { font-size: var(--body); line-height: 1.6; }
+html { scroll-padding-top: 5rem; }
+:where(button, a).bg-primary:hover { background: hsl(var(--primary) / .88); color:hsl(var(--primary-foreground)); }
+.bg-primary.text-black { color:hsl(var(--primary-foreground)); }
+:where(button, a, input, select, textarea):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 3px; }
+.landing,
+.auth-page {
+  background:
+    radial-gradient(ellipse 46rem 37rem at 72% 16%, hsl(45 96% 48% / .065), transparent 76%),
+    radial-gradient(ellipse 33rem 30rem at 41% 5%, hsl(var(--primary) / .06), transparent 87%);
+}
+.landing > header, .jkr-app-shell .jkr-mobile-header, .jkr-app-shell .jkr-mobile-nav {
+  background: hsl(var(--surface) / .85);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 1px 0 hsl(var(--foreground) / .025);
+}
+.auth-page .shadow-sm.bg-surface, .voice-demo {
+  border: 1px solid hsl(var(--foreground) / .15);
+  background: hsl(var(--surface) / .68);
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / .1), 0 24px 64px -32px hsl(221 52% 5% / .36);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+.voice-sculpture {
+  position: relative;
+  margin: 0 auto;
+  width: 100%;
+  max-width: 27rem;
+  aspect-ratio: 2;
+  background: radial-gradient(ellipse, hsl(46 100% 50% / .13), transparent 70%);
+}
+.voice-sculpture canvas { position:absolute; inset:0; width:100%; height:100%; }
+.voice-sculpture:has(canvas) svg { visibility:hidden; }
+.auth-page :is(button, input):not([aria-label*="password"]) { min-height: 2.75rem; }
+.jkr-app-shell {
+  background: radial-gradient(ellipse 75% 32rem at 70% 0%, hsl(45 98% 50% / .04), transparent),hsl(var(--background));
+}
+.jkr-app-main h1 { font-size:var(--title); line-height:1.2; font-weight:600; letter-spacing:-.035em; }
+.jkr-app-main h2, .jkr-app-main h3.tracking-tight { font-size: var(--section); line-height:1.35; }
+.jkr-app-main :where(.text-2xl,.text-3xl,.text-4xl).tabular-nums { font-size:var(--title); line-height:1.2; }
+.jkr-app-main :where([class~="text-[11px]"],[class~="text-[10px]"]) { font-size: var(--caption); }
+.jkr-app-main :where(.border.bg-surface.rounded-2xl,.border.bg-surface.rounded-xl,.card-doppelrand) {
+  border-color: hsl(var(--border) / .85);
+  box-shadow: 0 4px 16px -12px hsl(220 42% 7% / .28);
+}
+.jkr-app-main :where(button, a).inline-flex:is(.h-8,.h-9,.h-10):not(.w-8,.w-9,.w-10) {
+  min-height: 2.75rem;
+  font-size: var(--body);
+  white-space: normal;
+  height: auto;
+}
+.jkr-app-main :where(input:not([type=checkbox],[type=radio],[type=range],[type=color]),select):not(.sr-only) {
+  min-height:2.75rem;
+}
+.jkr-app-main table :where(td,th) { padding-block: 1rem; }
+.jkr-app-main table th { font-size:var(--caption); letter-spacing:.02em; }
+.jkr-app-main table tbody tr:hover { background:hsl(var(--primary) / .035); }
+.jkr-app-main :is(input,select,textarea):focus-visible { border-color:hsl(var(--primary)); }
+html[data-theme="light"] :is(.jkr-app-main,.auth-page) :is(.text-amber-300,.text-amber-400,.text-yellow-400) { color:hsl(var(--warning)); }
+html[data-theme="light"] :is(.jkr-app-main,.auth-page) :is(.text-emerald-400,.text-emerald-500,.text-green-400) { color:hsl(var(--success)); }
+html[data-theme="light"] :is(.jkr-app-main,.auth-page) :is(.text-red-400,.text-rose-400) { color:hsl(var(--danger)); }
+@media (prefers-reduced-motion: no-preference) {
+  .voice-preview-active { animation: voice-preview .8s ease-in-out alternate infinite; }
+}
+@keyframes voice-preview {
+  from { transform: scaleY(.6); }
+  to { transform: scaleY(1.25); background-color: hsl(var(--primary) / .8); }
 }

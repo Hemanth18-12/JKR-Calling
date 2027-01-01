@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { AudioLines, Play, Square } from "lucide-react";
+import { VoiceSculpture } from "./voice-sculpture";
+import { Play, Square } from "lucide-react";
 import { pickLocalVoice, PREVIEW_SAMPLES, type PreviewLanguage } from "@/lib/landing-preview";
 
 export function LandingInteractive() {
@@ -89,37 +90,38 @@ export function LandingInteractive() {
   }
 
   return (
-    <section className="min-w-0 rounded-2xl bg-[#161f2b] px-5 py-6 text-white sm:px-8 sm:py-8" aria-label="Sample conversation">
-      <header className="flex items-center gap-3">
-        <AudioLines size={26} className="shrink-0 text-[#ffd348]" />
-        <h2 className="font-display text-xl font-medium">Example call · Clothing store</h2>
+    <section id="demo" tabIndex={-1} className="voice-demo min-w-0 rounded-[24px] p-4 sm:p-6" aria-label="Sample conversation">
+      <header className="flex items-center justify-between gap-2">
+        <h2 className="font-display text-xl font-medium tracking-tight">Try a sample call</h2>
+        <span className="text-xs text-muted-foreground">Clothing store</span>
       </header>
-      <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2 border-b border-white/15" role="group" aria-label="Choose example language">
+      <VoiceSculpture playing={playing} />
+      <div className="flex flex-wrap gap-1 rounded-xl border border-border bg-background/70 p-1" role="group" aria-label="Choose example language">
         {(Object.keys(PREVIEW_SAMPLES) as PreviewLanguage[]).map(key => (
           <button key={key} type="button" aria-pressed={key === language} onClick={() => selectLanguage(key)}
-            className="min-h-10 border-b-2 border-transparent pb-2 text-sm text-[#b9c5d4] hover:text-white aria-pressed:border-[#ffd348] aria-pressed:text-[#ffd348]">
+            className="min-h-11 flex-1 whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-muted-foreground hover:text-foreground aria-pressed:bg-primary/15 aria-pressed:text-primary">
             {PREVIEW_SAMPLES[key].label}
           </button>
         ))}
       </div>
-      <div className="my-6 space-y-5 text-base leading-7" aria-live="polite">
+      <div className="my-5 space-y-3 text-sm leading-6" aria-live="polite">
         {[
           ["Agent", sample.assistant],
           ["Customer", sample.customer],
           ["Agent", sample.reply],
         ].map(([speaker, text], index) => (
-          <div key={index} className="grid gap-1 sm:grid-cols-[85px_1fr] sm:gap-3">
-            <span className={speaker === "Agent" ? "text-sm text-[#ffd348]" : "text-sm text-[#b9c5d4]"}>{speaker}</span>
+          <div key={index} className={speaker === "Agent" ? "mr-5 rounded-2xl rounded-bl-sm bg-primary/[.07] px-4 py-2" : "ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-sm bg-surface-raised px-4 py-2"}>
+            <span className={speaker === "Agent" ? "text-xs font-semibold leading-6 text-primary" : "text-xs leading-6 text-muted-foreground"}>{speaker}</span>
             <p lang={sample.locale} className={sample.locale === "te-IN" ? "font-[family-name:var(--font-telugu)]" : sample.locale === "hi-IN" ? "font-[family-name:var(--font-devanagari)]" : ""}>{text}</p>
           </div>
         ))}
       </div>
-      <div className="flex flex-wrap items-center gap-3 border-t border-white/15 pt-5">
+      <div className="flex flex-wrap items-center gap-4 border-t border-border pt-4">
         <button type="button" onClick={play} disabled={!hasVoice && !playing}
-          className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[#ffd348] px-3 text-sm font-semibold text-[#161f2b] disabled:opacity-60">
+          className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border bg-surface-raised px-4 text-sm font-semibold disabled:text-muted-foreground">
           {playing ? <Square size={16} /> : <Play size={16} />} {playing ? "Stop preview" : "Hear the reply"}
         </button>
-        <p role="status" className="max-w-[230px] text-xs leading-5 text-[#b9c5d4]">
+        <p role="status" className="min-w-[128px] flex-1 text-xs leading-5 text-muted-foreground">
           {message || (!voicesReady ? "Checking offline device voices…" : hasVoice ? "Plays using your device’s offline voice." : "No matching offline voice on this device.")}
         </p>
       </div>

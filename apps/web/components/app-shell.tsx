@@ -12,6 +12,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import * as React from "react";
 
+import { BrandMark } from "./brand-mark";
 import { activeNavigationHref } from "@/lib/app-navigation";
 import { BackButton } from "./back-button";
 import { CommandPalette } from "./command-palette";
@@ -76,18 +77,6 @@ const MOBILE_NAV_TABS: NavItem[] = [
   { label: "Wallet", href: "/app/billing", icon: Coins },
 ];
 
-function BrandMark() {
-  return (
-    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground" aria-hidden="true">
-      <span className="flex h-6 items-center gap-[2px]">
-        {[6, 13, 22, 15, 10, 5].map((h, i) => (
-          <span key={i} className="w-[2.5px] rounded-full bg-current" style={{ height: h }} />
-        ))}
-      </span>
-    </span>
-  );
-}
-
 function NavLinks({ groups, selected, compact = false, mobile = false, onNavigate }: {
   groups: NavGroup[];
   selected: string | null;
@@ -113,7 +102,7 @@ function NavLinks({ groups, selected, compact = false, mobile = false, onNavigat
                     aria-current={active ? "page" : undefined}
                     aria-label={item.label}
                     title={item.label}
-                    className={`flex min-h-11 items-center gap-3 rounded-xl px-2.5 text-sm font-medium transition-colors ${mobile ? "justify-start" : compact ? "justify-center" : "justify-center lg:justify-start"} ${active ? "bg-primary/10 font-semibold text-foreground ring-1 ring-inset ring-primary/40" : "text-muted-foreground hover:bg-surface-raised hover:text-foreground"}`}
+                    className={`flex min-h-11 items-center gap-3 rounded-xl px-2.5 text-sm font-medium transition-colors ${mobile ? "justify-start" : compact ? "justify-center" : "justify-center lg:justify-start"} ${active ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground hover:bg-surface-raised hover:text-foreground"}`}
                   >
                     <Icon className={`h-5 w-5 shrink-0 ${active ? "text-primary" : ""}`} />
                     <span className={`${labels} flex-1 truncate`}>{item.label}</span>
@@ -283,7 +272,7 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
         </dialog>
 
         <div className="min-w-0 flex-1">
-          <header className="jkr-mobile-header sticky top-0 z-20 flex h-16 items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 backdrop-blur-sm md:px-5">
+          <header className="jkr-mobile-header sticky top-0 z-20 flex h-16 items-center justify-between gap-2 border-b border-border bg-surface/95 px-3 backdrop-blur-sm md:px-6">
             <div className="flex min-w-0 items-center gap-2">
               <button ref={menuRef} type="button" onClick={() => setMobileDrawerOpen(true)} aria-label="Open navigation menu" aria-expanded={mobileDrawerOpen} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border text-muted-foreground hover:bg-surface-raised md:hidden"><Menu className="h-5 w-5" /></button>
               {pathname && pathname !== selected && pathname !== "/app" && selected && (
@@ -310,7 +299,7 @@ export function AppShell({ me, workspaces, activeWorkspaceId, children }: {
                 </span>
                 {currentWallet?.balance != null && <span className="hidden text-xs font-normal text-muted-foreground sm:block">sec</span>}
               </Link>
-              <ThemeToggle className="!h-10 !w-10 !rounded-xl" />
+              <ThemeToggle className="!h-11 !w-11 !rounded-xl" />
               <StartTourButton pageId={getTourPageId(pathname)} size="sm" variant="outline" label="Guide" className="hidden lg:inline-flex" />
               <Button variant="outline" onClick={handleLogout} loading={loggingOut} size="sm" className="hidden md:inline-flex">Log out</Button>
             </div>
