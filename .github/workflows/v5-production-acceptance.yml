@@ -1,0 +1,178 @@
+name: V5 production acceptance (isolated)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - 'packages/**'
+      - 'apps/**'
+      - 'tests/**'
+      - '.github/workflows/v5-production-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v5-acceptance-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend, conversation, migrations and wallet
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: jkr
+          POSTGRES_PASSWORD: jkr_local_dev
+          POSTGRES_DB: jkr_ai_calling
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U jkr -d jkr_ai_calling"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 16379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://jkr_app:jkr_app_local_dev@127.0.0.1:55432/jkr_ai_calling
+      MIGRATIONS_DATABASE_URL_SYNC: postgresql+psycopg://jkr:jkr_local_dev@127.0.0.1:55432/jkr_ai_calling
+      JKR_TEST_DATABASE_URL: postgresql+asyncpg://jkr_app:jkr_app_local_dev@127.0.0.1:55432/jkr_ai_calling
+      JKR_TEST_MIGRATION_ADMIN_URL: postgresql+psycopg://jkr:jkr_local_dev@127.0.0.1:55432/postgres
+      REDIS_URL: redis://127.0.0.1:16379/0
+      OPENAI_API_KEY: ""
+      SARVAM_API_KEY: ""
+      SARVAM_TTS_API_KEY: ""
+      CARTESIA_API_KEY: ""
+      GROQ_API_KEY: ""
+      TWILIO_ACCOUNT_SID: ""
+      TWILIO_AUTH_TOKEN: ""
+      ENABLE_LIVE_CALLS: "false"
+      APPOINTMENT_REMINDERS_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Render-compatible production dependency resolution
+        run: uv sync --locked --package jkr-api --package jkr-voice-worker --no-dev
+      - name: Install test dependencies
+        run: uv sync --locked --package jkr-api --package jkr-voice-worker --dev
+      - name: Migrate disposable database
+        run: .venv/bin/python -m alembic -c packages/db/alembic.ini upgrade head
+      - name: Conversation suite
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=packages/conversation:packages/db .venv/bin/python -m pytest packages/conversation/tests -q -ra --junitxml=conversation.xml
+      - name: Database and migration suite
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=packages/db:packages/conversation .venv/bin/python -m pytest packages/db/tests -q -ra --junitxml=database.xml
+      - name: API, voice transport, payment proof, wallet and WhatsApp suite
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=services/api:packages/db:packages/conversation:packages/messaging .venv/bin/python -m pytest services/api/tests -q -ra --junitxml=api.xml
+      - name: Voice worker suite
+        if: ${{ !cancelled() }}
+        run: PYTHONPATH=services/voice-worker:packages/db:packages/conversation:packages/messaging .venv/bin/python -m pytest services/voice-worker/tests -q -ra --junitxml=voice-worker.xml
+      - name: Local health and startup
+        if: ${{ !cancelled() }}
+        run: |
+          set -eu
+          cd services/api
+          ../../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 18980 > ../../startup.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18980/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18980/health
+          curl -fsS http://127.0.0.1:18980/health/db
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v5-backend-results
+          path: |
+            *.xml
+            startup.log
+          if-no-files-found: warn
+  web:
+    name: Web regression, typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install repository-pinned pnpm
+        run: npm install --global pnpm@11.21.0
+      - run: pnpm install --frozen-lockfile
+      - name: Frontend contract tests
+        run: node --test apps/web/tests/*.test.mjs
+      - name: TypeScript
+        if: ${{ !cancelled() }}
+        run: pnpm --filter web typecheck
+      - name: Production build
+        if: ${{ !cancelled() }}
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:18980
+          API_BASE_URL: http://127.0.0.1:18980
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:18980
+        run: pnpm --filter web build
+  android:
+    name: Android review build and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: bash gradlew --no-daemon -PjkrApiOrigin=https://example.invalid :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v5-android-unit-results
+          path: |
+            apps/android/app/build/test-results/testDebugUnitTest/
+            apps/android/app/build/reports/lint-results-debug.html
+          if-no-files-found: warn
+  android-emulator:
+    name: Android device tests (fake backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          disable-animations: true
+          script: cd apps/android && bash gradlew --no-daemon -PjkrApiOrigin=https://example.invalid :app:connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v5-android-device-results
+          path: apps/android/app/build/reports/androidTests/connected/
+          if-no-files-found: warn

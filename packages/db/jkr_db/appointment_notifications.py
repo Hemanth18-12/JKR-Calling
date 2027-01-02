@@ -122,8 +122,11 @@ def build_appointment_confirmation(
         lines.append(f"{place}: {address}")
     if link:
         lines.append(f"Google Maps: {link}")
-    body = "\n".join([*lines, "", thanks])
     reference = str(appointment.id)
+    if action == "booked":
+        reference_label = {"en": "Booking reference", "te": "బుకింగ్ రిఫరెన్స్", "hi": "बुकिंग संदर्भ"}[template_language]
+        lines.append(f"{reference_label}: {reference}")
+    body = "\n".join([*lines, "", thanks])
     instructions = {
         "en": "Reply to this message to reschedule.",
         "te": "సమయం మార్చాలంటే ఈ సందేశానికి ప్రత్యుత్తరం ఇవ్వండి.",

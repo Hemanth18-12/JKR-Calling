@@ -139,3 +139,25 @@ async def test_exhausted_date_prompts_never_create_callback():
     assert not result.tool_calls_requested
     assert result.planner_action != "HUMAN_HANDOFF"
     assert result.state["known_fields"]["preferred_time"] == "5:00 PM"
+
+@pytest.mark.parametrize("reply", ["Yes, I confirm my appointment.", "Yes I confirm my appointment.", "I confirm my appointment."])
+async def test_acceptance_explicit_confirmation_after_time_correction(reply):
+    start = await turn("I want to book an appointment")
+    day = await turn("Tomorrow works for me.", start.state)
+    proposed = await turn("At 5 PM IST.", day.state)
+    assert proposed.planner_reason == "confirm_appointment_slot"
+    assert not proposed.tool_calls_requested
+    corrected = await turn("Actually, change it to 6 PM.", proposed.state)
+    assert corrected.planner_reason == "confirm_appointment_slot"
+    assert not corrected.tool_calls_requested
+    confirmed = await turn(reply, corrected.state)
+    tool, = confirmed.tool_calls_requested
+    assert tool.tool_name == "book_appointment"
+    assert tool.tool_input["preferred_date"] == "2027-01-03"
+    assert tool.tool_input["preferred_time"] == "18:00"
+
+
+@pytest.mark.parametrize("reply", ["Do I confirm my appointment?", "Yes, I confirm my appointment?", "I confirm my appointment if it is free.", "I do not confirm my appointment."])
+def test_acceptance_qualified_confirmation_is_not_consent(reply):
+    from jkr_conversation.appointment_confirmation import _YES, booking_answer
+    assert booking_answer(reply) not in _YES
