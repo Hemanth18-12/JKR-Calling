@@ -1,5 +1,7 @@
 "use client";
 
+import { AuthTimeoutError, withAuthDeadline } from "@/lib/auth-deadline";
+
 import { ApiClientError, authApi } from "@jkr/sdk";
 import {
   Badge,
@@ -96,10 +98,10 @@ function AdminLoginForm() {
 
     setSubmitting(true);
     try {
-      const res = await authApi.adminLogin({
+      const res = await withAuthDeadline(signal => authApi.adminLogin({
         email: cleanEmail,
         password,
-      });
+      }, { signal }));
 
       if ("status" in res && res.status === "otp_required") {
         setStep("otp");
@@ -132,15 +134,15 @@ function AdminLoginForm() {
     setError(null);
     setSubmitting(true);
     try {
-      await authApi.verifyOtp({
+      await withAuthDeadline(signal => authApi.verifyOtp({
         email: email.trim().toLowerCase(),
         purpose: "login",
         code: otpCode.trim(),
-      });
+      }, { signal }));
       window.location.href = "/admin";
     } catch (err: any) {
       setError(
-        err instanceof ApiClientError
+        err instanceof ApiClientError || err instanceof AuthTimeoutError
           ? err.message
           : "Invalid verification code. Please check your email and try again."
       );
@@ -154,10 +156,10 @@ function AdminLoginForm() {
     setResending(true);
     setError(null);
     try {
-      await authApi.resendOtp({
+      await withAuthDeadline(signal => authApi.resendOtp({
         email: email.trim().toLowerCase(),
         purpose: "login",
-      });
+      }, { signal }));
       setResendCooldown(60);
     } catch (err: any) {
       setError(err?.message || "Could not resend code. Please try again.");
