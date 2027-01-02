@@ -9,6 +9,7 @@ from jkr_conversation.schemas import ExtractionResult, PlannerDecision
 
 _YES = {
     "yes", "yes please", "yes book it", "please book it", "confirm it", "yes confirm it",
+    "yes, i confirm my appointment", "yes i confirm my appointment", "i confirm my appointment",
     "yeah", "yep", "yup", "avunu", "avunandi", "sari", "sare", "ha", "haan",
     "అవును", "అవునండి", "హా", "హాం", "సరే బుక్ చేయండి", "ఖరారు చేయండి", "బుక్ చేయండి",
     "అవును అండి", "సరే book చేయండి", "అవును book చేయండి", "book చేయండి", "confirm చేయండి", "సరే confirm చేయండి",
