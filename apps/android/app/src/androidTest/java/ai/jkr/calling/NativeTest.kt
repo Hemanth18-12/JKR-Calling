@@ -1,9 +1,12 @@
 package ai.jkr.calling
 
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -115,6 +118,19 @@ private class Fake(
                     )
                 )
             )
+            "/agents/a" -> json(
+                "id" to "a", "name" to "Priya", "business_identity" to "Sample clinic",
+                "published_version_id" to "v", "primary_language" to "te-en-IN"
+            )
+            "/appointments" -> json(
+                "items" to JSONArray().put(
+                    json(
+                        "id" to "visit", "contact_name" to "Sample visitor",
+                        "scheduled_for" to "2099-01-04T12:30:00Z", "status" to "confirmed",
+                        "whatsapp_status" to "queued", "call_session_id" to "c"
+                    )
+                )
+            )
             "/live-call/destinations" -> json(
                 "enabled" to true, "can_send" to true,
                 "items" to JSONArray().put(json("id" to "n", "state" to "verified", "masked" to "•••0123"))
@@ -138,6 +154,76 @@ private class Fake(
 
 class NativeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun agentEditorAndAppointmentReviewReturnToTheRightPage() {
+        val fake = Fake()
+        val m = Workspace(compose.activity.application, fake)
+        compose.setContent { MaterialTheme { App(m) } }
+        compose.runOnIdle { m.start("ai.jkr.calling.agents") }
+        compose.onNodeWithText("Priya").performScrollTo().performClick()
+        compose.onNodeWithText("Edit agent details").performScrollTo().performClick()
+        compose.onNodeWithText("Agent name").assertExists()
+        compose.onNodeWithText("Open Test Lab").performScrollTo().performClick()
+        compose.onNodeWithText("Try a text simulation").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Open Test Lab").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Visits").performClick()
+        compose.onNodeWithText("Sample visitor").assertExists()
+        compose.onNodeWithText("WhatsApp · queued").assertExists()
+        compose.onNodeWithText("Review call").performScrollTo().performClick()
+        compose.onNodeWithText("రేపు appointment ఉందా?").assertExists()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Sample visitor").assertExists()
+        compose.runOnIdle { assertEquals(0, fake.requests) }
+    }
+
+    @Test fun loginRestoresOnceAndOfflineLogoutClearsWorkspace() {
+        val backend = object : Backend by Fake() {
+            var session = false
+            var logins = 0
+            override suspend fun signedIn() = session
+            override suspend fun clear() { session = false }
+            override suspend fun request(path: String, method: String, body: JSONObject?, workspace: String): JSONObject {
+                if (path == "/auth/login") {
+                    assertEquals("POST", method)
+                    session = true
+                    logins++
+                    return json("id" to "u1")
+                }
+                if (path == "/auth/logout") throw ApiError(503, "Offline")
+                check(session)
+                return Fake().request(path, method, body, workspace)
+            }
+        }
+        val app = compose.activity.application
+        val first = Workspace(app, backend)
+        compose.runOnIdle {
+            first.start(null)
+        }
+        compose.waitUntil(5000) { !first.busy && !first.starting }
+        compose.runOnIdle {
+            first.login("login", json("email" to "owner@example.test"))
+        }
+        compose.waitUntil(5000) { !first.busy && first.page == Page.Home }
+        val reopened = Workspace(app, backend)
+        compose.runOnIdle { reopened.start(null) }
+        compose.waitUntil(5000) { !reopened.busy && reopened.wallet != null }
+        compose.runOnIdle {
+            assertEquals("w", reopened.workspace)
+            assertEquals(1, backend.logins)
+            reopened.logout()
+        }
+        compose.waitUntil(5000) { !reopened.busy }
+        compose.runOnIdle {
+            assertEquals(Page.Login, reopened.page)
+            assertFalse(backend.session)
+            assertTrue(reopened.workspace.isEmpty())
+            assertNull(reopened.wallet)
+            assertEquals(0, reopened.me.length())
+            assertEquals(0, reopened.data.length())
+        }
+    }
 
     @Test fun labRequiresConsentAndConfirmation() {
         val fake = Fake()
@@ -367,6 +453,18 @@ class LaunchTest {
         compose.waitUntil(15000) { compose.onAllNodesWithText("Welcome back").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Create an account").performScrollTo().performClick()
         compose.onNodeWithText("Full name").assertExists()
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithText("Full name").assertExists()
+        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitUntil(15000) {
+            // Rotation temporarily leaves ActivityScenario without a resumed activity.
+            runCatching { compose.activity.resources.configuration.orientation }.getOrNull() ==
+                Configuration.ORIENTATION_LANDSCAPE
+        }
+        compose.onNodeWithText("Full name").assertExists()
+        scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
 }
 
