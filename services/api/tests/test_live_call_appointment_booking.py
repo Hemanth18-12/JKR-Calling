@@ -651,7 +651,8 @@ async def test_live_interest_to_exact_booking_receipt(enabled):
 
 
 @pytest.mark.asyncio
-async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_once(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_once(monkeypatch, expired):
     from datetime import timedelta
     from unittest.mock import AsyncMock
     from app.config import Settings
@@ -670,7 +671,8 @@ async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_
     monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", "HX" + "2" * 32)
     monkeypatch.setenv("DEFER_CALL_CALENDAR_SYNC", "true")
     settings = Settings(_env_file=None, public_webhook_base_url="https://example.invalid")
-    site = {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"}
+    site = {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test",
+            "phone": "+12025550123"}
     try:
         async with workspace_scoped_session(ws) as db:
             call = await db.get(CallSession, seeded["call_session"].id)
@@ -706,10 +708,29 @@ async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_
         assert await whatsapp.claim(ws) == task_id
         await whatsapp.submit(settings, uuid.uuid4(), task_id)
         send.assert_not_awaited()
+        if expired:
+            # Advance only the worker clock after the last claim, leaving the
+            # queued snapshot and the committed slot identical.
+            class LateClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return (slot + timedelta(minutes=1)).astimezone(tz)
+
+            monkeypatch.setattr(whatsapp, "datetime", LateClock)
+            await whatsapp.submit(settings, ws, task_id)
+            send.assert_not_awaited()
+            async with workspace_scoped_session(ws) as db:
+                task = await db.get(FollowUpTask, task_id)
+                assert task.status == "failed"
+                assert task.payload["error"] == "No active appointment"
+            return
         for _ in range(2):
             await whatsapp.submit(settings, ws, task_id)
         send.assert_awaited_once()
-        assert send.await_args.kwargs["content_variables"]["4"].endswith(site["maps_url"])
+        assert send.await_args.kwargs["content_variables"]["4"] == (
+            f"East · Example Road · {site['maps_url']} · {site['phone']}"
+        )
+        assert send.await_args.kwargs["body"].count(site["phone"]) == 1
         assert send.await_args.kwargs["content_variables"]["1"] == "Example Clinic"
         assert "West" not in send.await_args.kwargs["body"]
         assert await whatsapp.claim(ws) is None
