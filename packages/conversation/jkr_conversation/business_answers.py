@@ -250,9 +250,17 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
             terms = set(re.findall(r"\w+", specific[1])) - {"the", "a", "an", "your", "it", "that"}
             if terms and not terms.issubset(re.findall(r"\w+", value.casefold())):
                 return None  # Let document retrieval check before quoting unrelated rates.
-        matches = [entry.strip() for entry in entries if any(
-            word in re.findall(r"\w+", text) for word in re.findall(r"\w{4,}", entry.casefold())
-        )]
+        # Python's word class splits Indic vowel marks. Prefer a complete
+        # published label before the amount over partial word matching.
+        matches = []
+        for entry in entries:
+            label = re.split(r"[₹0-9]", entry, maxsplit=1)[0].strip(" :-").casefold()
+            if label and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", text):
+                matches.append(entry.strip())
+        if not matches:
+            matches = [entry.strip() for entry in entries if any(
+                word in re.findall(r"\w+", text) for word in re.findall(r"\w{4,}", entry.casefold())
+            )]
         if len(matches) == 1 and all(re.search(r"\d", entry) for entry in entries):
             value = matches[0]
     if topic == "description":

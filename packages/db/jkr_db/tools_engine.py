@@ -276,7 +276,8 @@ async def _dispatch(
             if tool_input.get("map_task"):
                 if session.is_mock:
                     raise ToolInputError("Cannot send a real location from a simulation")
-                choices = (session.state.get("business_profile") or {}).get("branches", [])
+                from jkr_db.business_evidence import public_profile
+                choices = public_profile(session.state.get("business_profile") or {}).get("branches", [])
                 selected = [b for b in choices if b.get("name") == tool_input.get("branch")]
                 if len(selected) != 1 or not selected[0].get("maps_url"):
                     raise ToolInputError("No approved location")

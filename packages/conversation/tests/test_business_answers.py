@@ -270,3 +270,17 @@ async def test_unknown_service_is_not_quoted_as_cleaning(monkeypatch):
     )
     assert "whitening" in result.reply_text and "1000" not in result.reply_text
     assert not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("field,value", [
+    ("address", "Your verified clinic address"), ("landmark", "Actual nearby landmark"),
+    ("phone", "Example phone number"), ("address", " SAMPLE  business Address "),
+])
+async def test_form_examples_do_not_reach_speech_or_generation(field, value):
+    from jkr_conversation.business_answers import approved_context
+
+    branch = {"name": "East", "address": "Garden Road", field: value}
+    result = await turn(conversation({"branches": [branch]}), "Where is your hospital located?")
+    assert value.strip() not in result.reply_text
+    assert value.strip() not in approved_context(result.state, "address", NOW)
+    assert ("Garden Road" in result.reply_text) == (field != "address")

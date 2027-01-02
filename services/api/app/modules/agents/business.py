@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from jkr_db.business_evidence import contains_example
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
@@ -83,6 +84,8 @@ class BusinessProfile(BaseModel):
 
     @model_validator(mode="after")
     def check_profile(self) -> Self:
+        if contains_example(self.model_dump()):
+            raise ValueError("Remove example details or replace them with verified business information")
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError) as error:

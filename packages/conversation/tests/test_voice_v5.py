@@ -161,3 +161,36 @@ async def test_acceptance_explicit_confirmation_after_time_correction(reply):
 def test_acceptance_qualified_confirmation_is_not_consent(reply):
     from jkr_conversation.appointment_confirmation import _YES, booking_answer
     assert booking_answer(reply) not in _YES
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("IBM AESB.", "repeat"), ("At 5 PM IST IBM IST recognition message.", "repeat"),
+    ("I'll be right back.", "pause"), ("Wait, I have another question.", "pause"), ("Wait", "pause"),
+])
+async def test_interruption_preserves_corrected_time_without_authorizing(text, reason):
+    slot = await turn("Book an appointment Sunday at 6 PM")
+    result = await turn(text, slot.state)
+    assert result.planner_reason == reason
+    assert result.state["known_fields"]["preferred_time"] == "6:00 PM"
+    assert not result.state.get("pending_slot_iso") and not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("text", ["No", "వద్దు", "नहीं", "Stop"])
+async def test_negative_short_reply_never_books(text):
+    slot = await turn("Book an appointment Sunday at 6 PM")
+    result = await turn(text, slot.state)
+    assert result.call_should_end and not result.tool_calls_requested
+
+
+@pytest.mark.parametrize("text,clock", [
+    ("At 5 p.m. IST.", "5:00 PM"), ("5 PM", "5:00 PM"), ("6 PM IST", "6:00 PM"),
+    ("ఆదివారం సాయంత్రం ఐదు గంటలకు", "5:00 PM"), ("रविवार शाम पाँच बजे", "5:00 PM"),
+])
+async def test_short_day_then_explicit_time(text, clock):
+    first = await turn("Book an appointment")
+    day = await turn("Sunday", first.state)
+    result = await turn(text, day.state)
+    assert result.state["pending_appointment_slot"][1] == clock
+    changed = await turn("Actually tomorrow", result.state)
+    assert changed.state["pending_appointment_slot"] == ["tomorrow", clock]
+    assert not changed.tool_calls_requested
