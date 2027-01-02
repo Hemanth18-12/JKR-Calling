@@ -18,7 +18,9 @@ const server=http.createServer((req,res)=>{
     voice_readiness:{'te-IN':{ready:false,speech_blockers:[],call_blockers:['Disabled for offline testing'],warnings:[],stt_routes:['sarvam'],tts_routes:['sarvam']}},
     whatsapp:{enabled:false,blockers:[]},
   }
-  const body=path.endsWith('/admin/coins/overview')?{users:[],revenue_by_tier:[]}:
+  const body=path.endsWith('/agents')?[agent]:
+    path.endsWith('/live-call/incoming/'+id)?{enabled:false,mode:'shared',name:'Fixture store',aliases:[],hours:{},max_seconds:120,outside_hours:'reject',callback_allowed:false,timezone:'Asia/Kolkata',problems:[]}:
+    path.endsWith('/admin/coins/overview')?{users:[],revenue_by_tier:[]}:
     path.endsWith('/provider-diagnostics')?snapshot:
     path.endsWith('/campaigns/'+id)?{id,status:'draft',objective:'book_appointment',name:'Sample campaign',contact_counts:[],is_dry_run:true}:
     path.endsWith('/compliance/overview')?{calling_window_start:'09:00',calling_window_end:'18:00',consent_purpose_breakdown:[]}:
@@ -31,11 +33,11 @@ const server=http.createServer((req,res)=>{
   res.end(JSON.stringify(body))
 })
 async function run(){
-  const dir=process.cwd()+'/../JKR-v3-screens'
+  const dir=process.env.JKR_SCREEN_DIR||process.cwd()+'/../JKR-v3-screens'
   fs.mkdirSync(dir,{recursive:true})
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true})
   try {
-    for(const width of [360,390,768,1024,1440]){
+    for(const width of [360,390,412,768,1024,1440]){
       const ctx=await browser.newContext({viewport:{width,height:900},serviceWorkers:'block'})
       await ctx.route('**/*',r=>[web,api].includes(new URL(r.request().url()).origin)?r.continue():r.abort())
       await ctx.addCookies([{name:'session',value:'mock',url:web}])
@@ -57,11 +59,11 @@ async function run(){
       })
       let errors=[]
       page.on('pageerror',e=>errors.push(e.message))
-      const paths = ['/','/signup','/app/dashboard','/app/agents','/app/agents/new','/app/agents/'+id+'/test',
+      const paths = ['/','/signup','/login','/app/agents/'+id+'/incoming','/app/dashboard','/app/agents','/app/agents/new','/app/agents/'+id+'/test',
         '/app/agents/'+id+'/business','/app/contacts','/app/calls/'+id,'/app/knowledge/documents','/app/appointments',
         '/app/billing','/app/calls','/app/integrations','/account-deletion']
       if(width===360 || width===1440){
-        paths.push('/security','/features','/admin','/industries','/pricing','/login','/app/settings','/app/widget',
+        paths.push('/security','/features','/admin','/industries','/pricing','/app/settings','/app/widget',
           '/app/usage','/app/compliance','/app/team','/app/knowledge','/app/follow-ups','/app/campaigns','/app/handoffs',
           '/app/analytics','/app/calls/live','/app/admin/coins','/app/agents/'+id,
           ...['tools','versions','voice','knowledge','persona'].map(p=>'/app/agents/'+id+'/'+p),
@@ -75,6 +77,9 @@ async function run(){
         console.log(width,path,result.status(),page.url().slice(web.length),summary,errors)
         const expected = path === '/app/knowledge' ? '/app/knowledge/documents' : path === '/admin/login' ? '/admin' : path
         if(result.status()!==200 || summary[0]>width || errors.length || page.url()!==web+expected) throw new Error(path)
+        if(path.endsWith('/incoming')){
+          await page.getByText('Answering hours',{exact:true}).waitFor({timeout:3000})
+        }
         if(path.endsWith('/business')){
           await page.getByText('1. Business details').waitFor({timeout:3000})
           await page.keyboard.press('Tab')
@@ -130,6 +135,7 @@ async function run(){
           if(await page.locator('audio').count()) throw new Error('Unexpected audio')
         }
         if(path.endsWith('/appointments')){
+          await page.getByText('WhatsApp · queued',{exact:true}).first().waitFor({timeout:3000})
           await page.getByRole('button',{name:'Reschedule'}).first().click({timeout:3000})
           await page.locator('#apt-time').fill('16:00')
           await page.getByRole('button',{name:'Cancel',exact:true}).last().click()
