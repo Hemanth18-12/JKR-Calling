@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import logging
 import os
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException, status
 from jkr_db.models.coins import CoinTopupRequest, CoinTransaction, CoinWallet
@@ -32,6 +34,7 @@ from app.modules.coins.whatsapp_service import (
 )
 
 logger = logging.getLogger("jkr.coins.service")
+ADMIN_EMAIL = "jkrcalling4@gmail.com"
 
 SCREENSHOTS_DIR = Path(__file__).resolve().parents[4] / "storage" / "screenshots"
 SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -190,38 +193,15 @@ async def create_topup_request(
         )
 
     utr_clean = (payload.utr_reference or "").strip()
-    if len(utr_clean) < 4:
+    if len(utr_clean) < 4 or any(ch.isspace() for ch in utr_clean):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "A valid payment reference is required.")
 
-    # Duplicate prevention: Check if identical pending request was created in the last 10 minutes
-    from datetime import timedelta
-    ten_mins_ago = datetime.now(UTC) - timedelta(minutes=10)
-    dup_res = await db.execute(
-        select(CoinTopupRequest, Workspace.name, User.email)
-        .join(Workspace, Workspace.id == CoinTopupRequest.workspace_id)
-        .join(User, User.id == CoinTopupRequest.user_id)
-        .where(
-            CoinTopupRequest.workspace_id == workspace_id,
-            CoinTopupRequest.user_id == user_id,
-            CoinTopupRequest.tier_id == tier.id,
-            func.lower(func.trim(CoinTopupRequest.utr_reference)) == utr_clean.lower(),
-            CoinTopupRequest.status == "pending",
-            CoinTopupRequest.created_at >= ten_mins_ago,
-        )
-        .order_by(desc(CoinTopupRequest.created_at))
-        .limit(1)
-    )
-    dup_row = dup_res.first()
-    if dup_row is not None:
-        existing_topup, ws_name, u_email = dup_row
-        return _to_topup_out(existing_topup, ws_name, u_email)
-
-    # Decode base64 screenshot with size + magic-byte validation
+    # Bound the full request field, including its optional data URI prefix.
+    if len(payload.screenshot_base64) > MAX_SCREENSHOT_BASE64_CHARS:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Screenshot exceeds 5 MB limit.")
     data_str = payload.screenshot_base64.strip()
     if "," in data_str:
         data_str = data_str.split(",", 1)[1].strip()
-    if len(data_str) > MAX_SCREENSHOT_BASE64_CHARS:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Screenshot exceeds 5 MB limit.")
 
     try:
         image_bytes = base64.b64decode(data_str, validate=True)
@@ -241,10 +221,47 @@ async def create_topup_request(
             "Unsupported screenshot format. Upload a PNG, JPEG, or WebP image.",
         )
     ext, _media_type = detected
+    # Reject truncated containers rather than accepting just their magic bytes.
+    complete = {
+        ".png": len(image_bytes) >= 57 and image_bytes[12:16] == b"IHDR"
+        and b"IDAT" in image_bytes and image_bytes.endswith(b"IEND\xaeB`\x82"),
+        ".jpg": len(image_bytes) >= 32 and b"\xff\xda" in image_bytes and image_bytes.endswith(b"\xff\xd9"),
+        ".webp": len(image_bytes) >= 20 and image_bytes[12:16] in {b"VP8 ", b"VP8L", b"VP8X"}
+        and int.from_bytes(image_bytes[4:8], "little") == len(image_bytes) - 8,
+    }
+    if not complete[ext]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Incomplete screenshot file.")
+
+    # Persist a content fingerprint in the existing private filename field. Older
+    # UUID-only proofs remain readable and covered by the reference check.
+    digest = hashlib.sha256(image_bytes).hexdigest()
+    reference = utr_clean.lower()
+    if db.get_bind().dialect.name == "postgresql":
+        # Serialize submissions even when the same proof has a different UTR.
+        # Acquire locks in a consistent order across workspaces.
+        for key in ("topup:" + reference, "proof:" + digest):
+            await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(key))))
+
+    matches = await db.scalars(select(CoinTopupRequest).where(
+        CoinTopupRequest.status.in_(("pending", "approved")),
+        or_(func.lower(func.trim(CoinTopupRequest.utr_reference)) == reference,
+            CoinTopupRequest.screenshot_path.startswith(digest + "-")),
+    ).limit(2))
+    existing = matches.all()
+    if existing:
+        prior = existing[0]
+        if (len(existing) == 1 and prior.status == "pending"
+                and prior.workspace_id == workspace_id and prior.user_id == user_id
+                and prior.tier_id == tier.id and (prior.utr_reference or "").strip().lower() == reference
+                and prior.screenshot_path.startswith(digest + "-")):
+            ws_name = await db.scalar(select(Workspace.name).where(Workspace.id == workspace_id))
+            email = await db.scalar(select(User.email).where(User.id == user_id))
+            return _to_topup_out(prior, ws_name, email)
+        raise HTTPException(status.HTTP_409_CONFLICT, "Payment reference or proof already submitted.")
 
     req_id = uuid.uuid4()
     req_code = generate_short_request_code(req_id)
-    filename = f"{req_id}{ext}"
+    filename = f"{digest}-{req_id}{ext}"
     file_path = resolve_screenshot_path(filename)
     file_path.write_bytes(image_bytes)
 
@@ -613,26 +630,24 @@ async def reconcile_stuck_calls(
         if cs.answered_at is None:
             # Customer never answered — zero charge
             cs.status = "no_answer"
-            cs.end_reason = "reconciled_unanswered_timeout"
+            cs.end_reason = "unanswered_timeout"
             cs.ended_at = now
             cs.duration_seconds = 0
         else:
-            # Answered but webhook was lost — cap at reasonable max or elapsed
+            # The provider disconnect callback was lost.
             cs.status = "completed"
             cs.end_reason = "reconciled_stuck_timeout"
             cs.ended_at = now
-            # Cap at 5 minutes (300s) default max session if hung
-            elapsed = int((now - cs.answered_at).total_seconds())
-            cs.duration_seconds = min(300, max(0, elapsed))
-            if limit:
-                # A lost disconnect callback must not bill the reception stage,
-                # time spent waiting for reconciliation, or a greeting-only call.
-                from jkr_db.models.calls import CallTurn
-                last = await db.scalar(select(func.max(CallTurn.ended_at)).where(
-                    CallTurn.workspace_id == cs.workspace_id, CallTurn.call_session_id == cs.id,
-                    CallTurn.speaker == "customer", func.trim(CallTurn.text) != "",
-                ))
-                cs.duration_seconds = min(limit, max(0, int((last - cs.answered_at).total_seconds()))) if last else 0
+            # Apply the same evidence requirement to outbound and inbound
+            # sessions. A missing disconnect event is not customer talk time.
+            from jkr_db.models.calls import CallTurn
+
+            last = await db.scalar(select(func.max(CallTurn.ended_at)).where(
+                CallTurn.workspace_id == cs.workspace_id, CallTurn.call_session_id == cs.id,
+                CallTurn.speaker == "customer", func.trim(CallTurn.text) != "",
+            ))
+            elapsed = max(0, int((min(last, now) - cs.answered_at).total_seconds())) if last else 0
+            cs.duration_seconds = min(limit or 300, elapsed)
 
         # Zero-duration calls also need to release reservations.
         await deduct_call_coins(
@@ -659,7 +674,7 @@ async def get_screenshot_file_path(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Screenshot not found.")
 
     # Access security: creator, workspace member with billing:view, or platform super admin
-    is_admin = user.is_platform_super_admin and user.email.strip().lower() == "jkrcalling4@gmail.com"
+    is_admin = user.is_platform_super_admin and user.email.strip().lower() == ADMIN_EMAIL
     if not is_admin and topup.user_id != user.id:
         from jkr_db.models.tenancy import Permission, RolePermission, WorkspaceMember
 

@@ -28,15 +28,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/coins", tags=["coins"])
 admin_router = APIRouter(prefix="/admin/coins", tags=["admin-coins"])
 
-ADMIN_EMAIL = "jkrcalling4@gmail.com"
-
 
 def require_super_admin(auth: AuthContext = Depends(get_auth_context)) -> AuthContext:
     clean_email = auth.user.email.strip().lower()
-    if not auth.user.is_platform_super_admin or clean_email != ADMIN_EMAIL:
+    if not auth.user.is_platform_super_admin or clean_email != service.ADMIN_EMAIL:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            f"Access restricted: Only {ADMIN_EMAIL} is authorized to access platform administration.",
+            "Access restricted to authorized platform administrators.",
         )
     return auth
 
