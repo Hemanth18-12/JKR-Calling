@@ -198,6 +198,26 @@ async def test_published_profile_live(question, expected):
     assert "Would you be interested" not in result.reply_text
 
 
+@pytest.mark.parametrize("mode", ["legacy", "fast"])
+@pytest.mark.parametrize("question", [
+    stem + punctuation
+    for stem in (
+        "What are your services", "What are your products", "What are your courses",
+        "What services do you provide", "Tell me about your services", "Which services are available",
+        "What all services do you have", "What are your dental services",
+        "Can you explain your services", "What do you do",
+    )
+    for punctuation in ("", ".", "?")
+])
+async def test_services_question_after_permission_uses_catalog(mode, question):
+    opening = await turn(conversation(DENTAL), "Yes?", mode)
+    answer = await turn(opening.state, question, mode)
+    assert answer.state["last_turn_debug"]["business_source"] == "services"
+    assert "fillings" in answer.reply_text
+    assert "would you be interested" not in answer.reply_text.casefold()
+    assert not answer.call_should_end
+
+
 async def test_repeat_then_correct_slot():
     first = await turn(conversation(DENTAL), "Which services do you provide?")
     second = await turn(first.state, "Explain the same information in Telugu.")

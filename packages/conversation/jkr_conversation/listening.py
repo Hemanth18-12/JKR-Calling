@@ -4,8 +4,8 @@ from .language import get_language_profile
 
 THANKS = {"thank you", "thanks", "thanks a lot", "thank you very much", "ధన్యవాదాలు", "థాంక్స్", "धन्यवाद", "शुक्रिया"}
 BUSY = {"i am busy", "i'm busy", "busy now", "ఇప్పుడు బిజీగా ఉన్నాను", "मैं व्यस्त हूँ", "अभी बिजी हूँ"}
-_PAUSE = {"wait", "please wait", "one minute", "hold on", "let me think", "ఒక్క నిమిషం", "ఆగండి", "एक मिनट", "रुकिए"}
-_CONFUSED = {"i am not getting why", "i'm not getting why", "i don't understand", "why are you calling",
+_PAUSE = {"i'll be right back", "wait, i have another question", "wait", "please wait", "one minute", "hold on", "let me think", "ఒక్క నిమిషం", "ఆగండి", "एक मिनट", "रुकिए"}
+_CONFUSED = {"i am not getting why", "i'm not getting why", "i don't understand", "why are you calling", "why are you calling me",
              "what is this about", "i'm confused", "అర్థం కాలేదు", "ఎందుకు కాల్ చేశారు", "समझ नहीं आया", "क्यों फोन किया"}
 _LINES = {
     "pause": ("Take your time.", "సరే అండి, ఆలోచించండి.", "जी, आराम से सोचिए।",

@@ -13,6 +13,7 @@ from jkr_conversation.language import get_language_profile
 # A task unrelated to a clinic could be relevant to a training or service business.
 # Only redirect these high-confidence cases when the public offering has no match.
 _PATTERNS = (
+    (r"\bprime minister\b|ప్రధానమంత్రి|प्रधानमंत्री", r"government|civics|politics|prime minister|ప్రధానమంత్రి|प्रधानमंत्री"),
     (r"\b(?:java|python|javascript|c\+\+|coding|programming)\b.{0,40}(?:question|problem|code|program|help|solve|debug|సమస్య|प्रश्न|सवाल)"
      r"|(?:write|solve|debug|generate).{0,40}\b(?:code|java|python|javascript|program)\b"
      r"|ప్రోగ్రామింగ్|కోడింగ్|प्रोग्रामिंग|कोडिंग",
