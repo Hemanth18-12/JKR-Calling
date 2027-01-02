@@ -651,7 +651,8 @@ async def test_live_interest_to_exact_booking_receipt(enabled):
 
 
 @pytest.mark.asyncio
-async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_once(monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_once(monkeypatch, expired):
     from datetime import timedelta
     from unittest.mock import AsyncMock
     from app.config import Settings
@@ -670,7 +671,8 @@ async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_
     monkeypatch.setenv("TWILIO_WHATSAPP_APPOINTMENT_CONTENT_SID_EN", "HX" + "2" * 32)
     monkeypatch.setenv("DEFER_CALL_CALENDAR_SYNC", "true")
     settings = Settings(_env_file=None, public_webhook_base_url="https://example.invalid")
-    site = {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test"}
+    site = {"name": "East", "address": "Example Road", "maps_url": "https://maps.app.goo.gl/test",
+            "phone": "+12025550123"}
     try:
         async with workspace_scoped_session(ws) as db:
             call = await db.get(CallSession, seeded["call_session"].id)
@@ -706,12 +708,239 @@ async def test_confirmation_waits_for_workspace_consent_then_sends_saved_branch_
         assert await whatsapp.claim(ws) == task_id
         await whatsapp.submit(settings, uuid.uuid4(), task_id)
         send.assert_not_awaited()
+        if expired:
+            # Advance only the worker clock after the last claim, leaving the
+            # queued snapshot and the committed slot identical.
+            class LateClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return (slot + timedelta(minutes=1)).astimezone(tz)
+
+            monkeypatch.setattr(whatsapp, "datetime", LateClock)
+            await whatsapp.submit(settings, ws, task_id)
+            send.assert_not_awaited()
+            async with workspace_scoped_session(ws) as db:
+                task = await db.get(FollowUpTask, task_id)
+                assert task.status == "failed"
+                assert task.payload["error"] == "No active appointment"
+            return
         for _ in range(2):
             await whatsapp.submit(settings, ws, task_id)
         send.assert_awaited_once()
-        assert send.await_args.kwargs["content_variables"]["4"].endswith(site["maps_url"])
+        assert send.await_args.kwargs["content_variables"]["4"] == (
+            f"East · Example Road · {site['maps_url']} · {site['phone']}"
+        )
+        assert send.await_args.kwargs["body"].count(site["phone"]) == 1
         assert send.await_args.kwargs["content_variables"]["1"] == "Example Clinic"
         assert "West" not in send.await_args.kwargs["body"]
         assert await whatsapp.claim(ws) is None
+    finally:
+        await _cleanup(ws)
+
+
+# V5 scripted acceptance. These local profiles and customer turns are fictional.
+_DIALOGUES = {'en-IN': ['Yes, you can talk now.',
+           'What are your services?',
+           'Which doctors are available?',
+           'How much does dental cleaning cost?',
+           'Are there any discounts?',
+           'Where is your hospital located?',
+           'Can you explain what a root canal is?',
+           'Who is the Prime Minister?',
+           'Why are you calling me?',
+           'I want to book an appointment.',
+           'Sunday works.',
+           'At 5 PM IST.',
+           'Actually, change it to 6 PM.',
+           'Before confirming, tell me the consultation fee.',
+           'Okay, continue with my appointment.',
+           'Yes, I confirm my appointment.',
+           'Thank you, goodbye.'],
+ 'te-IN': ['మాట్లాడండి',
+           'మీ సేవలు ఏమిటి?',
+           'ఏ డాక్టర్లు అందుబాటులో ఉన్నారు?',
+           'పళ్లు శుభ్రం చేయడానికి ఎంత ఖర్చు?',
+           'రాయితీ ఉందా?',
+           'మీ ఆసుపత్రి ఎక్కడ ఉంది?',
+           'రూట్ కెనాల్ అంటే ఏమిటి?',
+           'ప్రధానమంత్రి ఎవరు?',
+           'ఎందుకు కాల్ చేశారు?',
+           'నాకు అపాయింట్\u200cమెంట్ కావాలి.',
+           'ఆదివారం',
+           'సాయంత్రం ఐదు గంటలకు',
+           'సాయంత్రం ఆరు గంటలకు మార్చండి.',
+           'ముందు వైద్యుని ఫీజు ఎంత?',
+           'సరే, నా అపాయింట్\u200cమెంట్ కొనసాగించండి.',
+           'అవును',
+           'బై అండి'],
+ 'te-en-IN': ['అవును',
+              'మీ services ఏంటి?',
+              'ఏ doctors available?',
+              'Dental cleaning ధర ఎంత?',
+              'Discounts ఉన్నాయా?',
+              'మీ hospital ఎక్కడ ఉంది?',
+              'Root canal అంటే ఏంటి?',
+              'Prime Minister ఎవరు?',
+              'ఎందుకు కాల్ చేశారు?',
+              'Appointment book చేయండి.',
+              'Sunday works.',
+              'At 5 PM IST.',
+              '6 PM కి మార్చండి.',
+              'ముందు consultation fee చెప్పండి.',
+              'Okay, continue with my appointment.',
+              'Yes, I confirm my appointment.',
+              'బై అండి'],
+ 'hi-IN': ['हाँ बोलिए',
+           'आपकी सेवाएं क्या हैं?',
+           'कौन से डॉक्टर उपलब्ध हैं?',
+           'दांतों की सफाई का कितना खर्च है?',
+           'कोई छूट है?',
+           'आपका अस्पताल कहाँ है?',
+           'रूट कैनाल क्या है?',
+           'प्रधानमंत्री कौन हैं?',
+           'क्यों फोन किया?',
+           'मुझे अपॉइंटमेंट चाहिए।',
+           'रविवार',
+           'शाम पाँच बजे',
+           'शाम छह बजे कर दीजिए।',
+           'पहले डॉक्टर की फीस बताइए।',
+           'ठीक है, मेरी अपॉइंटमेंट जारी रखें।',
+           'हाँ',
+           'अलविदा'],
+ 'hi-en-IN': ['हाँ',
+              'आपकी services क्या हैं?',
+              'कौन से doctors available हैं?',
+              'Dental cleaning की fees क्या है?',
+              'कोई discounts हैं?',
+              'आपका hospital कहाँ है?',
+              'Root canal क्या है?',
+              'Prime Minister कौन हैं?',
+              'क्यों फोन किया?',
+              'मेरा appointment बुक कर दीजिए।',
+              'Sunday works.',
+              'At 5 PM IST.',
+              '6 PM कर दीजिए।',
+              'पहले consultation fee बताइए।',
+              'Okay, continue with my appointment.',
+              'Yes, I confirm my appointment.',
+              'अलविदा']}
+_LOCAL_FACTS = {
+    "te-IN": ("పళ్లు శుభ్రం చేయడం, పళ్లకు పూతలు, దంతాల సవరణ", "ఆదివారం మధ్యాహ్నం 3 నుంచి 7 వరకు డాక్టర్ రావు",
+              "వైద్యుని ఫీజు 400 రూపాయలు; పళ్లు శుభ్రం చేయడానికి 1000 రూపాయలు",
+              "రూట్ కెనాల్", "దంతం లోపలి భాగానికి చేసే చికిత్స. మీకు అవసరమా అనేది వైద్యుడిని అడగండి."),
+    "hi-IN": ("दांतों की सफाई, फिलिंग और ब्रेसेज़", "रविवार को दोपहर 3 से शाम 7 तक डॉ. राव",
+              "डॉक्टर की फीस 400 रुपये; दांतों की सफाई 1000 रुपये",
+              "रूट कैनाल", "यह दाँत के अंदर का इलाज है। अपनी ज़रूरत के बारे में डॉक्टर से पूछें।"),
+}
+
+
+@pytest.mark.parametrize("language", list(_DIALOGUES))
+async def test_fictional_dental_dialogue_with_committed_slot(language, monkeypatch):
+    import json
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import select
+    from app.config import Settings
+    from app.modules.agents.business import BusinessProfile
+    from app.modules.live_call.transport import transitional_bridge as bridge
+    from jkr_conversation.sales_flow import outbound_opening
+    from jkr_conversation.state import new_conversation_state
+    from jkr_db.models.agents import AgentVersion
+    from jkr_db.models.calls import CallSession
+    from jkr_db.models.tools import Appointment, FollowUpTask
+    from jkr_db.session import workspace_scoped_session
+
+    # Pin the conversational clock to the Saturday before a strictly future Sunday.
+    zone = ZoneInfo("Asia/Kolkata")
+    now = datetime.now(zone)
+    sunday = (now + timedelta(days=7 - now.isoweekday() or 7)).replace(
+        hour=18, minute=0, second=0, microsecond=0
+    )
+    saturday = sunday - timedelta(days=1, hours=6)
+    process = bridge.process_turn
+
+    async def at_saturday(*args, **kwargs):
+        return await process(*args, now=saturday.astimezone(UTC), **kwargs)
+
+    monkeypatch.setattr(bridge, "process_turn", at_saturday)
+    monkeypatch.setenv("APPOINTMENT_REMINDERS_ENABLED", "false")
+    services, doctors, prices, topic, explanation = _LOCAL_FACTS.get(language, (
+        "Cleaning, fillings and braces", "Dr Rao on Sundays 3–7 PM",
+        "Consultation 400 rupees; Dental cleaning 1000 rupees", "Root canal",
+        "A root canal treats the inside of a tooth. Please ask our dentist about your case.",
+    ))
+    profile = BusinessProfile(
+        category="Dental clinic", business_type="clinic", timezone="Asia/Kolkata", services=services,
+        prices=prices, facts={"Doctor availability": doctors, topic: explanation},
+        branches=[{"name": "East", "address": "10 Fictional Lane, Test City"}],
+    )
+    seed = await _seed_workspace_agent_and_call()
+    ws, call = seed["workspace_id"], seed["call_session"]
+    name = "Aaha Dental Care"
+    runtime = {"business_identity": name, "recent_turns": [], "next_sequence_index": 1}
+    settings = Settings(_env_file=None, enable_live_calls=False)
+    opening = outbound_opening(name, "book_appointment", None, language)
+    assert name in opening and "?" in opening
+    log = [("Agent", opening)]
+    try:
+        async with workspace_scoped_session(ws) as db:
+            current = await db.get(CallSession, call.id)
+            version = await db.get(AgentVersion, call.agent_version_id)
+            assert version.status == "published"
+            version.escalation_policy = {"business_profile": profile.model_dump()}
+            current.language = language
+            current.state = dict(
+                new_conversation_state(objective="book_appointment", language=language),
+                live_real_call=True, sales_stage="permission", timezone=profile.timezone,
+                started_at=saturday.isoformat(), business_identity=name,
+                business_profile=version.escalation_policy["business_profile"],
+            )
+        for index, speech in enumerate(_DIALOGUES[language]):
+            async with workspace_scoped_session(ws) as db:
+                turn = await bridge.process_known_transcript_turn(
+                    db, workspace_id=ws, agent_id=call.agent_id, call_session_id=call.id,
+                    speech_result=speech, stt_metadata={}, redis_state=runtime, settings=settings,
+                )
+            # Inspect the receipt from another transaction before treating the response as spoken.
+            async with workspace_scoped_session(ws) as db:
+                rows = (await db.scalars(select(Appointment).where(Appointment.workspace_id == ws))).all()
+                state = (await db.get(CallSession, call.id)).state
+                assert len(rows) == int(index >= 15)
+                assert not state.get("tool_results", {}).get("create_human_callback")
+                if index >= 15:
+                    receipt = state["tool_results"]["book_appointment"]
+                    assert str(rows[0].id) == str(receipt["appointment_id"])
+                    assert rows[0].scheduled_for == sunday
+            reply = turn.reply_text
+            log.extend([("Caller", speech), ("Agent", reply)])
+            assert not any(term in reply.casefold() for term in (
+                "would you be interested", "ఆసక్తి ఉందా", "interest ఉందా", "interest है", "दिलचस्पी है",
+            )), (index, reply)
+            if index < 15:
+                assert not turn.force_close
+            if index in (1, 2, 3, 5, 6):
+                assert {1: services.split(",")[0], 2: "3", 3: "1000", 5: "Fictional Lane",
+                        6: explanation.split(".")[0].split("।")[0]}[index] in reply, (index, reply)
+            if index == 3:
+                assert "400" not in reply
+            if index == 7:
+                assert name in reply
+            if index == 11:
+                assert "5:00 PM" in reply
+            if index >= 12:
+                assert "5:00 PM" not in reply and "5 PM" not in reply
+            if index in (12, 14):
+                assert "6:00 PM" in reply and state.get("pending_slot_iso")
+            if index == 13:
+                assert "400" in reply and "1000" not in reply and not state.get("pending_slot_iso")
+            if index == 15:
+                assert "6 PM" in reply
+            if index == 16:
+                assert turn.force_close and "?" not in reply
+        async with workspace_scoped_session(ws) as db:
+            tasks = (await db.scalars(select(FollowUpTask).where(FollowUpTask.workspace_id == ws))).all()
+            assert len(tasks) == 1 and tasks[0].payload["appointment_id"] == str(rows[0].id)
+        print("REPLAY", json.dumps([language, log, str(rows[0].id), sunday.isoformat()], ensure_ascii=False))
     finally:
         await _cleanup(ws)

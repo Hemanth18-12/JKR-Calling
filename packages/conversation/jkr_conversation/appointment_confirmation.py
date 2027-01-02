@@ -75,6 +75,9 @@ def slot_words(text: str) -> str:
 def booking_detail(text: str) -> bool:
     """A standalone answer or correction during scheduling, not a general question."""
     words = re.sub(r"^(?:actually[, ]+)?(?:change|move|switch) (?:(?:that|the|my) appointment|it|the time|the date) to ", "", slot_words(text))
+    # An explicit replacement during slot collection takes precedence
+    # over the generic Telugu rescheduling objection.
+    words = re.sub(r"(?: కి)? మార్చండి$", "", words)
     return bool(_DAY.fullmatch(words.removeprefix("next ")) or _CLOCK.fullmatch(words.removeprefix("at ")) or explicit_slot_reply(words))
 
 

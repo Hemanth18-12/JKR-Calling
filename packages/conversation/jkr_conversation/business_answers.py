@@ -22,7 +22,11 @@ _TOPICS = {
     "offer": r"\b(?:discounts?|offers?|deals?|coupons?)\b|రాయితీ|ఆఫర్|డిస్కౌంట్|छूट|ऑफ़र|ऑफर|डिस्काउंट",
     "hours": r"\b(?:opening hours|working hours|business hours|hours|timings?|when do you open|when do you close|what time do you (?:open|close)|open (?:today|tomorrow|on \w+))\b|పని వేళలు|ఎప్పుడు తెరుస్తారు|సమయాలు|తెరిచి|ఎన్ని గంటల వరకు|कब खुल|कब बंद|खुलने का समय|कितने बजे तक",
     "prices": r"\b(?:fees?|costs?|charges?|prices?|pricing|how much)\b|ధర|ఎంత ఖర్చు|ఫీజు|రుసుము|कीमत|शुल्क|फीस|कितना खर्च",
-    "services": r"\b(?:(?:which|what|list|about|details of) (?:the |your |all )?(?:services|products|courses)|what do you offer|services available|services offered|what do you (?:do|sell))\b|సేవలు|ఉత్పత్తులు|సర్వీసులు|ఏ సేవలు|ఏమేం సేవలు|सेवाएँ|सेवाएं|सर्विस|उत्पाद|क्या सेवाएं",
+    "services": (
+        r"\b(?:(?:which|what(?: are)?|list|about|explain|details of) (?:the |your |all )?(?:dental )?"
+        r"(?:services|products|courses)|what do you offer|services available|services offered|what do you (?:do|sell))\b"
+        r"|మీ services|आपकी services|సేవలు|ఉత్పత్తులు|సర్వీసులు|ఏ సేవలు|ఏమేం సేవలు|सेवाएँ|सेवाएं|सर्विस|उत्पाद|क्या सेवाएं"
+    ),
     "Delivery charges": r"\b(?:delivery|shipping) (?:fees?|costs?|charges?)\b|డెలివరీ ఛార్జ్|डिलीवरी चार्ज",
     "Warranty": r"\bwarranty\b|వారంటీ|वारंटी",
     "Returns": r"\breturn policy\b|రిటర్న్ పాలసీ|रिटर्न पॉलिसी",
@@ -159,6 +163,18 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
     if re.search(r"\b(?:emergency|pain|urgent|expensive|cancel|reschedule|book|call me|my address|not interested)\b|నొప్పి|दर्द", text):
         return None
     topics = {key for key, pattern in _PATTERNS.items() if pattern.search(text)}
+    # A named published fact can answer a direct definition question. Never
+    # infer a treatment, price or diagnosis from a partial catalogue match.
+    if not topics:
+        definition = re.fullmatch(
+            r"(?:(?:can you )?explain what (?:a |an )?(.+?) is|what is (?:a |an )?(.+?)|"
+            r"(.+?) (?:అంటే ఏమిటి|అంటే ఏంటి|क्या है))[?.!।]*", text,
+        )
+        if definition:
+            subject = next(part for part in definition.groups() if part)
+            for key, value in (profile.get("facts") or {}).items():
+                if key.casefold() == subject and value:
+                    return BusinessAnswer(key, value, f"facts.{key}")
     if not topics and re.search(r"\b(?:which|what|who) doctors?\b", text):
         topics.add("Doctors")
     if not topics and re.search(r"\b(?:explain|repeat|say|tell).*(?:in telugu|in hindi)\b", text):
@@ -215,6 +231,10 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
         return unknown if topic == "offer" else None  # let normal document retrieval try
     if topic == "services":
         catalog = value.rstrip(".")
+        items = re.split(r"[,;]\s+|\n+", catalog)
+        if (len(items) > 3 and all(len(item.split()) <= 6 for item in items)
+                and not re.search(r"\b(?:all|list|every|full)\b|అన్నీ|सभी", text)):
+            catalog = ", ".join(items[:3])
         return BusinessAnswer(topic, {
             "en-IN": f"We offer {catalog}.",
             "te-IN": f"మా దగ్గర {catalog} అందుబాటులో ఉన్నాయి అండి.",
@@ -230,9 +250,17 @@ def answer_question(state: dict, utterance: str, now: datetime) -> BusinessAnswe
             terms = set(re.findall(r"\w+", specific[1])) - {"the", "a", "an", "your", "it", "that"}
             if terms and not terms.issubset(re.findall(r"\w+", value.casefold())):
                 return None  # Let document retrieval check before quoting unrelated rates.
-        matches = [entry.strip() for entry in entries if any(
-            word in re.findall(r"\w+", text) for word in re.findall(r"\w{4,}", entry.casefold())
-        )]
+        # Python's word class splits Indic vowel marks. Prefer a complete
+        # published label before the amount over partial word matching.
+        matches = []
+        for entry in entries:
+            label = re.split(r"[₹0-9]", entry, maxsplit=1)[0].strip(" :-").casefold()
+            if label and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", text):
+                matches.append(entry.strip())
+        if not matches:
+            matches = [entry.strip() for entry in entries if any(
+                word in re.findall(r"\w+", text) for word in re.findall(r"\w{4,}", entry.casefold())
+            )]
         if len(matches) == 1 and all(re.search(r"\d", entry) for entry in entries):
             value = matches[0]
     if topic == "description":

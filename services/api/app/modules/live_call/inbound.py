@@ -190,6 +190,8 @@ async def _admit(db, route, settings, form, token, *, shared=None, language=None
                  calling_reason="incoming business enquiry")
     business_profile = (version.escalation_policy or {}).get("business_profile")
     if isinstance(business_profile, dict):
+        from jkr_db.business_evidence import public_profile
+        business_profile = public_profile(business_profile)
         state["business_profile"] = business_profile
     if config:
         state.update(callback_allowed=config.callback_allowed and bool(re.fullmatch(E164, form.get("From", ""))), shared_reception=bool(shared))

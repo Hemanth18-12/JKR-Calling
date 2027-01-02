@@ -403,3 +403,13 @@ def test_plain_text_confirmation_contains_committed_booking_reference(monkeypatc
     assert "03-01-2027" in message["body"]
     assert "06:00 PM IST" in message["body"]
     assert message["body"].count(link) == 1
+
+
+@pytest.mark.parametrize("example", [
+    "Your verified clinic address", "Actual nearby landmark", "Example phone number", "Sample business address"
+])
+def test_example_location_never_enters_a_confirmation(appointment, workspace, example):
+    bad = {"name": "East", "address": example, "maps_url": "https://maps.app.goo.gl/test"}
+    assert not notifications.appointment_site({"business_profile": {"branches": [bad]}}, None)
+    with pytest.raises(ValueError, match="example"):
+        notifications.build_appointment_confirmation(appointment, workspace, site=bad)

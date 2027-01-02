@@ -250,6 +250,9 @@ async def process_turn(
     client = llm_client if llm_client is not None else get_default_client()
     latency_ms: dict[str, int] = {}
     new_state = dict(state)
+    if isinstance(new_state.get("business_profile"), dict):
+        from jkr_db.business_evidence import public_profile
+        new_state["business_profile"] = public_profile(new_state["business_profile"])
     new_state["turn_count"] = new_state.get("turn_count", 0) + 1
     sequence_index = new_state["turn_count"]
 
@@ -302,8 +305,8 @@ async def process_turn(
     })
     goodbye = live and answer in {
         "end the call", "please end the call", "hang up", "stop calling", "stop",
-        "goodbye", "bye", "good bye", "bye bye", "ok bye", "okay bye", "thanks bye", "thank you bye",
-        "వీడ్కోలు", "ఉంటాను", "సరే ఉంటాను", "బై", "బాయ్", "బాయ్ అండి", "సెలవు",
+        "goodbye", "bye", "good bye", "bye bye", "ok bye", "okay bye", "thanks bye", "thank you bye", "thank you, goodbye", "thank you goodbye",
+        "వీడ్కోలు", "ఉంటాను", "సరే ఉంటాను", "బై", "బాయ్", "బాయ్ అండి", "బై అండి", "సెలవు",
         "अलविदा", "बाय", "अच्छा बाय", "धन्यवाद नमस्ते",
     }
     if live and (answer in BUSY or (answer in THANKS and (thanked or closing_check))):
@@ -359,7 +362,11 @@ async def process_turn(
         elif answer in NO:
             goodbye = True
     # Unexplained initialisms during slot collection are not appointment details.
-    tokens = customer_utterance.split()
+    tokens = customer_utterance.rstrip(" .!,").split()
+    # Recognizer annotations sometimes leak into the same final as a clock.
+    # Keep the previous fields and revoke the recap instead of replacing the time.
+    if scheduling and re.search(r"\b(?:recognition message|transcription failed|unintelligible)\b", answer):
+        uncertain_transcript = True
     if (scheduling and not (slot_response or callback or booking_request or answer in YES | NO)
             and len(tokens) >= 2 and all(
                 token.isascii() and token.isalpha() and token.isupper() and 2 <= len(token) <= 5
@@ -834,6 +841,12 @@ async def process_turn(
         language=new_state.get("language", "en-IN"), max_sentences=conversation_policy.max_response_sentences,
         _last_acknowledgement=new_state.get("last_acknowledgement"),
     )
+    if goodbye and (new_state.get("tool_results") or {}).get("book_appointment"):
+        raw_reply = {
+            "te-IN": "ధన్యవాదాలు అండి, ఉంటాను.", "te-en-IN": "థాంక్స్ అండి, ఉంటాను.",
+            "hi-IN": "धन्यवाद, आपका दिन अच्छा रहे।", "hi-en-IN": "थैंक्स, आपका दिन अच्छा रहे।",
+        }.get(new_state.get("language"), "Thank you, have a good day!")
+        prepend_ack = False
     formatted = fmt.format(raw_reply, prepend_acknowledgement=prepend_ack)
     if formatted.acknowledgement_used is not None:
         new_state["last_acknowledgement"] = formatted.acknowledgement_used

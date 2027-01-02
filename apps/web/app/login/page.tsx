@@ -1,5 +1,7 @@
 "use client";
 
+import { AuthTimeoutError, withAuthDeadline } from "@/lib/auth-deadline";
+
 import { BrandMark } from "@/components/brand-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -120,7 +122,7 @@ export default function LoginPage() {
             if (res?.idToken) {
               setGoogleLoading(true);
               setStepLabel("Verifying your account…");
-              const user = await authApi.googleAuth({ id_token: res.idToken });
+              const user = await withAuthDeadline(signal => authApi.googleAuth({ id_token: res.idToken }, { signal }));
               if (!user) throw new Error("The server did not return a login session. Please try again.");
               if (user) {
                 setStepLabel("Setting up your workspace…");
@@ -150,7 +152,7 @@ export default function LoginPage() {
     setStepLabel("Opening Google…");
 
     try {
-      const { idToken } = await signInWithGoogle();
+      const { idToken } = await withAuthDeadline(signInWithGoogle, 120_000);
       if (!idToken) {
         setGoogleLoading(false);
         return;
@@ -158,7 +160,7 @@ export default function LoginPage() {
 
       setStepLabel("Verifying your account…");
 
-      const user = await authApi.googleAuth({ id_token: idToken });
+      const user = await withAuthDeadline(signal => authApi.googleAuth({ id_token: idToken }, { signal }));
       if (!user) throw new Error("The server did not return a login session. Please try again.");
 
       if (user) {
@@ -171,7 +173,9 @@ export default function LoginPage() {
     } catch (err: any) {
       setGoogleSuccess(false);
       setGoogleLoading(false);
-      if (err?.code === "auth/popup-closed-by-user") {
+      if (err instanceof AuthTimeoutError) {
+        setFormError(err.message);
+      } else if (err?.code === "auth/popup-closed-by-user") {
         // User closed the popup - clean dismiss quietly without error banner
         setFormError(null);
       } else if (err?.code === "auth/cancelled-popup-request") {
@@ -204,7 +208,7 @@ export default function LoginPage() {
     try {
       setGoogleLoading(true);
       setStepLabel("Redirecting to Google…");
-      await signInWithGoogleRedirect();
+      await withAuthDeadline(signInWithGoogleRedirect);
     } catch (err: any) {
       setGoogleLoading(false);
       setFormError(err?.message || "Could not redirect to Google. Please check your browser settings.");
@@ -220,14 +224,14 @@ export default function LoginPage() {
     setFormError(null);
     setOtpRequestLoading(true);
     try {
-      const res = await authApi.requestOtp({ email });
+      const res = await withAuthDeadline(signal => authApi.requestOtp({ email }, { signal }));
       setPendingEmail(email);
       setStep("otp");
       setResendCooldown(60);
       setOtpCode("");
       setOtpError(null);
     } catch (err: any) {
-      setFormError(err instanceof ApiClientError ? err.message : "Could not send verification code. Please check your email and try again.");
+      setFormError(err instanceof ApiClientError || err instanceof AuthTimeoutError ? err.message : "Could not send verification code. Please check your email and try again.");
     } finally {
       setOtpRequestLoading(false);
     }
@@ -236,7 +240,7 @@ export default function LoginPage() {
   const onSubmit = async (data: LoginRequest) => {
     setFormError(null);
     try {
-      const res = await authApi.login(data);
+      const res = await withAuthDeadline(signal => authApi.login(data, { signal }));
       if ("status" in res && res.status === "otp_required") {
         setPendingEmail(data.email);
         setStep("otp");
@@ -247,7 +251,7 @@ export default function LoginPage() {
         window.location.href = getRedirectTarget();
       }
     } catch (err) {
-      setFormError(err instanceof ApiClientError ? err.message : "Something went wrong. Please try again.");
+      setFormError(err instanceof ApiClientError || err instanceof AuthTimeoutError ? err.message : "Something went wrong. Please try again.");
     }
   };
 
@@ -260,14 +264,14 @@ export default function LoginPage() {
     setOtpError(null);
     setOtpVerifying(true);
     try {
-      await authApi.verifyOtp({
+      await withAuthDeadline(signal => authApi.verifyOtp({
         email: pendingEmail,
         purpose: "login",
         code: otpCode.trim(),
-      });
+      }, { signal }));
       window.location.href = getRedirectTarget();
     } catch (err) {
-      setOtpError(err instanceof ApiClientError ? err.message : "Invalid code. Please check your email and try again.");
+      setOtpError(err instanceof ApiClientError || err instanceof AuthTimeoutError ? err.message : "Invalid code. Please check your email and try again.");
     } finally {
       setOtpVerifying(false);
     }
@@ -278,10 +282,10 @@ export default function LoginPage() {
     setResending(true);
     setOtpError(null);
     try {
-      await authApi.resendOtp({ email: pendingEmail, purpose: "login" });
+      await withAuthDeadline(signal => authApi.resendOtp({ email: pendingEmail, purpose: "login" }, { signal }));
       setResendCooldown(60);
     } catch (err) {
-      setOtpError(err instanceof ApiClientError ? err.message : "Could not resend code. Please try again.");
+      setOtpError(err instanceof ApiClientError || err instanceof AuthTimeoutError ? err.message : "Could not resend code. Please try again.");
     } finally {
       setResending(false);
     }

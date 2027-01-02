@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from jkr_db.business_evidence import contains_example, public_profile
 from jkr_db.models.tenancy import Workspace
 from jkr_db.models.tools import Appointment, FollowUpTask
 
@@ -45,7 +46,7 @@ def sandbox_age(recipient: str, now: datetime) -> timedelta | None:
 def appointment_site(state: dict, location: str | None) -> dict:
     """Only the call's published branch directory may supply an address or pin."""
     profile = state.get("business_profile") or {}
-    branches = profile.get("branches") if isinstance(profile, dict) else None
+    branches = public_profile(profile).get("branches") if isinstance(profile, dict) else None
     if not isinstance(branches, list) or not branches:
         return {}
     selected = state.get("selected_branch")
@@ -62,6 +63,9 @@ def appointment_site(state: dict, location: str | None) -> dict:
                for t in (name, address)):
         return {}
     site = {"name": _single_line(name), "address": _single_line(address)}
+    phone = branch.get("phone") or profile.get("phone")
+    if isinstance(phone, str) and re.fullmatch(r"\+?[0-9][0-9 ()-]{5,21}[0-9]", phone):
+        site["phone"] = phone
     if not isinstance(link, str) or not link or len(link) > 500 or re.search(r"[\s\\\x00-\x1f]", link):
         return site
     try:
@@ -104,6 +108,8 @@ def build_appointment_confirmation(
         template_language = "en"
         sid = (os.getenv(f"{prefix}_CONTENT_SID_EN") or
                os.getenv(f"{prefix}_CONTENT_SID") or "").strip()
+    if contains_example([business_name or workspace.name, customer_name, site]):
+        raise ValueError("Unverified example in notification")
     name = _single_line(business_name or workspace.name)
     date = local_time.strftime("%d-%m-%Y")
     time = local_time.strftime("%I:%M %p %Z")
@@ -122,6 +128,9 @@ def build_appointment_confirmation(
         lines.append(f"{place}: {address}")
     if link:
         lines.append(f"Google Maps: {link}")
+    if site.get("phone"):
+        lines.append(f"☎ {site['phone']}")
+        location = " · ".join((location, site["phone"]))
     reference = str(appointment.id)
     if action == "booked":
         reference_label = {"en": "Booking reference", "te": "బుకింగ్ రిఫరెన్స్", "hi": "बुकिंग संदर्भ"}[template_language]

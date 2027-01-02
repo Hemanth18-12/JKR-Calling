@@ -84,13 +84,12 @@ export function WidgetStudio({
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
 
-  const isLocal = typeof window !== "undefined" && window.location.origin.includes("localhost");
-  const apiBase = isLocal
-    ? "http://localhost:8000"
-    : "https://jkr-api.onrender.com";
-  // jkr-widget.js is served from the Next.js web app (public/jkr-widget.js), not the API host.
-  const scriptOrigin =
-    typeof window !== "undefined" ? window.location.origin : "https://jkr-calling.vercel.app";
+  // Render the same embed code on the server and on first paint. Resolve the
+  // actual web origin after hydration for previews and local installations.
+  const [scriptOrigin, setScriptOrigin] = React.useState("https://jkr-calling.vercel.app");
+  React.useEffect(() => setScriptOrigin(window.location.origin), []);
+  const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(scriptOrigin).hostname);
+  const apiBase = isLocal ? "http://localhost:8000" : "https://jkr-api.onrender.com";
 
   const scriptTagCode = `<!-- JKR Calling AI Voice & Chat Widget -->
 <script
