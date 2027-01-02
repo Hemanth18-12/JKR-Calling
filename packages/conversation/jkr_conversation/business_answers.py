@@ -124,6 +124,10 @@ def overview(state: dict, now: datetime) -> str:
     name = state.get("business_identity") or profile.get("category", "")
     offer = profile.get("offer") if _current_offer(profile, now) else ""
     detail = catalog.rstrip(".")
+    if profile.get("services"):
+        items = re.split(r"[,;]\s+|\n+", detail)
+        if len(items) > 3 and all(len(item.split()) <= 6 for item in items):
+            detail = ", ".join(items[:3])
     if offer and len(detail) + len(offer) < 220:
         detail += f" — {offer.rstrip('.')}"
     english = f"at {name}, we offer {detail}" if profile.get("services") else f"{name} — {detail}"

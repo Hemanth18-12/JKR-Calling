@@ -115,7 +115,7 @@ def get_thresholds(sensitivity: str) -> SensitivityThresholds:
     return _THRESHOLDS.get(sensitivity, _THRESHOLDS["balanced"])
 
 
-def _has_critical_cue(text: str) -> bool:
+def has_critical_cue(text: str) -> bool:
     return detect_do_not_call(text) or detect_wrong_number(text) or detect_human_handoff(text)
 
 
@@ -133,7 +133,9 @@ def _has_high_priority_cue(text: str, *, language_code: str) -> bool:
         cues = cues + _HIGH_PRIORITY_CUES_BY_PREFIX["en"]
     else:
         cues = _HIGH_PRIORITY_CUES_BY_PREFIX["en"]
-    return any(cue in lowered for cue in cues)
+    # Do not interpret a fragment inside "waiting" or "bus stopover" as a command.
+    padded = " " + lowered.replace(",", " ").replace(".", " ").replace("?", " ").replace("!", " ") + " "
+    return any(f" {cue.strip(' ,')} " in padded for cue in cues)
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ def decide(evidence: InterruptionEvidence) -> InterruptionDecision:
     if not evidence.interruptible:
         # Spec: DNC/wrong-number/human-handoff must ALWAYS override a
         # non-interruptible compliance notice; nothing else may interrupt it.
-        if text and _has_critical_cue(text):
+        if text and has_critical_cue(text):
             return InterruptionDecision(InterruptionAction.INTERRUPT_CRITICAL, InterruptionPriority.CRITICAL, 0.95, "critical_cue_overrides_non_interruptible")
         return InterruptionDecision(InterruptionAction.MONITOR, InterruptionPriority.NONE, 0.5, "non_interruptible_response_active")
 
@@ -180,7 +182,7 @@ def decide(evidence: InterruptionEvidence) -> InterruptionDecision:
     # (spec: "interrupt before waiting for full transcript") — a customer
     # who has said "one minute" doesn't need to keep talking for 250ms more
     # before we start reacting.
-    if text and _has_critical_cue(text):
+    if text and has_critical_cue(text):
         return InterruptionDecision(InterruptionAction.INTERRUPT_CRITICAL, InterruptionPriority.CRITICAL, 0.95, "critical_cue_detected")
     if text and _has_high_priority_cue(text, language_code=evidence.language_code):
         return InterruptionDecision(InterruptionAction.INTERRUPT, InterruptionPriority.HIGH, 0.85, "high_priority_cue_detected")

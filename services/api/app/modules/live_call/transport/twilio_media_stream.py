@@ -147,6 +147,7 @@ async def _receive_loop(websocket: WebSocket, session: RealtimeMediaSession, str
     """Never does STT/LLM/TTS work — only decodes and hands off (spec §16).
     Raises WebSocketDisconnect on client disconnect, which the caller
     treats as an unexpected-close signal."""
+    last_chunk = None
     while True:
         raw = await websocket.receive_json()
         session.touch_twilio_event()
@@ -170,6 +171,14 @@ async def _receive_loop(websocket: WebSocket, session: RealtimeMediaSession, str
         elif isinstance(parsed, TwilioMediaEvent):
             if parsed.streamSid != session.twilio_stream_sid or parsed.media.track != "inbound":
                 continue
+            # sequenceNumber also counts marks. Only media.chunk tracks audio.
+            if parsed.media.chunk.isdigit():
+                chunk = int(parsed.media.chunk)
+                if last_chunk is not None and chunk <= last_chunk:
+                    continue
+                if last_chunk is not None and chunk > last_chunk + 1:
+                    log_event("media_gap", call_session_id=session.call_session_id, missing_frames=chunk - last_chunk - 1)
+                last_chunk = chunk
             pcm16 = decode_twilio_media_payload(parsed.media.payload)
             frame = AudioFrame(
                 data=pcm16, codec="pcm16", sample_rate=TWILIO_SAMPLE_RATE,  # fixed by Twilio's own contract — see audio_codec.py

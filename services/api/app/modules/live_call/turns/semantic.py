@@ -52,7 +52,10 @@ def evaluate(text: str, *, language_code: str) -> SemanticCompleteness:
     markers = _CONTINUATION_MARKERS_BY_PREFIX.get(prefix, _CONTINUATION_MARKERS_BY_PREFIX["en"])
     # Strip trailing punctuation before comparing the last word — STT output
     # is inconsistent about whether trailing punctuation is present at all.
-    last_word = lowered.rstrip("".join(_TERMINAL_PUNCTUATION) + "…,").split()[-1] if lowered.split() else ""
+    words = lowered.rstrip("".join(_TERMINAL_PUNCTUATION) + "…,").split()
+    last_word = words[-1] if words else ""
+    if lowered.rstrip("., ").endswith((" at", " instead of", " make it", " on", " के लिए", " కోసం")):
+        return SemanticCompleteness(complete=False, reason="unfinished_phrase")
     if last_word in markers:
         return SemanticCompleteness(complete=False, reason="trailing_continuation_marker")
 

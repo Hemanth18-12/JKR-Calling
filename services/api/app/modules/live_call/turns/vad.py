@@ -22,6 +22,7 @@ implementation; it would apply to a neural one).
 from __future__ import annotations
 
 import audioop  # noqa: DEP001 — see audio_codec.py's own module docstring; project pinned to Python 3.12
+from collections import deque
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -54,6 +55,7 @@ class EnergyVAD:
 
     def __init__(self, config: VADConfig | None = None):
         self.config = config or VADConfig()
+        self._envelope: deque[tuple[int, float]] = deque(maxlen=64)
         self._is_speaking = False
         self._speech_ms = 0.0
         self._silence_ms = 0.0
@@ -64,11 +66,32 @@ class EnergyVAD:
         rms = audioop.rms(frame, 2)
         frame_ms = (len(frame) / 2) / sample_rate * 1000
         is_loud = rms >= self.config.activation_threshold
+        # Only for the default telephone detector. Observe RMS variation
+        # over the existing attack interval, without holding any audio.
+        if self.config.min_speech_duration_ms == 200 and frame_ms > 0 and not self._is_speaking:
+            self._envelope.append((rms, frame_ms))
+            duration = sum(ms for _, ms in self._envelope)
+            while duration - self._envelope[0][1] >= 200:
+                duration -= self._envelope.popleft()[1]
+            if duration >= 200 and len(self._envelope) >= 5:
+                levels = [level for level, _ in self._envelope]
+                # Steady hum alone should not open a speech window. A
+                # modulated quiet voice can dip below the normal floor.
+                active = [level for level in levels if level >= self.config.activation_threshold / 2]
+                if active and max(active) < 1.2 * min(active):
+                    self._speech_ms = 0
+                    return None
+                floor = self.config.activation_threshold
+                if (max(levels) >= floor * 0.85 and active and max(active) >= 1.6 * min(active)
+                        and sum(ms for level, ms in self._envelope if level >= floor / 2) >= 160):
+                    self._speech_ms = duration - frame_ms
+                    is_loud = True
 
         if is_loud:
             self._speech_ms += frame_ms
             self._silence_ms = 0.0
             if not self._is_speaking and self._speech_ms >= self.config.min_speech_duration_ms:
+                self._envelope.clear()
                 self._is_speaking = True
                 return TurnSignal(type=TurnSignalType.LOCAL_VAD_SPEECH_START, timestamp=now, source="energy_vad")
         else:
@@ -80,6 +103,7 @@ class EnergyVAD:
         return None
 
     def reset(self) -> None:
+        self._envelope.clear()
         self._is_speaking = False
         self._speech_ms = 0.0
         self._silence_ms = 0.0

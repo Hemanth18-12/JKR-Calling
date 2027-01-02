@@ -491,8 +491,24 @@ async def generate(
             and decision.reason in {"missing_required_field", "missing_appointment_slot"}
             and decision.target_field in {"preferred_date", "preferred_time"}
             and not decision.answer_question_first and not extraction.objection):
+        day = state.get("known_fields", {}).get("preferred_date")
+        if day and decision.target_field == "preferred_time":
+            return {
+                "en-IN": f"Sure. What time on {day} would you prefer?",
+                "te-IN": f"సరే అండి, {day} ఎన్ని గంటలకు మీకు వీలవుతుంది?",
+                "te-en-IN": f"సరే అండి, {day} ఏ time convenient గా ఉంటుంది?",
+                "hi-IN": f"जी, {day} कितने बजे आना चाहेंगे?",
+                "hi-en-IN": f"बिल्कुल, {day} आपको कौन सा time convenient रहेगा?",
+            }[get_language_profile(language).code]
         return _fallback_text(decision=decision, extraction=extraction, state=state, rag_chunks=rag_chunks,
                               objective=objective, language=language)
+
+    if decision.reason == "appointment_details_missing":
+        return {
+            "en": "I haven't booked anything. We can pause here or try another slot.",
+            "te": "ఇంకా బుక్ చేయలేదు అండి. ఇక్కడ ఆపొచ్చు లేదా మరో సమయం చూడొచ్చు.",
+            "hi": "अभी बुकिंग नहीं हुई है। हम यहाँ रुक सकते हैं या दूसरा समय देख सकते हैं।",
+        }[get_language_profile(language).base_language]
 
     if decision.reason == "appointment_slot_unavailable":
         from jkr_conversation.language import lang_prefix
