@@ -121,6 +121,8 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           NEXT_PUBLIC_API_URL: http://127.0.0.1:18980
+          API_BASE_URL: http://127.0.0.1:18980
+          NEXT_PUBLIC_API_BASE_URL: http://127.0.0.1:18980
         run: pnpm --filter web build
   android:
     name: Android review build and unit tests
@@ -136,7 +138,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: bash gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - run: bash gradlew --no-daemon -PjkrApiOrigin=https://example.invalid :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -166,7 +168,7 @@ jobs:
           api-level: 34
           arch: x86_64
           disable-animations: true
-          script: cd apps/android && bash gradlew --no-daemon :app:connectedDebugAndroidTest
+          script: cd apps/android && bash gradlew --no-daemon -PjkrApiOrigin=https://example.invalid :app:connectedDebugAndroidTest
       - uses: actions/upload-artifact@v4
         if: always()
         with:
