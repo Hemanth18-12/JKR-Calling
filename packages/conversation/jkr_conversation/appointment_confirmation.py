@@ -46,10 +46,35 @@ def booking_answer(text: str) -> str:
     return re.sub(r"^yes,\s+(?=(?:book|confirm) it$)", "yes ", words)
 
 
+_HOURS = {
+    word: str(i)
+    for row in ("one two three four five six seven eight nine ten eleven twelve",
+                "ఒకటి రెండు మూడు నాలుగు ఐదు ఆరు ఏడు ఎనిమిది తొమ్మిది పది పదకొండు పన్నెండు",
+                "एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह")
+    for i, word in enumerate(row.split(), 1)
+}
+_HOURS["पांच"] = "5"
+_SPOKEN_HOUR = re.compile(r"(?<!\S)(" + "|".join(_HOURS) + r")(?=\s*(?:am|pm|बजे|గంట|కి|$))")
+
+
+def slot_words(text: str) -> str:
+    words = booking_answer(text)
+    words = re.sub(r"(?<![a-z])([ap])\s*\.?\s*m\.?(?![a-z])", r"\1m", words)
+    words = re.sub(r"\s+i\.?\s*s\.?\s*t\.?$", "", words)
+    words = re.sub(r"^(?:actually[, ]+)?(?:make it |on )?", "", words)
+    words = re.sub(r" (?:works(?: for me)?|is fine|instead)$", "", words)
+    # Only discard the explicitly superseded value in a simple replacement.
+    new, sep, old = words.partition(" instead of ")
+    if sep and ((_DAY.fullmatch(new) and _DAY.fullmatch(old)) or
+                (_CLOCK.fullmatch(new) and _CLOCK.fullmatch(old))):
+        words = new
+    return _SPOKEN_HOUR.sub(lambda match: _HOURS[match[1]], words)
+
+
 def booking_detail(text: str) -> bool:
     """A standalone answer or correction during scheduling, not a general question."""
-    words = re.sub(r"^(?:actually[, ]+)?(?:change|move|switch) (?:(?:that|the|my) appointment|it|the time|the date) to ", "", text)
-    return bool(_DAY.fullmatch(words) or _CLOCK.fullmatch(words.removeprefix("at ")) or explicit_slot_reply(words))
+    words = re.sub(r"^(?:actually[, ]+)?(?:change|move|switch) (?:(?:that|the|my) appointment|it|the time|the date) to ", "", slot_words(text))
+    return bool(_DAY.fullmatch(words.removeprefix("next ")) or _CLOCK.fullmatch(words.removeprefix("at ")) or explicit_slot_reply(words))
 
 
 def requests_appointment(text: str) -> bool:
@@ -74,7 +99,7 @@ def requests_appointment(text: str) -> bool:
 
 def explicit_slot_reply(text: str) -> bool:
     """An isolated date and clock, never a question, opt-out or callback request."""
-    words = booking_answer(text)
+    words = slot_words(text)
     day = _DAY.match(words)
     if not day:
         return False
@@ -90,7 +115,7 @@ def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | Non
     for key in keys:
         fields.pop(key, None)
         confidence.pop(key, None)
-    text = booking_answer(utterance)
+    text = slot_words(utterance)
     uncertain = dict(extraction.uncertain_fields)
     state = state if state is not None else {}
     pending_clock = state.get("ambiguous_clock")
@@ -121,8 +146,11 @@ def extract_slot(extraction: ExtractionResult, utterance: str, state: dict | Non
                 fields["preferred_time"] = f"{hour}:{minute:02d}"
         # A proposed replacement with no unique value invalidates the older
         # component. A subsequent "yes" must never reconfirm a stale slot.
-        if len(dates) > 1:
+        if len(dates) > 1 or (dates and re.search(r"\b(?:next|not|either)\s+$", text[:dates[0].start()])):
+            fields.pop("preferred_date", None)
             uncertain["preferred_date"] = [text]
+        if clocks and re.search(r"\bi\.?\s*s\.?\s*t\b", utterance.casefold()) and state.get("timezone") not in (None, "Asia/Kolkata", "Asia/Calcutta"):
+            fields.pop("preferred_time", None)
         if clocks:
             state.pop("ambiguous_clock", None)
             if "preferred_time" not in fields:
@@ -165,7 +193,7 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
     for key in ("preferred_date", "preferred_time"):
         if not known.get(key):
             if state.get("field_ask_counts", {}).get(key, 0) >= 2:
-                return replace(decision, action="HUMAN_HANDOFF", reason="appointment_details_missing", target_field=None)
+                return replace(decision, action="DEFER_QUESTION", reason="appointment_details_missing", target_field=None)
             return replace(decision, action="ASK_FIELD", reason="missing_appointment_slot", target_field=key)
     if state.get("pending_confirmation"):
         return replace(decision, action="DEFER_QUESTION", reason="appointment_question_unresolved", target_field=None)
@@ -173,7 +201,7 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
         try:
             exact = parse_confirmed_slot(*slot, timezone=state.get("timezone") or "Asia/Kolkata", now=now)
         except ZoneInfoNotFoundError:
-            return replace(decision, action="HUMAN_HANDOFF", reason="invalid_workspace_timezone", target_field=None)
+            return replace(decision, action="DEFER_QUESTION", reason="appointment_availability_unverified", target_field=None)
         except ValueError:
             # Ask for the date again if it cannot represent a future day.
             try:
@@ -185,7 +213,7 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
             known.pop(key, None)
             state.setdefault("missing_fields", []).append(key)
             if state.get("field_ask_counts", {}).get(key, 0) >= 2:
-                return replace(decision, action="HUMAN_HANDOFF", reason="appointment_details_missing", target_field=None)
+                return replace(decision, action="DEFER_QUESTION", reason="appointment_details_missing", target_field=None)
             return replace(decision, action="ASK_FIELD", reason="missing_appointment_slot", target_field=key)
         if previous == slot and answer in _YES and previous_iso == exact.isoformat():
             known["preferred_date"] = exact.date().isoformat()
@@ -203,6 +231,12 @@ def guard_live_booking(decision: PlannerDecision, *, state: dict, extraction: Ex
 def recap_slot(state: dict, language: str) -> str:
     from jkr_conversation.language import get_language_profile, lang_prefix
     date, time = state["pending_appointment_slot"]
+    if state.get("pending_slot_iso"):
+        exact = datetime.fromisoformat(state["pending_slot_iso"])
+        if exact.utcoffset().total_seconds() == 19800 and state.get("timezone", "Asia/Kolkata") in ("Asia/Kolkata", "Asia/Calcutta"):
+            time += " IST"
+        if date not in {"today", "tomorrow"} and not date.startswith(str(exact.year)):
+            time += f" ({exact:%d %B})"
     profile = get_language_profile(language)
     if profile.code == "te-en-IN":
         return f"{date}, {time}కి మీ appointment book చేయనా అండి?"

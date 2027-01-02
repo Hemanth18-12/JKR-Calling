@@ -126,6 +126,7 @@ class _TurnTrackingState:
     final_at: float | None = None
     first_partial_logged_this_turn: bool = False
     pending_metrics: list[tuple[str, int]] = field(default_factory=list)
+    uncertain_transcript: bool = False
     last_final_utterance_idx: int | None = None
     last_final_text_normalized: str | None = None
     # Most recent FinalTranscript's own per-segment metadata — a P4-
@@ -274,11 +275,11 @@ def _update_interruption_candidate(
     if partial_text is not None:
         candidate.partial_text = partial_text
 
-    pending_confirmation = redis_state.get("pending_confirmation")
+    pending_confirmation = _expecting_answer(redis_state)
     evidence = interruption_policy.InterruptionEvidence(
         now=now, candidate_started_at=candidate.started_at, local_vad_speech=candidate.local_vad_speech,
         provider_speech=candidate.provider_speech, partial_text=candidate.partial_text, final_text=final_text,
-        language_code=language_code, expecting_confirmation=pending_confirmation is not None,
+        language_code=language_code, expecting_confirmation=bool(pending_confirmation),
         agent_response_state=ctx.state.value if ctx else "playback_pending", interruptible=ctx.interruptible if ctx else True, sensitivity=settings.barge_in_sensitivity,
     )
     decision = interruption_policy.decide(evidence)
@@ -332,7 +333,12 @@ async def _interrupt_cached_greeting(session: RealtimeMediaSession) -> None:
         started = time.monotonic()
         session.cached_greeting_mark = None
         session.greeting_started_at = None
-        await session.send_twilio_clear()
+        try:
+            async with asyncio.timeout(0.4):
+                await session.send_twilio_clear()
+        except TimeoutError:
+            log_event("greeting_clear_timeout", call_session_id=session.call_session_id)
+            return
         session.record_timing("interrupt_clear", (time.monotonic() - started) * 1000, turn="greeting")
 
 
@@ -396,8 +402,18 @@ async def _execute_pending_interruption(
     local_stop_t0 = time.monotonic()
     if task is not None and not task.done():
         task.cancel()
+    # Invalidate generation and clear telephone playback before waiting for
+    # response cleanup. A slow generator must not delay the clear.
+    snapshot = await coordinator.interrupt_active_response(reason=decision.reason)
+    session.record_timing("interrupt_clear", (time.monotonic() - local_stop_t0) * 1000)
+    if task is not None and not task.done():
+        done, _ = await asyncio.wait({task}, timeout=0.25)
+        if not done:
+            task.cancel()
+            log_event("interrupted_response_cleanup_timeout", call_session_id=call_session_id)
         try:
-            await task
+            if done:
+                task.result()
         except asyncio.CancelledError:
             pass
         except Exception as exc:  # noqa: BLE001 — a failure in the now-abandoned response task must never crash the turn loop
@@ -407,8 +423,6 @@ async def _execute_pending_interruption(
         barge_in_local_stop_latency_ms=int((time.monotonic() - local_stop_t0) * 1000),
     )
 
-    snapshot = await coordinator.interrupt_active_response(reason=decision.reason)
-    session.record_timing("interrupt_clear", (time.monotonic() - local_stop_t0) * 1000)
     session.reply_started_at = None
     _repair_interrupted_turn_history(
         redis_state=redis_state, committed_text=committed_text, recent_turns_len_before=recent_turns_len_before, snapshot=snapshot,
@@ -473,33 +487,16 @@ async def _dispatch_commit(
             language_code=language_code, tts_speaker=tts_speaker,
         )
 
-    # A genuinely still-RUNNING previous response task must never be left
-    # to keep going once a new turn is about to start (spec: no leaked
-    # tasks/stale replays across rapid interruptions) — force it through
-    # the full interruption sequence first, synthesizing a decision if
-    # InterruptionPolicy never explicitly confirmed one (e.g. LOW
-    # sensitivity leaving a candidate in MONITOR while TurnManager's own
-    # independent endpoint logic still reached COMMIT_TURN on its own).
-    #
-    # Deliberately gated on the TASK's own done-state here, NOT on whether
-    # the coordinator's response is merely non-terminal (unlike
-    # _execute_pending_interruption's own, different, gate) — a response
-    # whose task already finished (all text generated, all audio already
-    # handed to Twilio) but whose marks simply haven't returned yet is the
-    # ORDINARY next-turn-replaces-the-previous-one case, not a barge-in:
-    # begin_response()'s own auto-supersede already handles that correctly
-    # and harmlessly (no forced Twilio clear needed or wanted — clearing
-    # audio that's already fully delivered/in-flight to the phone for no
-    # reason risks audibly cutting the customer off mid-word for nothing).
-    # This exact distinction is what the coordinator-routed greeting
-    # surfaced during this phase's own testing: without it, the ordinary
-    # "greeting finished, customer's first turn begins" transition was
-    # being misidentified as an interruption of the greeting. If
-    # InterruptionPolicy DID already confirm a genuine interruption (the
-    # customer actually barged in) but the task happened to finish a moment
-    # later on its own, the second branch below still honors it.
-    greeting_active = getattr(_agent_active_response(session), "turn_id", None) == "greeting"
-    if greeting_active or (turn_state.active_response_task is not None and not turn_state.active_response_task.done()):
+    # Generation can finish well before playback. Unacknowledged audio
+    # still needs a clear, even if a short final skipped qualification.
+    active = _agent_active_response(session)
+    task = turn_state.active_response_task
+    if active is None and task is not None and not task.done():
+        # Superseded while waiting for a database connection, before
+        # begin_response_feed created a coordinator handle.
+        task.cancel()
+        await asyncio.wait({task}, timeout=0.25)
+    if active is not None and active.interruptible:
         if turn_state.pending_interruption is None:
             turn_state.pending_interruption = interruption_policy.InterruptionDecision(
                 action=interruption_policy.InterruptionAction.INTERRUPT, priority=interruption_policy.InterruptionPriority.NORMAL,
@@ -581,10 +578,14 @@ def _is_duplicate_final(turn_state: _TurnTrackingState, *, utterance_idx: int | 
     )
 
 
+def _expecting_answer(redis_state: dict) -> bool:
+    recent = redis_state.get("recent_turns") or []
+    opening = len(recent) == 1 and recent[0].get("speaker") == "agent" and recent[0].get("text", "").endswith("?")
+    return bool(opening or redis_state.get("pending_confirmation") or redis_state.get("awaiting_yes_no"))
+
+
 def _sync_expecting_confirmation(turn_manager: TurnManager, redis_state: dict) -> None:
-    turn_manager.expecting_confirmation = bool(
-        redis_state.get("pending_confirmation") or redis_state.get("awaiting_yes_no")
-    )
+    turn_manager.expecting_confirmation = _expecting_answer(redis_state)
 
 
 async def _forward_audio_to_stt(
@@ -675,7 +676,10 @@ async def _commit_turn_to_engine(
         log_event("turn_endpoint", call_session_id=call_session_id,
                   final_to_commit_ms=round((session.reply_started_at - turn_state.final_at) * 1000, 1))
         turn_state.final_at = None
+    uncertain = turn_state.uncertain_transcript
+    turn_state.uncertain_transcript = False
     stt_metadata = {
+        "uncertain_transcript": uncertain,
         # Most recent segment's own detected-language evidence — see
         # _TurnTrackingState's own docstring for why this is a "most
         # recent evidence" proxy once a commit can coalesce multiple finals.
@@ -761,6 +765,42 @@ async def _commit_turn_to_engine(
     return _CONTINUE
 
 
+def _playback_overlap(text: str, session: RealtimeMediaSession, state: dict) -> bool:
+    """Suppress only during actual playback, never consume a slot or an opt-out."""
+    active = _agent_active_response(session)
+    if not session.cached_greeting_mark and not (active and active.audio_ms_sent > active.audio_ms_acknowledged):
+        return False
+    words = _normalize_for_dedup(text).strip(" .!?।,")
+    if words in {"hm", "hmm", "హ్మ్", "हम्म"}:
+        return True
+    if words in {"okay", "ok", "సరే", "ठीक है"}:
+        return not (state.get("pending_confirmation") or state.get("awaiting_yes_no") or session.cached_greeting_mark
+                    or getattr(active, "turn_id", None) == "greeting")
+    if len(words.split()) < 5 or interruption_policy.has_critical_cue(words):
+        return False
+    spoken = getattr(active, "text_committed_to_tts", "")
+    if session.cached_greeting_mark and state.get("recent_turns"):
+        spoken = state["recent_turns"][0].get("text", "")
+    return f" {words} " in f" {_normalize_for_dedup(spoken).strip(' .!?।,')} "
+
+
+def _uncertain(event: FinalTranscript) -> bool:
+    # Language probability and VAD scores aren't transcription confidence.
+    score = event.provider_confidence
+    if score is None:
+        return False
+    if not 0.55 <= score <= 1:
+        return True
+    alternatives = event.raw.get("alternatives")
+    if isinstance(alternatives, list):
+        for other in alternatives[:3]:
+            if (isinstance(other, dict) and isinstance(other.get("confidence"), (float, int))
+                    and other["confidence"] >= score - 0.05 and other.get("text")
+                    and str(other["text"]).casefold() != event.text.casefold()):
+                return True
+    return False
+
+
 async def _handle_final_transcript(
     event: FinalTranscript, *, session: RealtimeMediaSession, turn_state: _TurnTrackingState, turn_manager: TurnManager,
     workspace_id: uuid.UUID, call_session_id: uuid.UUID, agent_id: uuid.UUID | None, redis_state: dict, settings: Settings,
@@ -777,6 +817,9 @@ async def _handle_final_transcript(
     on_timer_tick loop for where a delayed commit actually fires."""
     from app.modules.live_call.audio_quality import unusable_transcript
 
+    if (event.utterance_idx is not None and turn_state.last_final_utterance_idx is not None
+            and event.utterance_idx < turn_state.last_final_utterance_idx):
+        return _CONTINUE
     normalized = event.text.strip()
     turn_state.final_at = time.monotonic()
     if turn_state.speech_ended_at is not None:
@@ -784,7 +827,8 @@ async def _handle_final_transcript(
                   duration_ms=round((turn_state.final_at - turn_state.speech_ended_at) * 1000, 1))
         turn_state.pending_metrics.append(("stt_speech_end_to_final", int((turn_state.final_at - turn_state.speech_ended_at) * 1000)))
         turn_state.speech_ended_at = None
-    if unusable_transcript(normalized):
+    if unusable_transcript(normalized) or _playback_overlap(normalized, session, redis_state):
+        turn_state.interruption_candidate = None
         turn_state.pending_metrics.clear()
         turn_state.turn_start_monotonic = None
         turn_state.first_partial_logged_this_turn = False
@@ -795,6 +839,7 @@ async def _handle_final_transcript(
     if _is_duplicate_final(turn_state, utterance_idx=event.utterance_idx, normalized_text=normalized):
         log_event("stt_stream_duplicate_final_dropped", call_session_id=call_session_id, utterance_idx=event.utterance_idx)
         return _CONTINUE
+    turn_state.uncertain_transcript |= _uncertain(event)
     turn_state.last_final_utterance_idx = event.utterance_idx
     turn_state.last_final_text_normalized = _normalize_for_dedup(normalized)
     turn_state.last_detected_language_code = event.detected_language_code
@@ -880,6 +925,9 @@ async def _handle_stt_event(
     # SpeechEnded was previously received and silently dropped entirely.
     event_type_name = type(event).__name__
     if event_type_name == "SpeechStarted":
+        # A fresh provider burst distinguishes repeated unindexed answers.
+        if turn_state.last_final_utterance_idx is None:
+            turn_state.last_final_text_normalized = None
         if turn_state.turn_start_monotonic is None:
             turn_state.turn_start_monotonic = time.monotonic()
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.PROVIDER_SPEECH_START, timestamp=time.monotonic(), source="sarvam"))
@@ -897,13 +945,18 @@ async def _handle_stt_event(
         )
         return _CONTINUE
     if event_type_name == "PartialTranscript":
+        idx = getattr(event, "utterance_idx", None)
+        if idx is not None and turn_state.last_final_utterance_idx is not None and idx <= turn_state.last_final_utterance_idx:
+            return _CONTINUE
+        partial_text = getattr(event, "text", None)
+        if partial_text and _playback_overlap(partial_text, session, redis_state):
+            return _CONTINUE
         if turn_state.turn_start_monotonic is None:
             turn_state.turn_start_monotonic = time.monotonic()
         elif not turn_state.first_partial_logged_this_turn:
             turn_state.first_partial_logged_this_turn = True
             first_partial_latency_ms = int((time.monotonic() - turn_state.turn_start_monotonic) * 1000)
             turn_state.pending_metrics.append(("stt_stream_first_partial", first_partial_latency_ms))
-        partial_text = getattr(event, "text", None)
         turn_manager.on_signal(TurnSignal(type=TurnSignalType.STT_PARTIAL, timestamp=time.monotonic(), text=partial_text))
         if partial_text:
             _update_interruption_candidate(
@@ -1137,6 +1190,7 @@ async def run_streaming_turn_loop(
         # Utterance indices restart on a new socket. Preserve the call's turn
         # counter but never discard a fresh "yes" on a new connection.
         turn_state.pending_metrics.clear()
+        turn_state.uncertain_transcript = False
         turn_state.last_final_utterance_idx = None
         turn_state.last_final_text_normalized = None
         connect_start = time.monotonic()

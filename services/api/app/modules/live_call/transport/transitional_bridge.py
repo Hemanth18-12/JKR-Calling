@@ -382,6 +382,7 @@ async def process_known_transcript_turn(
 
     result = await process_turn(
         db, workspace_id=workspace_id, call_session_id=call_session_id, state=conversation_state,
+        uncertain_transcript=bool(stt_metadata.get("uncertain_transcript")),
         customer_utterance=speech_result, conversation_policy=policy_snapshot, agent_id=agent_id,
         business_identity=redis_state.get("business_identity", ""), recent_turns=redis_state.get("recent_turns", [])[-6:],
         engine_mode=settings.conversation_engine_mode, response_mode=settings.llm_response_mode,
@@ -414,8 +415,9 @@ async def process_known_transcript_turn(
     redis_state["pending_confirmation"] = result.state.get("pending_confirmation")
     redis_state["awaiting_yes_no"] = bool(
         result.state.get("pending_confirmation")
+        or result.state.get("pending_appointment_slot")
         or result.state.get("next_best_action") == "confirm_field"
-        or result.state.get("sales_stage") == "permission"
+        or result.state.get("sales_stage") in {"permission", "interest", "offer"}
     )
     reply = _spoken_tool_reply(result, tool_failed, redis_state.get("language_code", "en-IN"))
     redis_state["recent_turns"].append({"speaker": "customer", "text": speech_result})

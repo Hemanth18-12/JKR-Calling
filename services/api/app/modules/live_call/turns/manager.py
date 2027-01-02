@@ -221,11 +221,21 @@ class TurnManager:
                 self.trace.record("EMPTY_FINAL", now=signal.timestamp)
                 self.state = TurnState.IDLE
                 self._speech_started_at = None
+            elif self._possible_end_at is None:
+                # A false VAD restart followed by silence must not strand
+                # a previously recognized fragment.
+                self._possible_end_at = signal.timestamp
+                self.state = TurnState.POSSIBLE_END
             return TurnDecision.WAIT
 
         if self.policy.mode != "provider" and self._segments and self._last_final_at is not None:
             gap_ms = (signal.timestamp - self._last_final_at) * 1000
-            if gap_ms > self.policy.fragment_coalesce_ms:
+            continuing = (
+                self.policy.mode == "hybrid"
+                and gap_ms <= self.policy.max_endpoint_delay_ms + self.policy.thinking_pause_extension_ms
+                and not semantic.evaluate(self._coalesced_text(), language_code=self.language_code).complete
+            )
+            if gap_ms > self.policy.fragment_coalesce_ms and not continuing:
                 # Too much time passed since the last fragment — structurally
                 # not a continuation of the same logical turn (spec §26/§71).
                 # In practice max_endpoint_delay/thinking_pause_extension

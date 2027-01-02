@@ -5,6 +5,7 @@ on:
       - 'packages/conversation/**'
       - 'services/api/app/modules/live_call/**'
       - 'services/api/tests/test_live_audio_quality.py'
+      - 'services/api/tests/test_audio_v5.py'
       - '.github/workflows/spoken-language-regression.yml'
   workflow_dispatch:
 permissions:
@@ -25,6 +26,8 @@ jobs:
           uv run --package jkr-api --no-sync python -m pytest -q
           packages/conversation/tests/test_mixed_spoken_language.py
           packages/conversation/tests/test_language.py
+          packages/conversation/tests/test_voice_v5.py
+          services/api/tests/test_audio_v5.py
           packages/conversation/tests/test_sales_flow.py
           packages/conversation/tests/test_business_answers.py
           packages/conversation/tests/test_live_appointment_confirmation.py

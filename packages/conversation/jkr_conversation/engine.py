@@ -243,6 +243,7 @@ async def process_turn(
     # effect below this codebase's ADAPTIVE_BREVITY_INTERRUPT_THRESHOLD, so
     # every existing call site (which never passes this) is unaffected.
     recent_interrupt_count: int = 0,
+    uncertain_transcript: bool = False,
     check_availability: Callable[[datetime], Awaitable[bool | None]] | None = None,
 ) -> ConversationTurnResult:
     now = now or datetime.now(UTC)
@@ -270,10 +271,16 @@ async def process_turn(
         booking_answer, booking_detail, explicit_slot_reply, requests_appointment,
     )
 
+    from jkr_conversation.listening import BUSY, THANKS, short_reply
     from jkr_conversation.sales_flow import YES, NO, SALES_OBJECTIVES
 
     live = new_state.get("live_real_call")
     answer = booking_answer(customer_utterance)
+
+    # Question intonation is permission to continue only at the opening.
+    if new_state.get("sales_stage") == "permission" and answer.rstrip("?") in YES:
+        answer = answer.rstrip("?")
+    thanked = new_state.pop("customer_thanked", False)
     closing_check = live and new_state.pop("asked_to_finish", False)
     pending_slot = new_state.get("pending_appointment_slot")
     accepting_slot = pending_slot and answer in _BOOKING_YES
@@ -299,8 +306,14 @@ async def process_turn(
         "వీడ్కోలు", "ఉంటాను", "సరే ఉంటాను", "బై", "బాయ్", "బాయ్ అండి", "సెలవు",
         "अलविदा", "बाय", "अच्छा बाय", "धन्यवाद नमस्ते",
     }
+    if live and (answer in BUSY or (answer in THANKS and (thanked or closing_check))):
+        goodbye = True
+    elif live and answer in THANKS:
+        new_state["customer_thanked"] = True
     booking_context = live and new_state.get("objective") == "book_appointment"
     after_address = new_state.pop("asked_slot_after_address", False)
+    if live and new_state.get("sales_stage") == "offer" and booking_detail(answer):
+        booking_request = True
     if booking_context and after_address and explicit_slot_reply(answer):
         booking_request = True
     scheduling = booking_context and (new_state.get("sales_stage") == "booking" or pending_slot)
@@ -345,11 +358,26 @@ async def process_turn(
             booking_request = False
         elif answer in NO:
             goodbye = True
-    boundary = None
+    # Unexplained initialisms during slot collection are not appointment details.
+    tokens = customer_utterance.split()
+    if (scheduling and not (slot_response or callback or booking_request or answer in YES | NO)
+            and len(tokens) >= 2 and all(
+                token.isascii() and token.isalpha() and token.isupper() and 2 <= len(token) <= 5
+                for token in tokens[:2]
+            ) and not any(c.isdigit() for c in customer_utterance)
+            and not customer_utterance.endswith("?")):
+        uncertain_transcript = True
+    listening = None
+    if live and not (safety or goodbye):
+        if uncertain_transcript:
+            callback = booking_request = slot_response = sales_response = False
+        if not callback:
+            listening = short_reply(answer.rstrip("?"), new_state, uncertain_transcript)
+    boundary = listening
     if (live or new_state.get("is_mock")) and not (
         safety or callback or finish or goodbye or no_more or slot_response or sales_response
     ):
-        boundary = business_scope.boundary(
+        boundary = listening or business_scope.boundary(
             new_state, answer, business=business_identity,
             allow_callback=can_offer and conversation_policy.max_response_sentences >= 2,
         )
@@ -553,7 +581,9 @@ async def process_turn(
     if live or callback:
         from jkr_conversation.appointment_confirmation import guard_live_booking
         from jkr_conversation.sales_flow import guard_sales
-        if callback and decision.action != "SAFETY_STOP" and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+        if listening and decision.action != "SAFETY_STOP" and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
+            decision = PlannerDecision(action="DEFER_QUESTION", reason=listening.topic, answer_question_first=True)
+        elif callback and decision.action != "SAFETY_STOP" and decision.reason not in {"max_turns_reached", "max_duration_reached"}:
             new_state["callback_requested"] = True
             new_state["customer_requested_human"] = True
             decision = PlannerDecision(action="HUMAN_HANDOFF", reason="callback_requested")
@@ -572,7 +602,7 @@ async def process_turn(
         if decision.reason == "sales_date":
             known_fields = dict(new_state["known_fields"])
             field_confidence = dict(new_state["field_confidence"])
-        if not decision.reason.startswith("sales_") and decision.reason not in {"check_before_closing", "appointment_declined"}:
+        if not listening and not decision.reason.startswith("sales_") and decision.reason not in {"check_before_closing", "appointment_declined"}:
             decision = guard_live_booking(
                 decision, state=new_state, extraction=extraction, utterance=customer_utterance, now=now,
             )
@@ -720,7 +750,7 @@ async def process_turn(
         if new_state.get("appointment_readiness") in ("DISCOVERY", "VALUE_ESTABLISHED"):
             new_state["appointment_readiness"] = "APPOINTMENT_PENDING"
     elif decision.action == "DEFER_QUESTION":
-        if decision.reason != "business_redirect":
+        if decision.reason != "business_redirect" and not listening:
             new_state["awaiting_field"] = None
         new_state["next_best_action"] = "defer_question"
     elif decision.action == "COMPLETE_OBJECTIVE":
