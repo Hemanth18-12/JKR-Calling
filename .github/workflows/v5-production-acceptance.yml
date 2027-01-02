@@ -110,7 +110,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: pnpm/action-setup@v4
+      - name: Install repository-pinned pnpm
+        run: npm install --global pnpm@11.21.0
       - run: pnpm install --frozen-lockfile
       - name: Frontend contract tests
         run: node --test apps/web/tests/*.test.mjs
