@@ -387,3 +387,19 @@ async def test_production_rejects_wrong_appointment_variable_count(twilio):
     )
     assert status == "failed" and "variables" in error
     twilio.assert_not_awaited()
+
+@pytest.mark.parametrize("language", ["en-IN", "te-IN", "hi-IN", "te-en-IN", "hi-en-IN"])
+def test_plain_text_confirmation_contains_committed_booking_reference(monkeypatch, appointment, workspace, language):
+    monkeypatch.setenv("TWILIO_WHATSAPP_FROM", notifications.SANDBOX)
+    appointment.scheduled_for = datetime(2027, 1, 3, 12, 30, tzinfo=UTC)
+    link = "https://maps.app.goo.gl/example"
+    site = {"name": "Test branch", "address": "Synthetic test address", "maps_url": link}
+    message = notifications.build_appointment_confirmation(
+        appointment, workspace, site=site, language=language,
+    )
+    assert message["content_sid"] == ""
+    assert message["body"].count(str(appointment.id)) == 1
+    assert message["content_variables"]["5"] == str(appointment.id)
+    assert "03-01-2027" in message["body"]
+    assert "06:00 PM IST" in message["body"]
+    assert message["body"].count(link) == 1
